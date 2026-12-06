@@ -13,7 +13,12 @@ export const GET: APIRoute = async ({ url, cookies, redirect }) => {
   const raw = cookies.get(OIDC_STATE_COOKIE)?.value;
   cookies.delete(OIDC_STATE_COOKIE, { path: '/auth' });
   const st = raw ? await verifyJwt(await sessionSecret(), raw, { typ: 'oidc' }) : null;
-  if (!st) return fail('Sitzung abgelaufen, bitte noch einmal versuchen.');
+  if (!st) {
+    // The duplicate of a callback that already logged in arrives without the
+    // (already deleted) state cookie: just continue into the app.
+    if (await readSession(cookies, await sessionSecret())) return redirect('/', 302);
+    return fail('Sitzung abgelaufen, bitte noch einmal versuchen.');
+  }
   if (url.searchParams.get('error')) return fail(url.searchParams.get('error_description') ?? url.searchParams.get('error')!);
   if (url.searchParams.get('state') !== st.state) return fail('Ungültiger state.');
   const code = url.searchParams.get('code');
