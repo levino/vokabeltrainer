@@ -5,11 +5,33 @@ import { z } from 'zod';
 import * as data from '../db';
 import { type Family, type Kid, languageName, type User, UserError } from '../db';
 import { berlinDate, countdown, shortDate, weekdayOf } from '../exam';
-import { gamificationLines, getGoals, kidOverview, statusLines, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from '../gamification';
+import { gamificationLines, kidOverview, statusLines } from '../gamification';
 import { NEW_WORDS_PER_ROUND } from '../packages';
 import { levelSummary } from '../srs';
 import type { JobQueue } from '../tts-queue';
-import { addVocabWithJobs, createExamFor, createListIn, DIRECTION_LABEL, updateListChecked, updateVocabWithJobs } from '../manage';
+import {
+  addVocabWithJobs,
+  assignListLogged,
+  createExamFor,
+  createKidLogged,
+  createListIn,
+  deleteExamChecked,
+  deleteKidLogged,
+  deleteListChecked,
+  deleteVocabLogged,
+  DIRECTION_LABEL,
+  inviteParentLogged,
+  type ManageCtx,
+  setExamHiddenFor,
+  setListActiveLogged,
+  tagVocabLogged,
+  unassignListLogged,
+  updateExamChecked,
+  updateKidLogged,
+  updateListChecked,
+  updateVocabWithJobs,
+} from '../manage';
+import { actorOf, audit, AUDIT_DEFAULT_LIMIT, formatAudit, listAudit } from '../audit';
 import { classLabel, classListImpact, myClasses, classLists } from '../classes';
 import { registerClassTools } from './class-tools';
 import { CONJ_INSTRUCTIONS, registerConjTools } from './conj-tools';
@@ -34,6 +56,7 @@ export interface ToolContext {
 export const INSTRUCTIONS = `Vokabeltrainer für Kinder. Eltern pflegen hier Vokabellisten und weisen sie ihren Kindern zu; die Kinder lernen am Tablet – schriftlich (Wort sehen, auf Papier schreiben, aufdecken, richtig/falsch) oder mündlich (Lösung sagen, die App prüft Antwort und Aussprache). Jeden Tag steht pro Sprache je eine mündliche und eine schriftliche Runde auf „Heute zu tun“.
 Typischer Ablauf: overview → create_list → add_vocab (z. B. aus einem Foto der Schulbuchseite) → assign_list. Steht ein Vokabeltest an: create_exam (Datum, Liste, ggf. Wortbereich).
 Klassen: Familien einer Schulklasse teilen sich Listen (list_classes, share_list). Klassen aus dem Schul-Login (Zitadel) kommen automatisch, sync_classes holt sie sofort; mit add_kid_to_class wählen die Eltern, welches Kind in welcher Klasse ist. Ist die Familie in einer Klasse, landen neue Listen und Vokabeltests standardmäßig dort; Lernstand und Testergebnisse bleiben immer pro Kind privat.
+Klassenlisten und Klassentests dürfen alle Familien der Klasse anlegen, ändern und löschen; Klassentests gibt es nur hier (create_exam). Ein Klassentest gilt nur für Kinder, die seine Liste zugewiesen haben; mit hide_exam blenden Eltern einen Test für ein Kind aus. Jede Änderung durch Eltern (hier oder im Elternbereich) wird protokolliert: audit_log zeigt, wer wann was geändert hat.
 Nichts erfinden: Wörter nur aus Unterlagen des Menschen übernehmen; bei Unklarheit nachfragen. Löschen nur nach ausdrücklicher Zustimmung (erst Vorschau, dann confirm=true).
 ${CONJ_INSTRUCTIONS}`;
 
@@ -111,6 +134,8 @@ export type RegisterTool = ReturnType<typeof toolRegistrar>;
 export const registerTools = (server: McpServer, ctx: ToolContext) => {
   const { db, user, family, reportAdmin = false } = ctx;
   const tool = toolRegistrar(server);
+  /** Manage context with the acting parent: every change is written to audit_log. */
+  const mctx: ManageCtx = { ...ctx, actor: actorOf(user, 'mcp') };
 
   tool(
     'overview',
@@ -163,7 +188,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         session_size: optInt('Aufgaben pro Lernrunde (Standard 10, höchstens 20; jede Antwort zählt, richtig oder falsch)'),
       },
     },
-    async (a) => `Angelegt: ${kidLine(await data.createKid(db, family.id, a))}`,
+    async (a) => `Angelegt: ${kidLine(await createKidLogged(mctx, a))}`,
   );
 
   tool(
@@ -184,12 +209,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     },
     async ({ kid: ref, daily_goal, weekly_goal, ...patch }) => {
       const kid = await data.findKid(db, family.id, ref);
-      if (daily_goal !== undefined) validateDailyGoal(daily_goal);
-      if (weekly_goal !== undefined) validateWeeklyGoal(weekly_goal);
-      const next = await data.updateKid(db, kid, patch);
-      if (daily_goal !== undefined) await setDailyGoal(db, kid, daily_goal);
-      if (weekly_goal !== undefined) await setWeeklyGoal(db, kid, weekly_goal);
-      const goals = await getGoals(db, kid);
+      const { kid: next, goals } = await updateKidLogged(mctx, kid, patch, { daily: daily_goal, weekly: weekly_goal });
       return `Gespeichert: ${kidLine(next)} · Tagesziel ${goals.daily} Karten · Wochenziel ${goals.weekly} Tage`;
     },
   );
@@ -207,7 +227,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       const kid = await data.findKid(db, family.id, a.kid);
       if (a.confirm !== true)
         return `Vorschau: ${kid.name} und der komplette Lernfortschritt würden gelöscht. Zum Löschen erneut mit confirm=true aufrufen.`;
-      await data.deleteKid(db, kid);
+      await deleteKidLogged(mctx, kid);
       return `${kid.name} wurde gelöscht.`;
     },
   );
@@ -228,7 +248,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       },
     },
     async ({ class: classRef, family_only, ...a }) => {
-      const { list: l, cls } = await createListIn(ctx, { ...a, classRef, familyOnly: family_only });
+      const { list: l, cls } = await createListIn(mctx, { ...a, classRef, familyOnly: family_only });
       return `Liste „${l.name}“ angelegt (id ${l.id}, ${languageName(l.foreign_lang)} → ${languageName(l.native_lang)})${
         cls ? ` in der Klasse „${cls.name}“ – alle Familien der Klasse sehen sie` : ' – privat für eure Familie'
       }.`;
@@ -244,7 +264,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       annotations: { idempotentHint: true },
     },
     async ({ list, ...patch }) => {
-      const n = await updateListChecked(ctx, await data.findList(db, family.id, list), patch);
+      const n = await updateListChecked(mctx, await data.findList(db, family.id, list), patch);
       return `Gespeichert: „${n.name}“ (${languageName(n.foreign_lang)} → ${languageName(n.native_lang)}).`;
     },
   );
@@ -254,7 +274,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     {
       title: 'Vokabelliste löschen',
       description:
-        'Löscht eine Liste mit allen Wörtern und dem Lernfortschritt aller Kinder daran (bei Klassenlisten: aller Familien der Klasse; nur die anlegende Familie und Klassen-Admins). Ohne confirm=true nur Vorschau; confirm=true nur nach ausdrücklicher Zustimmung.',
+        'Löscht eine Liste mit allen Wörtern und dem Lernfortschritt aller Kinder daran (bei Klassenlisten: aller Familien der Klasse; das darf jede Familie der Klasse). Ohne confirm=true nur Vorschau; confirm=true nur nach ausdrücklicher Zustimmung.',
       inputSchema: { list: listRef, confirm: z.boolean().optional() },
       annotations: { destructiveHint: true },
     },
@@ -267,7 +287,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         const cls = impact ? ` Das ist eine Klassenliste: sie verschwindet für alle Familien der Klasse (${impact.kids} Kinder in ${impact.families} Familien lernen sie).` : '';
         return `Vorschau: „${l.name}“ mit ${words.length} Wörtern und allem Lernfortschritt daran würde gelöscht.${cls} Zum Löschen erneut mit confirm=true aufrufen.`;
       }
-      await data.deleteList(db, l);
+      await deleteListChecked(mctx, l);
       return `„${l.name}“ wurde gelöscht.`;
     },
   );
@@ -283,7 +303,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     async (a) => {
       const l = await data.findList(db, family.id, a.list);
       // Multiple-choice distractors: given ones are stored, the others made in the queue.
-      const { added, skipped } = await addVocabWithJobs(ctx, l, a.items);
+      const { added, skipped } = await addVocabWithJobs(mctx, l, a.items);
       return `${added.length} Wörter zu „${l.name}“ hinzugefügt${skipped.length ? `, ${skipped.length} Dubletten übersprungen` : ''}.`;
     },
   );
@@ -358,7 +378,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         words.push(...all.slice(from - 1, to).map((v) => v.id));
       }
       if (!words.length) throw new UserError('Bitte Wörter (words) oder einen Bereich (from_position/to_position) angeben.');
-      const r = await data.tagVocab(db, l, { words, add: a.add, remove: a.remove });
+      const r = await tagVocabLogged(mctx, l, { words, add: a.add, remove: a.remove });
       return `${r.words.length} Wörter in „${l.name}“: ${[r.add.length ? `+ ${r.add.join(', ')}` : '', r.remove.length ? `− ${(a.remove ?? []).join(', ')}` : ''].filter(Boolean).join(' · ')}.`;
     },
   );
@@ -380,7 +400,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       annotations: { idempotentHint: true },
     },
     async ({ id, distractors, ...patch }) => {
-      const v = await updateVocabWithJobs(ctx, id, patch, distractors);
+      const v = await updateVocabWithJobs(mctx, id, patch, distractors);
       return `Gespeichert: ${v.foreign_text} = ${v.native_text}`;
     },
   );
@@ -398,7 +418,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         const found = await Promise.all(ids.map((id) => data.getVocabToModify(db, family.id, id)));
         return `Vorschau, würde löschen:\n${found.map((v) => `- ${v.foreign_text} = ${v.native_text}`).join('\n')}\nZum Löschen erneut mit confirm=true aufrufen.`;
       }
-      const deleted = await data.deleteVocab(db, family.id, ids);
+      const deleted = await deleteVocabLogged(mctx, ids);
       return `${deleted.length} Wörter gelöscht.`;
     },
   );
@@ -415,7 +435,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       const kid = await data.findKid(db, family.id, a.kid);
       const l = await data.findList(db, family.id, a.list);
       const dir = a.direction ?? 'both';
-      await data.assignList(db, kid, l, dir);
+      await assignListLogged(mctx, kid, l, dir);
       return `${kid.name} lernt jetzt „${l.name}“ (${DIRECTION_LABEL[dir]}).`;
     },
   );
@@ -432,7 +452,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     async (a) => {
       const kid = await data.findKid(db, family.id, a.kid);
       const l = await data.findList(db, family.id, a.list);
-      await data.setAssignmentActive(db, kid, l, a.active);
+      await setListActiveLogged(mctx, kid, l, a.active);
       return `„${l.name}“ ist für ${kid.name} jetzt ${a.active ? 'aktiv' : 'pausiert'}.`;
     },
   );
@@ -448,7 +468,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     async (a) => {
       const kid = await data.findKid(db, family.id, a.kid);
       const l = await data.findList(db, family.id, a.list);
-      await data.unassignList(db, kid, l);
+      await unassignListLogged(mctx, kid, l);
       return `${kid.name} lernt „${l.name}“ nicht mehr.`;
     },
   );
@@ -548,7 +568,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     {
       title: 'Vokabeltest eintragen',
       description:
-        'Trägt einen anstehenden Vokabeltest (Klassenarbeit, Test) ein. Ist die Liste eine Klassenliste, gilt der Test für die ganze Klasse (alle Kinder der Klasse sehen ihn; jedes Kind hat seinen eigenen Stand) – außer mit family_only=true, dann nur für das angegebene Kind. Das Kind sieht ihn auf seiner Startseite mit Countdown, Bereitschaft und „Für den Test üben“. Bis zum Termin mischen die täglichen Runden Testwörter (in der Testrichtung) und den übrigen Wortschatz: mehr als 7 Tage vorher 2 von 10 Aufgaben, 4–7 Tage 5, 2–3 Tage 6, am Vortag 7 und die schriftliche Runde wird ein Probetest auf Papier mit allen Testwörtern; am Testtag gelten die Aufgaben als erledigt (freiwilliges Aufwärmen). In den 3 Tagen vorher kommen keine neuen Wörter außer Testwörtern dazu. Wörter: alle einer Liste, alle mit bestimmten Tags (z. B. Seiten), einzelne Wörter oder Kombinationen (Tags + Extra-Wörter, exclude_tags); from_position/to_position grenzen vorher auf einen Bereich ein. Weitere Listen mit update_exam (add=true) hinzufügen.',
+        'Trägt einen anstehenden Vokabeltest (Klassenarbeit, Test) ein. Ist die Liste eine Klassenliste, wird es ein Klassentest: er gilt für alle Kinder der Klasse, die seine Liste zugewiesen haben (jedes Kind hat seinen eigenen Stand; einzelne Kinder blendet hide_exam aus) – außer mit family_only=true, dann nur für das angegebene Kind. Klassentests dürfen alle Familien der Klasse ändern und löschen; sie werden nur hier eingetragen (nicht im Elternbereich). Das Kind sieht ihn auf seiner Startseite mit Countdown, Bereitschaft und „Für den Test üben“. Bis zum Termin mischen die täglichen Runden Testwörter (in der Testrichtung) und den übrigen Wortschatz: mehr als 7 Tage vorher 2 von 10 Aufgaben, 4–7 Tage 5, 2–3 Tage 6, am Vortag 7 und die schriftliche Runde wird ein Probetest auf Papier mit allen Testwörtern; am Testtag gelten die Aufgaben als erledigt (freiwilliges Aufwärmen). In den 3 Tagen vorher kommen keine neuen Wörter außer Testwörtern dazu. Wörter: alle einer Liste, alle mit bestimmten Tags (z. B. Seiten), einzelne Wörter oder Kombinationen (Tags + Extra-Wörter, exclude_tags); from_position/to_position grenzen vorher auf einen Bereich ein. Weitere Listen mit update_exam (add=true) hinzufügen.',
       inputSchema: {
         kid: optStr('Name oder ID des Kindes (nötig für Familienlisten oder mit family_only=true)'),
         class: optStr('Optional: Name oder ID der Klasse (Standard: die Klasse der Liste)'),
@@ -560,10 +580,10 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     },
     async ({ class: classRef, family_only, ...a }) => {
       // Like create_list: a class list makes a class test (the family's class, or the list's class).
-      const r = await createExamFor(ctx, { kidRef: a.kid, classRef, familyOnly: family_only, name: a.name, date: a.date, ...selectionOf(a) });
+      const r = await createExamFor(mctx, { kidRef: a.kid, classRef, familyOnly: family_only, name: a.name, date: a.date, ...selectionOf(a) });
       const { classId, kid } = r;
       const past = r.exam.date < berlinToday() ? ' Achtung: das Datum liegt in der Vergangenheit.' : '';
-      const who = classId ? 'die ganze Klasse' : kid!.name;
+      const who = classId ? 'die Klasse (alle Kinder, die die Liste üben)' : kid!.name;
       const hint = !classId && !r.assigned ? ` Hinweis: ${kid!.name} lernt „${r.list.name}“ sonst nicht – die Wörter kommen nur über „Für den Test üben“ dran.` : '';
       return `Vokabeltest „${r.exam.name}“ für ${who} am ${dateLabel(r.exam.date)} eingetragen (id ${r.exam.id}): ${r.vocab.length} Wörter aus „${r.list.name}“ (${DIRECTION_LABEL[r.direction]}).${hint}${past}`;
     },
@@ -589,7 +609,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     async (a) => {
       const kidId = a.kid ? (await data.findKid(db, family.id, a.kid)).id : undefined;
       const exam = await data.findExam(db, family.id, a.exam, kidId);
-      const r = await data.updateExam(db, family.id, exam, {
+      const r = await updateExamChecked(mctx, exam, {
         name: a.name,
         date: a.date,
         selection: a.list ? selectionOf({ ...a, list: a.list }) : undefined,
@@ -618,7 +638,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       const words = await data.examWords(db, exam.id);
       if (a.confirm !== true)
         return `Vorschau: Der Vokabeltest „${exam.name}“ am ${dateLabel(exam.date)} mit ${words.length} Wörtern würde gelöscht (der Lernfortschritt bleibt). Zum Löschen erneut mit confirm=true aufrufen.`;
-      await data.deleteExam(db, exam, family.id);
+      await deleteExamChecked(mctx, exam);
       return `Vokabeltest „${exam.name}“ wurde gelöscht.`;
     },
   );
@@ -663,15 +683,89 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       annotations: { idempotentHint: true },
     },
     async ({ email }) => {
-      const r = await data.inviteParent(db, family.id, email);
+      const r = await inviteParentLogged(mctx, email);
       return r === 'added'
         ? `${email} gehört jetzt zu „${family.name}“.`
         : `${email} ist eingeladen und wird beim ersten Login automatisch „${family.name}“ zugeordnet.`;
     },
   );
 
-  registerClassTools(tool, ctx);
-  registerConjTools(tool, ctx);
+  tool(
+    'hide_exam',
+    {
+      title: 'Vokabeltest für ein Kind ausblenden',
+      description:
+        'Blendet einen (Klassen-)Vokabeltest für ein Kind aus (hidden=true) oder wieder ein (hidden=false), z. B. wenn das Kind ihn nicht mitschreibt. Ein ausgeblendeter Test zählt für das Kind nicht mehr für Runden, Tagesplan, „Heute zu tun“ und die Startseite; für andere Kinder ändert sich nichts.',
+      inputSchema: {
+        kid: kidRef,
+        exam: required('Name oder ID des Tests (siehe list_exams)'),
+        hidden: z.boolean().describe('true = für das Kind ausblenden, false = wieder einblenden'),
+      },
+      annotations: { idempotentHint: true },
+    },
+    async (a) => {
+      const kid = await data.findKid(db, family.id, a.kid);
+      const exam = await data.findExam(db, family.id, a.exam);
+      const r = await setExamHiddenFor(mctx, kid, exam, a.hidden);
+      const state = a.hidden ? 'ausgeblendet' : 'wieder eingeblendet';
+      return r.changed ? `„${exam.name}“ ist für ${kid.name} jetzt ${state}.` : `„${exam.name}“ war für ${kid.name} schon ${state}.`;
+    },
+  );
+
+  tool(
+    'audit_log',
+    {
+      title: 'Änderungsprotokoll',
+      description:
+        `Zeigt, wer wann was geändert hat (über MCP oder den Elternbereich): Listen, Wörter, Tests, Zuweisungen, Kinder, Klassen, Einladungen – mit vorher/nachher bei Änderungen. Sichtbar sind die Einträge eurer Familie und die Änderungen an Klassenlisten und Klassentests eurer Klassen (auch durch andere Familien). Nicht protokolliert wird das Üben der Kinder. Standard: die letzten ${AUDIT_DEFAULT_LIMIT} Einträge.`,
+      inputSchema: {
+        class: optStr('Optional: nur Einträge zu dieser Klasse (Name oder ID)'),
+        list: optStr('Optional: nur Einträge zu dieser Liste (Name oder ID)'),
+        exam: optStr('Optional: nur Einträge zu diesem Test (Name oder ID; auch gelöschte per ID)'),
+        kid: optStr('Optional: nur Einträge zu diesem Kind (Name oder ID)'),
+        actor: optStr('Optional: nur Änderungen dieser Person (Name, E-Mail oder Teil davon)'),
+        since: optStr('Optional: erst ab diesem Datum (JJJJ-MM-TT) oder Zeitpunkt (ISO)'),
+        limit: optInt(`Höchstens so viele Einträge (Standard ${AUDIT_DEFAULT_LIMIT}, max. 500)`),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async (a) => {
+      // Deleted lists/tests are not found by name any more: then the given text is used as id.
+      const orId = async <T,>(ref: string | undefined, find: (r: string) => Promise<T & { id: string }>) => {
+        if (!ref?.trim()) return undefined;
+        try {
+          return (await find(ref)).id;
+        } catch (e) {
+          if (e instanceof UserError) return ref.trim();
+          throw e;
+        }
+      };
+      let since: number | undefined;
+      if (a.since?.trim()) {
+        const s = a.since.trim();
+        since = /^\d{4}-\d{2}-\d{2}$/.test(s) ? Date.parse(`${s}T00:00:00+01:00`) : Date.parse(s);
+        if (Number.isNaN(since)) throw new UserError(`„${a.since}“ ist kein Datum (JJJJ-MM-TT).`);
+      }
+      const classId = a.class?.trim()
+        ? (await myClasses(db, family.id)).find((c) => c.id === a.class!.trim() || c.name.toLowerCase() === a.class!.trim().toLowerCase())?.id
+        : undefined;
+      if (a.class?.trim() && !classId) throw new UserError(`Keine Klasse „${a.class}“.`);
+      const rows = await listAudit(db, family.id, {
+        classId,
+        listId: await orId(a.list, (r) => data.findList(db, family.id, r)),
+        examId: await orId(a.exam, (r) => data.findExam(db, family.id, r)),
+        kidId: await orId(a.kid, (r) => data.findKid(db, family.id, r)),
+        actor: a.actor,
+        since,
+        limit: a.limit,
+      });
+      if (!rows.length) return 'Keine Einträge im Änderungsprotokoll (für diese Filter).';
+      return [`${rows.length} Einträge, neueste zuerst:`, ...rows.map((r) => formatAudit(r, family.id))].join('\n');
+    },
+  );
+
+  registerClassTools(tool, ctx, mctx);
+  registerConjTools(tool, ctx, mctx);
 
   tool(
     'list_problem_reports',
@@ -708,6 +802,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     async (a) => {
       const scope: ReportScope = reportAdmin ? { all: true } : { familyId: family.id };
       const r = await resolveReport(db, scope, a.id, a.note ?? null, user.id);
+      await audit(mctx, { action: 'resolve_problem_report', target: { type: 'report', id: r.id }, summary: { note: a.note ?? null, wasResolved: r.wasResolved } });
       return r.wasResolved ? `Meldung ${r.id} war schon erledigt; Notiz aktualisiert.` : `Meldung ${r.id} ist erledigt.`;
     },
   );

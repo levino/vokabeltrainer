@@ -27,8 +27,8 @@ if (listRef) {
 }
 const [words, tags] = list ? await Promise.all([listTaggedVocab(db(), list.id), listTags(db(), list.id)]) : [[], []];
 const listClass = list?.class_id ? classes.find((c) => c.id === list.class_id) : undefined;
+// Class tests are entered only via MCP (create_exam); here only tests for one kid.
 const targets = [
-  ...(listClass ? [{ value: `class:${listClass.id}`, label: `🎒 Die ganze Klasse ${classLabel(listClass)}` }] : []),
   ...kids.map((k) => ({ value: `kid:${k.id}`, label: `${k.emoji} Nur ${k.name}` })),
 ];
 const target = refill(f, 'for', targets[0]?.value);
@@ -84,7 +84,7 @@ const hasLists = ownLists.length > 0 || byClass.some((l) => l.length > 0);
           <div class="field for">
             <label for="for">Für wen?</label>
             <select id="for" name="for">{targets.map((t) => <option value={t.value} selected={t.value === target}>{t.label}</option>)}</select>
-            {listClass && <p class="small muted">Ein Klassentest gilt für alle Kinder der Klasse; jedes Kind hat seinen eigenen Stand.</p>}
+            {listClass && <p class="small muted">Klassentests (für alle Kinder der Klasse, die diese Liste üben) tragt ihr über den KI-Assistenten ein (create_exam). Hier nur für ein Kind.</p>}
           </div>
           <ExamWordPicker list={list} words={words} tags={tags} form={f} />
           <button>Test eintragen</button>

@@ -299,12 +299,16 @@ vor einem Test sind immer frei.
 
 ## Vokabeltests 📅
 
-Eltern tragen Tests unter `/eltern/verwalten` oder über Claude ein (`create_exam`: Name, Datum `JJJJ-MM-TT`, Liste und
+Eltern tragen Tests für ein Kind unter `/eltern/verwalten` oder über Claude ein, Klassentests nur über Claude (`create_exam`: Name, Datum `JJJJ-MM-TT`, Liste und
 Auswahl: ganze Liste, Wörter mit bestimmten **Tags**, einzelne Wörter, Kombinationen inkl.
 `exclude_tags`, optional ein Nummernbereich und die Richtung). Tabellen `exams` und `exam_vocab`
 (`migrations/0006_exams.sql`). Ist die Liste eine **Klassenliste**, wird es ein **Klassentest**
-(`exams.class_id`, `migrations/0008_class_exams.sql`): alle Kinder der Klasse sehen ihn, jedes mit
-seinem eigenen Stand; ändern/löschen dürfen nur die anlegende Familie und Klassen-Admins. Mit
+(`exams.class_id`, `migrations/0008_class_exams.sql`): er gilt nur für die Kinder (der Familien der
+Klasse), die **seine Liste zugewiesen** haben (auch pausiert; `examForKidSql` in `src/lib/db.ts`), jedes
+mit seinem eigenen Stand; ändern/löschen darf ihn jede Familie der Klasse. Eltern können einen Test für
+ein einzelnes Kind **ausblenden** (`hide_exam` bzw. Schalter auf der Kind-Seite unter
+`/eltern/verwalten/kind/<id>`, Tabelle `exam_hidden`, `migrations/0020_exam_hidden.sql`): dann zählt er für
+dieses Kind nicht für Runden, Tagesplan, „Heute zu tun“ und Startseite. Mit
 `family_only=true` (und `kid`) gilt er nur für ein Kind. Ist der Test vorbei und saß jedes Wort zuletzt,
 gibt es das Abzeichen **Testheld**. Bis zum Testtag steht der Test oben auf der Startseite: Countdown
 („Test am Freitag – noch 3 Tage“), Wörter, wie viele sicher sitzen, Balken und ein Satz zur
@@ -406,22 +410,38 @@ Vokabellisten: eine Familie tippt die Unit ab, alle Kinder der Klasse lernen sie
 - **Besitzer einer Liste**: `lists.class_id` leer → Liste der Familie `family_id` (privat, wie bisher;
   bestehende Listen bleiben unverändert). `class_id` gesetzt → die Liste gehört der Klasse,
   `family_id` ist die Familie, die sie angelegt hat. Dasselbe Muster (`family_id` + `class_id`,
-  `visibleToFamilySql`, `canModifyOwned` in `src/lib/db.ts`) ist für andere teilbare Dinge gedacht,
-  z. B. Klassenarbeiten.
+  `visibleToFamilySql`, `canModifyOwned` in `src/lib/db.ts`) gilt auch für Klassentests.
 - **Standard Klasse**: Schulfach-Listen gehören in die Klasse. Ist die Familie in genau einer Klasse,
   legt `create_list` die Liste dort an; bei mehreren muss `class` angegeben werden; `family_only=true`
   macht sie privat. `share_list` verschiebt eine bestehende Familienliste in eine Klasse – Liste und
   Wörter behalten ihre IDs, Zuweisungen und Lernstand aller Kinder bleiben. `copy_list` kopiert eine
   Klassenliste als private Liste in die Familie (ohne Lernstand).
 - **Rechte**: Jede Mitgliedsfamilie sieht die Klassenlisten, legt neue an, ergänzt Wörter und weist sie
-  eigenen Kindern zu. Ändern/Löschen einer Klassenliste und ihrer Wörter: nur die anlegende Familie und
-  die Klassen-Admins. Klasse umbenennen und Klassen-Einladungen: nur Admins. Verlässt die letzte
+  eigenen Kindern zu. Ändern/Löschen einer Klassenliste, ihrer Wörter und der Klassentests: **jede
+  Familie der Klasse** (keine Admin-Ebene; nachvollziehbar über das Änderungsprotokoll, s. u.). Klasse umbenennen und Klassen-Einladungen: nur Admins. Verlässt die letzte
   Admin-Familie die Klasse, wird die am längsten dabei seiende Familie Admin; verlässt die letzte
   Familie, wird die Klasse samt Listen gelöscht.
 - **Datenschutz**: Lernstand, Tests und Zuweisungen bleiben pro Kind/Familie. Andere Familien sehen von
   einer Klasse nur die *Anzahl* der Familien und Kinder – keine Familiennamen, keine Kindernamen, nicht
   wer eine Liste angelegt hat („von euch“ nur bei den eigenen). Auf der Listenseite stehen nur die
-  eigenen Kinder.
+  eigenen Kinder. Ausnahme: das Änderungsprotokoll nennt bei Änderungen an Klassenlisten, ihren Wörtern
+  und Klassentests, wer (Name/E-Mail) sie gemacht hat.
+
+### Änderungsprotokoll (Audit-Trail) 📜
+
+Jede Änderung durch Eltern – über MCP oder den Elternbereich – landet in `audit_log`
+(`migrations/0019_audit_log.sql`, `src/lib/audit.ts`; geschrieben in `src/lib/manage.ts` und den
+MCP-Tools): Zeitpunkt, wer (User-ID, Name, E-Mail), Familie, Weg (`mcp`/`web`), Aktion (`create_list`,
+`add_vocab`, `update_vocab`, `delete_vocab`, `tag_vocab`, `create_exam`, `update_exam`, `delete_exam`,
+`hide_exam`/`show_exam`, `assign_list`, `pause_list`, `create_kid`, `update_kid`, `delete_kid`,
+`share_list`, `copy_list`, Klassen, Einladungen, Verbformen …), Ziel (Typ + ID + Name), bei Klasseninhalten
+die Klasse, und eine kurze JSON-Zusammenfassung (bei Änderungen vorher/nachher). Das Üben der Kinder wird
+nicht protokolliert. Keine Fremdschlüssel: Einträge überleben das Gelöschte.
+
+Lesen per MCP-Tool `audit_log` (Filter `class`, `list`, `exam`, `kid`, `actor`, `since`, `limit`;
+Standard: die letzten 50). Sichtbar sind die Einträge der eigenen Familie und alle Einträge mit der
+Klasse einer eigenen Klasse. Zuweisungen, Kinder und Ausblenden gehören der Familie und tragen nie
+eine Klasse – andere Familien sehen nicht, wer was lernt.
 
 ### Klassen aus dem Schul-Login (Zitadel) 🏫
 
@@ -489,8 +509,9 @@ Dann z. B.: „Hier ist ein Foto von Unit 4 – lege die Liste an und weise sie 
 
 Tools: `overview`, `create_kid`, `update_kid`, `delete_kid`, `create_list`, `update_list`, `delete_list`,
 `add_vocab`, `list_vocab`, `update_vocab` (beide optional mit MC-Ablenkern `distractors`), `delete_vocab`, `tag_vocab`, `list_tags`, `assign_list`,
-`pause_list`, `unassign_list`, `create_exam`, `update_exam`, `delete_exam`, `list_exams`,
-`kid_progress` (Stufen, „Heute zu tun“, letzte 7 Tage, Tests), `invite_parent`. Löschende Tools liefern ohne `confirm=true` nur eine Vorschau.
+`pause_list`, `unassign_list`, `create_exam`, `update_exam`, `delete_exam`, `list_exams`, `hide_exam`
+(Test für ein Kind aus-/einblenden), `kid_progress` (Stufen, „Heute zu tun“, letzte 7 Tage, Tests),
+`invite_parent`, `audit_log` (wer hat wann was geändert, s. „Änderungsprotokoll“). Löschende Tools liefern ohne `confirm=true` nur eine Vorschau.
 
 ## Als App installieren 📲
 

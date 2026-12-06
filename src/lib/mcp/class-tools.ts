@@ -1,26 +1,18 @@
 import { z } from 'zod';
-import {
-  addKidToClass,
-  classLabel,
-  copyList,
-  createClass,
-  findClass,
-  leaveClass,
-  myClasses,
-  classLists,
-  removeKidFromClass,
-  shareList,
-  updateClass,
-} from '../classes';
+import { classLabel, createClass, findClass, leaveClass, myClasses, classLists, updateClass } from '../classes';
 import { SYNCED_CLASS_MESSAGE, syncUserClasses } from '../class-sync';
 import * as data from '../db';
 import { languageName } from '../db';
 import { createInvite, DEFAULT_INVITE_DAYS, inviteStatus, inviteUrl, listInvites, revokeInvite } from '../invites';
 import type { RegisterTool, ToolContext } from './tools';
+import { audit } from '../audit';
+import { addKidToClassLogged, copyListLogged, type ManageCtx, removeKidFromClassLogged, shareListLogged } from '../manage';
 
 /** MCP tools for classes, shared lists and invite links (see src/lib/classes.ts
  * for the permission and privacy rules). Registered by registerTools. */
-export const registerClassTools = (tool: RegisterTool, { db, user, family, origin, classSync = null }: ToolContext) => {
+export const registerClassTools = (tool: RegisterTool, ctx: ToolContext, mctx: ManageCtx = ctx) => {
+  const { db, user, family, origin, classSync = null } = ctx;
+  const log = (e: Parameters<typeof audit>[1]) => audit(mctx, e);
   const required = (desc: string) => z.string().refine((s) => s.trim() !== '', 'darf nicht leer sein').describe(desc);
   const optStr = (desc: string) => z.string().describe(desc).optional();
   const classRef = required('Name oder ID der Klasse');
@@ -67,6 +59,7 @@ export const registerClassTools = (tool: RegisterTool, { db, user, family, origi
     },
     async (a) => {
       const c = await createClass(db, user, family, a);
+      await log({ action: 'create_class', target: { type: 'class', id: c.id, label: c.name }, classId: c.id, summary: { name: c.name, school: a.school ?? null } });
       return `Klasse „${classLabel(c)}“ angelegt (id ${c.id}). Ihr seid Admin.`;
     },
   );
@@ -84,6 +77,12 @@ export const registerClassTools = (tool: RegisterTool, { db, user, family, origi
       if (synced(found) && patch.name !== undefined && patch.name.trim() !== found.name)
         throw new data.UserError(`${SYNCED_CLASS_MESSAGE} Der Name kommt von dort.`);
       const c = await updateClass(db, family.id, found, patch);
+      await log({
+        action: 'update_class',
+        target: { type: 'class', id: c.id, label: c.name },
+        classId: c.id,
+        summary: { name: [found.name, c.name], school: [found.school ?? null, c.school ?? null] },
+      });
       return `Gespeichert: ${classLabel(c)}.`;
     },
   );
@@ -132,7 +131,7 @@ export const registerClassTools = (tool: RegisterTool, { db, user, family, origi
     async (a) => {
       const kid = await data.findKid(db, family.id, a.kid);
       const c = await findClass(db, family.id, a.class);
-      const { assigned } = await addKidToClass(db, kid, c, { assignLists: a.assign_lists });
+      const { assigned } = await addKidToClassLogged(mctx, kid, c, { assignLists: a.assign_lists });
       return `${kid.name} ist jetzt in der Klasse „${c.name}“.${a.assign_lists ? ` ${assigned} Listen neu zugewiesen.` : ''}`;
     },
   );
@@ -148,7 +147,7 @@ export const registerClassTools = (tool: RegisterTool, { db, user, family, origi
     async (a) => {
       const kid = await data.findKid(db, family.id, a.kid);
       const c = await findClass(db, family.id, a.class);
-      await removeKidFromClass(db, kid, c);
+      await removeKidFromClassLogged(mctx, kid, c);
       return `${kid.name} ist nicht mehr in der Klasse „${c.name}“.`;
     },
   );
@@ -170,6 +169,8 @@ export const registerClassTools = (tool: RegisterTool, { db, user, family, origi
         return `Vorschau: Eure Familie würde „${c.name}“ verlassen; eure Kinder lernen deren Listen dann nicht mehr.${last} Zum Verlassen erneut mit confirm=true aufrufen.`;
       }
       const r = await leaveClass(db, family.id, c);
+      // Family-level: no class_id (the other families do not see who left).
+      await log({ action: 'leave_class', target: { type: 'class', id: c.id, label: c.name }, summary: { class: c.name, deleted: r.deleted } });
       return r.deleted ? `„${c.name}“ wurde verlassen und gelöscht.` : `Ihr habt „${c.name}“ verlassen.${r.promoted ? ' Eine andere Familie ist jetzt Admin.' : ''}`;
     },
   );
@@ -179,14 +180,14 @@ export const registerClassTools = (tool: RegisterTool, { db, user, family, origi
     {
       title: 'Liste in Klasse verschieben',
       description:
-        'Verschiebt eine eigene (private) Familienliste in eine Klasse, damit alle Familien der Klasse sie sehen und zuweisen können. Wörter, Zuweisungen und der Lernstand aller Kinder bleiben erhalten (gleiche IDs). Danach dürfen nur ihr und die Klassen-Admins sie ändern oder löschen; andere Familien dürfen Wörter ergänzen.',
+        'Verschiebt eine eigene (private) Familienliste in eine Klasse, damit alle Familien der Klasse sie sehen und zuweisen können. Wörter, Zuweisungen und der Lernstand aller Kinder bleiben erhalten (gleiche IDs). Danach dürfen alle Familien der Klasse sie ändern und löschen (jede Änderung steht in audit_log).',
       inputSchema: { list: listRef, class: classRef },
       annotations: { idempotentHint: true },
     },
     async (a) => {
       const l = await data.findList(db, family.id, a.list);
       const c = await findClass(db, family.id, a.class);
-      await shareList(db, family.id, l, c);
+      await shareListLogged(mctx, l, c);
       return `„${l.name}“ gehört jetzt zur Klasse „${c.name}“. Lernstand und Zuweisungen sind unverändert.`;
     },
   );
@@ -201,7 +202,7 @@ export const registerClassTools = (tool: RegisterTool, { db, user, family, origi
     },
     async (a) => {
       const l = await data.findList(db, family.id, a.list);
-      const { list, words } = await copyList(db, family.id, l, a.name);
+      const { list, words } = await copyListLogged(mctx, l, a.name);
       return `Kopie „${list.name}“ (id ${list.id}) mit ${words} Wörtern angelegt – privat für eure Familie.`;
     },
   );
@@ -224,6 +225,12 @@ export const registerClassTools = (tool: RegisterTool, { db, user, family, origi
       if (a.kind === 'class' && classSync) throw new data.UserError(`${SYNCED_CLASS_MESSAGE} Einladungen in Klassen gibt es deshalb hier nicht; Familien-Einladungen (kind=family) gehen weiter.`);
       const cls = a.kind === 'class' ? await findClass(db, family.id, a.class ?? '') : undefined;
       const { invite, token } = await createInvite(db, { user, family }, { kind: a.kind, cls, expiresInDays: a.expires_in_days, maxUses: a.max_uses });
+      await log({
+        action: 'create_invite',
+        target: { type: 'invite', id: invite.id },
+        classId: cls?.id ?? null,
+        summary: { kind: a.kind, class: cls?.name ?? null, expires_at: invite.expires_at, max_uses: invite.max_uses },
+      });
       const url = inviteUrl(origin ?? 'https://vokabeltrainer.fws-maschsee-test.de', token);
       const target = cls ? `in die Klasse „${cls.name}“` : `in die Familie „${family.name}“`;
       const limits = [
@@ -265,6 +272,7 @@ export const registerClassTools = (tool: RegisterTool, { db, user, family, origi
     },
     async ({ id }) => {
       const i = await revokeInvite(db, family.id, id);
+      await log({ action: 'revoke_invite', target: { type: 'invite', id }, classId: i.kind === 'class' ? i.class_id : null, summary: { kind: i.kind, class: i.class_name ?? null } });
       return `Einladungslink ${i.kind === 'class' ? `in die Klasse „${i.class_name}“` : `in die Familie „${i.family_name}“`} widerrufen.`;
     },
   );

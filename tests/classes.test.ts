@@ -49,7 +49,7 @@ describe('class lists: ownership and visibility', () => {
     expect((await data.getVocabInFamily(db, b.family.id, added[0].id)).foreign_text).toBe('dog');
   });
 
-  it('lets only the creating family and class admins change or delete a class list', async () => {
+  it('lets every member family change or delete a class list, but no outsider', async () => {
     const { a, b, c } = await classWithTwoFamilies('perm');
     const third = await setup('perm-c');
     const { token } = await inv.createInvite(db, a, { kind: 'class', cls: c });
@@ -57,15 +57,19 @@ describe('class lists: ownership and visibility', () => {
 
     const byB = await cls.createClassList(db, b.family.id, await cls.findClass(db, b.family.id, c.id), { name: 'Von B', foreign_lang: 'fr' });
     const { added } = await data.addVocab(db, byB, [{ foreign: 'le chat', native: 'die Katze' }]);
-    // creator (B) and admin (A) may; plain member (C) may not
+    const outsider = await setup('perm-x');
+    // creator (B), admin (A) and plain member (C) may – no admin layer
     await data.assertCanModifyList(db, b.family.id, byB);
     await data.assertCanModifyList(db, a.family.id, byB);
-    await expect(data.assertCanModifyList(db, third.family.id, byB)).rejects.toThrow(/Klassenliste/);
-    await expect(data.updateVocab(db, third.family.id, added[0].id, { native: 'falsch' })).rejects.toThrow(/Klassenliste/);
-    await expect(data.deleteVocab(db, third.family.id, [added[0].id])).rejects.toThrow(/Klassenliste/);
-    expect((await data.updateVocab(db, a.family.id, added[0].id, { native: 'die Katze (f)' })).native_text).toBe('die Katze (f)');
-    // ... but C may still add words
-    expect((await data.addVocab(db, byB, [{ foreign: 'le chien', native: 'der Hund' }])).added).toHaveLength(1);
+    await data.assertCanModifyList(db, third.family.id, byB);
+    expect((await data.updateVocab(db, third.family.id, added[0].id, { native: 'die Katze (f)' })).native_text).toBe('die Katze (f)');
+    // an outsider may not (not even see it)
+    await expect(data.assertCanModifyList(db, outsider.family.id, byB)).rejects.toThrow(/nicht \(mehr\)/);
+    await expect(data.updateVocab(db, outsider.family.id, added[0].id, { native: 'falsch' })).rejects.toThrow(data.UserError);
+    // a family that left the class loses the right
+    await cls.leaveClass(db, third.family.id, await cls.findClass(db, third.family.id, c.id));
+    await expect(data.assertCanModifyList(db, third.family.id, byB)).rejects.toThrow(/nicht \(mehr\)/);
+    expect((await data.deleteVocab(db, a.family.id, [added[0].id])).length).toBe(1);
   });
 
   it('keeps learning progress per kid and hides other families’ kids', async () => {
@@ -136,7 +140,7 @@ describe('class lists: ownership and visibility', () => {
     expect(await db.prepare('SELECT 1 FROM lists WHERE id = ?').bind(list.id).first()).toBeNull();
   });
 
-  it('makes class exams visible to the kids of the class, with readiness per kid and changes only by owners', async () => {
+  it('makes class exams apply to the kids who learn their list, with readiness per kid, changes by every member family and per-kid hiding', async () => {
     const { a, b, c } = await classWithTwoFamilies('exam');
     const outsider = await setup('exam-x');
     const list = await cls.createClassList(db, a.family.id, c, { name: 'Unit 4', foreign_lang: 'en' });
@@ -156,7 +160,21 @@ describe('class lists: ownership and visibility', () => {
     const names = async (kid: data.Kid) => (await data.kidExams(db, kid, { t })).map((e) => e.exam.name);
     expect(await names(mia)).toEqual(['Unit 4 Test']);
     expect(await names(ben)).toEqual(['Unit 4 Test']);
-    expect(await names(eva)).toEqual([]); // not in the class
+    expect(await names(eva)).toEqual([]); // does not have the list assigned
+    // A class test concerns only kids who have its list assigned (also without class_kids).
+    await data.assignList(db, eva, await data.findList(db, b.family.id, list.id), 'both');
+    expect(await names(eva)).toEqual(['Unit 4 Test']);
+    await data.unassignList(db, eva, await data.findList(db, b.family.id, list.id));
+    expect(await names(eva)).toEqual([]);
+
+    // Per-kid opt-out: hidden for Ben only; still listed with includeHidden.
+    await data.setExamHidden(db, ben, exam, true);
+    expect(await names(ben)).toEqual([]);
+    expect((await data.kidExams(db, ben, { t, includeHidden: true })).map((e) => [e.exam.name, e.hidden])).toEqual([['Unit 4 Test', true]]);
+    expect(await names(mia)).toEqual(['Unit 4 Test']);
+    expect((await data.buildPackage(db, ben, {}, t)).exam ?? null).toBeNull();
+    await data.setExamHidden(db, ben, exam, false);
+    expect(await names(ben)).toEqual(['Unit 4 Test']);
 
     // Results stay per kid.
     await data.recordReview(db, ben, { vocabId: added[0].id, direction: 'to_foreign', grade: 'good', mode: 'learn' }, t);
@@ -165,11 +183,11 @@ describe('class lists: ownership and visibility', () => {
     expect(benExam.readiness.unseen).toBe(1);
     expect(miaExam.readiness.unseen).toBe(2);
 
-    // Visible to member families, not to outsiders; only the creator (or a class admin) may change it.
+    // Visible to member families, not to outsiders; every member family may change it.
     expect((await data.findExam(db, b.family.id, 'unit 4 test')).id).toBe(exam.id);
     await expect(data.findExam(db, outsider.family.id, exam.id)).rejects.toThrow(data.UserError);
-    await expect(data.updateExam(db, b.family.id, exam, { name: 'Von B' })).rejects.toThrow(data.UserError);
-    await expect(data.deleteExam(db, exam, b.family.id)).rejects.toThrow(data.UserError);
+    await expect(data.updateExam(db, outsider.family.id, exam, { name: 'Fremd' })).rejects.toThrow(data.UserError);
+    expect((await data.updateExam(db, b.family.id, exam, { name: 'Von B' })).exam.name).toBe('Von B');
     expect((await data.updateExam(db, a.family.id, exam, { name: 'Unit 4 Vokabeltest' })).exam.name).toBe('Unit 4 Vokabeltest');
 
     // The kid's round for the exam works through the class.
@@ -306,13 +324,12 @@ describe('mcp class tools', () => {
     expect((await call(b, 'create_list', { name: 'Privat B', foreign_lang: 'en', family_only: true })).text).toContain('privat');
     expect((await call(a, 'add_vocab', { list: 'Englisch Unit 1', items: [{ foreign: 'dog', native: 'Hund' }] })).text).toContain('1 Wörter');
     expect((await call(a, 'list_vocab', { list: 'Englisch Unit 1' })).text).toContain('dog = Hund');
-    // A is admin, so A may rename B's list; B may not touch A's.
+    // Every member family may change class lists (A renames B's list, B A's).
     expect((await call(a, 'update_list', { list: 'Englisch Unit 1', name: 'Englisch Unit 1 (5a)' })).isError).toBe(false);
     expect((await call(a, 'share_list', { list: 'Französisch – 5a', class: '5a Gruppe A' })).text).toContain('gehört jetzt zur Klasse');
-    const denied = await call(b, 'delete_list', { list: 'Französisch – 5a' });
-    expect(denied).toMatchObject({ isError: true });
-    expect(denied.text).toContain('Klassenliste');
-    expect((await call(a, 'delete_list', { list: 'Englisch Unit 1 (5a)' })).text).toContain('Klassenliste: sie verschwindet für alle Familien');
+    expect((await call(b, 'update_list', { list: 'Französisch – 5a', name: 'Französisch 5a' })).isError).toBe(false);
+    expect((await call(b, 'update_list', { list: 'Französisch 5a', name: 'Französisch – 5a' })).isError).toBe(false);
+    expect((await call(b, 'delete_list', { list: 'Englisch Unit 1 (5a)' })).text).toContain('Klassenliste: sie verschwindet für alle Familien');
 
     await call(b, 'create_kid', { name: 'Ben' });
     expect((await call(b, 'add_kid_to_class', { kid: 'Ben', class: '5a Gruppe A', assign_lists: true })).text).toContain('2 Listen neu zugewiesen');
@@ -320,10 +337,29 @@ describe('mcp class tools', () => {
     // A test on a class list is a class test by default: Ben (B's kid) sees it.
     await call(a, 'add_vocab', { list: 'Französisch – 5a', items: [{ foreign: 'le chat', native: 'die Katze' }] });
     const examText = (await call(a, 'create_exam', { name: 'Vokabeltest Lektion 1', date: '2099-01-15', list: 'Französisch – 5a' })).text;
-    expect(examText).toContain('für die ganze Klasse');
+    expect(examText).toContain('für die Klasse');
     expect((await call(b, 'list_exams', { kid: 'Ben' })).text).toContain('Vokabeltest Lektion 1“');
     expect((await call(b, 'list_exams', { kid: 'Ben' })).text).toContain('(Klassentest)');
-    expect((await call(b, 'delete_exam', { exam: 'Vokabeltest Lektion 1', confirm: true })).isError).toBe(true);
+    // B may change the class test too; hide_exam opts Ben out (only Ben).
+    expect((await call(b, 'update_exam', { exam: 'Vokabeltest Lektion 1', date: '2099-01-16' })).text).toContain('2099');
+    expect((await call(b, 'hide_exam', { kid: 'Ben', exam: 'Vokabeltest Lektion 1', hidden: true })).text).toContain('ausgeblendet');
+    expect((await call(b, 'list_exams', { kid: 'Ben' })).text).not.toContain('Vokabeltest Lektion 1');
+    expect((await call(b, 'hide_exam', { kid: 'Ben', exam: 'Vokabeltest Lektion 1', hidden: false })).text).toContain('wieder eingeblendet');
+    expect((await call(b, 'list_exams', { kid: 'Ben' })).text).toContain('Vokabeltest Lektion 1');
+
+    // audit_log: A sees B's change to the class test (with before/after), but not B's kid business.
+    const logA = (await call(a, 'audit_log', { exam: 'Vokabeltest Lektion 1' })).text;
+    expect(logA).toContain('update_exam');
+    expect(logA).toContain('Sara Schmidt');
+    expect(logA).toContain('via mcp');
+    expect(logA).toContain('2099-01-15');
+    expect(logA).not.toContain('hide_exam');
+    const logB = (await call(b, 'audit_log', { kid: 'Ben' })).text;
+    expect(logB).toContain('hide_exam');
+    expect(logB).toContain('add_kid_to_class');
+    expect((await call(a, 'audit_log', { actor: 'sara' })).text).not.toContain('create_kid');
+    expect((await call(b, 'audit_log', { actor: 'levin', class: '5a Gruppe A' })).text).toContain('create_exam');
+    expect((await call(a, 'audit_log', { since: '2099-01-01' })).text).toContain('Keine Einträge');
     await call(b, 'add_vocab', { list: 'Privat B', items: [{ foreign: 'cat', native: 'Katze' }] });
     // Without a kid, a private list cannot get a test.
     expect((await call(b, 'create_exam', { name: 'X', date: '2099-01-15', list: 'Privat B' })).isError).toBe(true);

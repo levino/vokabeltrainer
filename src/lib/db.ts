@@ -374,22 +374,23 @@ export const visibleToFamilySql = (alias: string, famParam: string) =>
     OR ${alias}.class_id IN (SELECT cm.class_id FROM class_members cm WHERE cm.family_id = ${famParam}))`;
 
 /** Owner check for a row of the owner model: the owning family may change a
- * private row; a class row may be changed by the family that created it and
- * by the class admins. (Any class member may *add* to a class row.) */
+ * private row; a class row (list, test) may be changed and deleted by every
+ * member family of the class (no admin layer; changes are in audit_log). */
 export const canModifyOwned = async (db: D1Database, familyId: string, row: { family_id: string; class_id: string | null }) => {
-  if (row.family_id === familyId) return true;
-  if (!row.class_id) return false;
-  const admin = await db
-    .prepare("SELECT 1 FROM class_members WHERE class_id = ? AND family_id = ? AND role = 'admin'")
+  if (!row.class_id) return row.family_id === familyId;
+  const member = await db
+    .prepare('SELECT 1 FROM class_members WHERE class_id = ? AND family_id = ?')
     .bind(row.class_id, familyId)
     .first();
-  return !!admin;
+  return !!member;
 };
 
 export const assertCanModifyList = async (db: D1Database, familyId: string, list: List) => {
   if (!(await canModifyOwned(db, familyId, list)))
     throw new UserError(
-      `„${list.name}“ ist eine Klassenliste. Ändern oder löschen dürfen sie nur die Familie, die sie angelegt hat, und die Admins der Klasse. Mit copy_list kannst du eine eigene Kopie anlegen.`,
+      list.class_id
+        ? `„${list.name}“ ist eine Liste einer Klasse, in der eure Familie nicht (mehr) ist. Mit copy_list kannst du eine eigene Kopie anlegen.`
+        : `„${list.name}“ gehört nicht eurer Familie.`,
     );
 };
 
@@ -1775,7 +1776,7 @@ export interface Exam {
   id: string;
   /** The family that entered it (owner model, see visibleToFamilySql). */
   family_id: string;
-  /** The class whose test it is (then kid_id is null: every kid of the class), else null. */
+  /** The class whose test it is (then kid_id is null: every kid who has its list assigned, see examForKidSql), else null. */
   class_id: string | null;
   /** The kid it is for (family test), null for a class test. */
   kid_id: string | null;
@@ -1785,10 +1786,30 @@ export interface Exam {
   created_at: number;
 }
 
-/** Exams that apply to a kid: the family's tests for this kid and the tests
- * of the kid's classes. `kidParam` is bound to the kid's id. */
-export const examForKidSql = (alias: string, kidParam: string) =>
-  `(${alias}.kid_id = ${kidParam} OR (${alias}.kid_id IS NULL AND ${alias}.class_id IN (SELECT ck.class_id FROM class_kids ck WHERE ck.kid_id = ${kidParam})))`;
+/** Exams that apply to a kid: the family's tests for this kid and the class
+ * tests (of a class the kid's family is in) whose words come from a list the
+ * kid has assigned (also paused) – a class test does not concern kids who do
+ * not learn its list. Tests the parents hid for this kid (exam_hidden) are
+ * left out unless includeHidden. `kidParam` is bound to the kid's id. */
+export const examForKidSql = (alias: string, kidParam: string, opts: { includeHidden?: boolean } = {}) =>
+  `((${alias}.kid_id = ${kidParam} OR (${alias}.kid_id IS NULL AND ${alias}.class_id IN (
+      SELECT cmk.class_id FROM class_members cmk JOIN kids kk ON kk.family_id = cmk.family_id WHERE kk.id = ${kidParam}) AND EXISTS (
+      SELECT 1 FROM exam_vocab evk JOIN vocab vk ON vk.id = evk.vocab_id
+      JOIN kid_lists klk ON klk.list_id = vk.list_id AND klk.kid_id = ${kidParam}
+      WHERE evk.exam_id = ${alias}.id)))${
+    opts.includeHidden ? '' : ` AND NOT EXISTS (SELECT 1 FROM exam_hidden eh WHERE eh.exam_id = ${alias}.id AND eh.kid_id = ${kidParam})`
+  })`;
+
+/** Hides a test for one kid (or shows it again): a hidden test is left out of
+ * the kid's rounds, plan, to-dos and start page (examForKidSql). */
+export const setExamHidden = async (db: D1Database, kid: Kid, exam: Exam, hidden: boolean, t = now()) => {
+  if (hidden)
+    await db.prepare('INSERT OR IGNORE INTO exam_hidden (kid_id, exam_id, created_at) VALUES (?, ?, ?)').bind(kid.id, exam.id, t).run();
+  else await db.prepare('DELETE FROM exam_hidden WHERE kid_id = ? AND exam_id = ?').bind(kid.id, exam.id).run();
+};
+
+export const isExamHidden = async (db: D1Database, kidId: string, examId: string) =>
+  !!(await db.prepare('SELECT 1 FROM exam_hidden WHERE kid_id = ? AND exam_id = ?').bind(kidId, examId).first());
 
 /** Which words: a whole list, or – combinable – the words with any of some
  * tags plus explicit words (id, foreign or native text), minus words with an
@@ -1833,12 +1854,10 @@ export const findExam = async (db: D1Database, familyId: string, ref: string, ki
   return rows[0];
 };
 
-/** Class tests may be changed by the family that entered them and the class admins. */
+/** Class tests may be changed by every member family of the class. */
 export const assertCanModifyExam = async (db: D1Database, familyId: string, exam: Exam) => {
   if (!(await canModifyOwned(db, familyId, exam)))
-    throw new UserError(
-      `„${exam.name}“ ist ein Vokabeltest der Klasse. Ändern oder löschen dürfen ihn nur die Familie, die ihn eingetragen hat, und die Admins der Klasse.`,
-    );
+    throw new UserError(`„${exam.name}“ ist ein Vokabeltest einer Klasse, in der eure Familie nicht (mehr) ist.`);
 };
 
 const resolveExamWords = async (db: D1Database, familyId: string, kid: Kid | null, sel: ExamSelection) => {
@@ -1897,8 +1916,8 @@ const validDate = (date: string) => {
 
 /**
  * Enters a test: for one kid of the family (`kid`, classId null), or – with
- * `classId` (the caller checks membership) – for the whole class (every kid
- * of the class; `kid` then only picks the default direction).
+ * `classId` (the caller checks membership) – for the class (every kid who
+ * has the test's list assigned; `kid` then only picks the default direction).
  */
 export const createExam = async (
   db: D1Database,
@@ -1998,20 +2017,30 @@ export interface ExamInfo {
   /** Directions asked in the test. */
   directions: Direction[];
   readiness: Readiness;
+  /** Hidden by the parents for this kid (only with includeHidden). */
+  hidden: boolean;
 }
 
-/** The kid's exams (own and class tests; upcoming only unless includePast), with the kid's readiness. */
-export const kidExams = async (db: D1Database, kid: Kid, opts: { includePast?: boolean; t?: number } = {}): Promise<ExamInfo[]> => {
+/** The kid's exams (own and class tests; upcoming only unless includePast), with the kid's readiness.
+ * includeHidden: also the tests the parents hid for the kid (for the parent pages). */
+export const kidExams = async (
+  db: D1Database,
+  kid: Kid,
+  opts: { includePast?: boolean; includeHidden?: boolean; t?: number } = {},
+): Promise<ExamInfo[]> => {
   const t = opts.t ?? now();
   const today = berlinDate(t);
   const exams = (
     await db
-      .prepare(`SELECT * FROM exams e WHERE ${examForKidSql('e', '?1')} AND (?2 = 1 OR e.date >= ?3) ORDER BY e.date${opts.includePast ? ' DESC' : ''}`)
+      .prepare(
+        `SELECT e.*, EXISTS (SELECT 1 FROM exam_hidden eh WHERE eh.exam_id = e.id AND eh.kid_id = ?1) AS hidden
+         FROM exams e WHERE ${examForKidSql('e', '?1', { includeHidden: opts.includeHidden })} AND (?2 = 1 OR e.date >= ?3) ORDER BY e.date${opts.includePast ? ' DESC' : ''}`,
+      )
       .bind(kid.id, opts.includePast ? 1 : 0, today)
-      .all<Exam>()
+      .all<Exam & { hidden: number }>()
   ).results;
   return Promise.all(
-    exams.map(async (exam) => {
+    exams.map(async ({ hidden, ...exam }) => {
       const [items, lists] = await Promise.all([
         examItemStates(db, exam, kid.id, t),
         db
@@ -2029,6 +2058,7 @@ export const kidExams = async (db: D1Database, kid: Kid, opts: { includePast?: b
         lists: lists.results,
         directions: [...new Set(items.map((i) => i.direction as Direction))],
         readiness: examReadiness(items, exam.date, daysLeft >= 0 ? daysLeft : null),
+        hidden: !!hidden,
       };
     }),
   );

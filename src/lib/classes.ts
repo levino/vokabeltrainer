@@ -21,8 +21,10 @@ import {
  * Permissions
  * - Any member family sees the class, its lists and words, may create class
  *   lists, add words to them and assign them to its own kids.
- * - Changing or deleting a class list (and its words): the family that
- *   created it, or an admin family of the class (db.canModifyOwned).
+ * - Changing or deleting a class list (and its words) or a class test: every
+ *   member family of the class (db.canModifyOwned); every change is in
+ *   audit_log (src/lib/audit.ts). A class test concerns only the kids who
+ *   have its list assigned (db.examForKidSql); parents can hide it per kid.
  * - Renaming the class and creating class invite links: admins only.
  *   The family that creates a class is its admin.
  *

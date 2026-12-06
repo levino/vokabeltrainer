@@ -4,9 +4,10 @@ import Layout from '../../../../layouts/Layout.astro';
 import Notice from '../../../../components/Notice.astro';
 import KidLook from '../../../../components/KidLook.astro';
 import { db } from '../../../../lib/config';
-import { findKid, kidAssignments, languageName, LIST_DIRECTIONS, listLists, UserError } from '../../../../lib/db';
+import { findKid, kidAssignments, kidExams, languageName, LIST_DIRECTIONS, listLists, UserError } from '../../../../lib/db';
 import { classLabel, classLists, myClasses } from '../../../../lib/classes';
 import { getGoals } from '../../../../lib/gamification';
+import { shortDate, weekdayOf } from '../../../../lib/exam';
 import { DIRECTION_LABEL } from '../../../../lib/manage';
 import { MAX_ROUND_SIZE } from '../../../../lib/packages';
 import { pagePost, refill } from '../../../../lib/eltern-page';
@@ -21,11 +22,13 @@ try {
   if (e instanceof UserError) return Astro.redirect('/eltern/verwalten');
   throw e;
 }
-const [assignments, classes, ownLists, goals] = await Promise.all([
+const [assignments, classes, ownLists, goals, exams] = await Promise.all([
   kidAssignments(db(), kid.id),
   myClasses(db(), family.id),
   listLists(db(), family.id),
   getGoals(db(), kid),
+  // Upcoming tests incl. the hidden ones (per-kid opt-out toggle below).
+  kidExams(db(), kid, { includeHidden: true }),
 ]);
 const classListsAll = await Promise.all(classes.map((c) => classLists(db(), c.id, family.id)));
 const assigned = new Set(assignments.map((a) => a.list_id));
@@ -107,6 +110,34 @@ const self = `/eltern/verwalten/kind/${kid.id}`;
       )}
     </div>
 
+    {exams.length > 0 && (
+      <>
+        <h2>Vokabeltests</h2>
+        <div class="card">
+          <ul class="rows">
+            {exams.map((e) => (
+              <li>
+                <div>
+                  <a href={`/eltern/verwalten/test/${e.exam.id}`}><strong>{e.exam.name}</strong></a>
+                  <span class="small muted"> · {weekdayOf(e.exam.date)}, {shortDate(e.exam.date)}{e.exam.class_id ? ' · Klassentest' : ''}</span>
+                  {e.hidden && <span class="pill">ausgeblendet</span>}
+                </div>
+                <form method="post" data-astro-reload>
+                  <input type="hidden" name="action" value="exam.hide" />
+                  <input type="hidden" name="kid" value={kid.id} />
+                  <input type="hidden" name="exam" value={e.exam.id} />
+                  <input type="hidden" name="back" value={self} />
+                  <input type="hidden" name="hidden" value={e.hidden ? 'nein' : 'ja'} />
+                  <button class="btn-ghost btn-small">{e.hidden ? `Für ${kid.name} wieder einblenden` : `Für ${kid.name} ausblenden`}</button>
+                </form>
+              </li>
+            ))}
+          </ul>
+          <p class="small muted">Ein Klassentest gilt nur für Kinder, die seine Liste üben. Ausgeblendete Tests zählen für {kid.name} nicht für Runden, Plan und „Heute zu tun“.</p>
+        </div>
+      </>
+    )}
+
     <h2>Klassen</h2>
     <div class="card">
       {classes.length === 0 ? (
@@ -139,7 +170,7 @@ const self = `/eltern/verwalten/kind/${kid.id}`;
           })}
         </ul>
       )}
-      <p class="small muted">Welche Klassen es gibt, kommt aus dem Schul-Login. Hier legt ihr fest, welches Kind in welcher Klasse ist – dann sieht es die Vokabeltests der Klasse.</p>
+      <p class="small muted">Welche Klassen es gibt, kommt aus dem Schul-Login. Hier legt ihr fest, welches Kind in welcher Klasse ist – dann gelten für es die Vokabeltests der Klasse zu Listen, die es übt.</p>
     </div>
 
     <h2>Name, Bild und Runden</h2>

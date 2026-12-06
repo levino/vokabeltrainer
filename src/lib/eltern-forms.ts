@@ -1,15 +1,30 @@
 import type { AstroCookies, AstroGlobal } from 'astro';
 import * as data from './db';
 import { type ExamSelection, isListDirection, type ListDirection, type User, UserError } from './db';
-import { addKidToClass, copyList, findClass, removeKidFromClass, shareList } from './classes';
-import { setWeeklyGoal, validateWeeklyGoal } from './gamification';
+import { findClass } from './classes';
+import { actorOf } from './audit';
 import {
+  addKidToClassLogged,
   addVocabWithJobs,
+  assignListLogged,
+  copyListLogged,
   createExamFor,
+  createKidLogged,
   createListIn,
+  deleteExamChecked,
+  deleteKidLogged,
   deleteListChecked,
+  deleteVocabLogged,
   DIRECTION_LABEL,
+  inviteParentLogged,
   type ManageCtx,
+  removeKidFromClassLogged,
+  setExamHiddenFor,
+  setListActiveLogged,
+  shareListLogged,
+  unassignListLogged,
+  updateExamChecked,
+  updateKidLogged,
   updateListChecked,
   updateVocabWithJobs,
 } from './manage';
@@ -103,7 +118,7 @@ const listPage = (id: string) => `${MANAGE}/liste/${id}`;
 const handlers: Record<string, Handler> = {
   // ─── kids ───
   'kid.create': async (ctx, f) => {
-    const kid = await data.createKid(ctx.db, ctx.family.id, {
+    const kid = await createKidLogged(ctx, {
       name: need(f, 'name', 'einen Namen'),
       emoji: str(f, 'emoji') || undefined,
       color: str(f, 'color') || undefined,
@@ -113,27 +128,30 @@ const handlers: Record<string, Handler> = {
   'kid.update': async (ctx, f) => {
     const kid = await kidOf(ctx, f);
     const weekly = int(f, 'weekly_goal', 'Wochenziel');
-    if (weekly !== undefined) validateWeeklyGoal(weekly);
-    const next = await data.updateKid(ctx.db, kid, {
-      name: opt(f, 'name'),
-      emoji: opt(f, 'emoji') || undefined,
-      color: opt(f, 'color') || undefined,
-      session_size: int(f, 'session_size', 'Aufgaben pro Runde'),
-    });
-    if (weekly !== undefined) await setWeeklyGoal(ctx.db, kid, weekly);
+    const { kid: next } = await updateKidLogged(
+      ctx,
+      kid,
+      {
+        name: opt(f, 'name'),
+        emoji: opt(f, 'emoji') || undefined,
+        color: opt(f, 'color') || undefined,
+        session_size: int(f, 'session_size', 'Aufgaben pro Runde'),
+      },
+      { weekly },
+    );
     return { ok: true, redirect: kidPage(kid.id), flash: `${next.emoji} ${next.name}: gespeichert.` };
   },
   'kid.delete': async (ctx, f) => {
     const kid = await kidOf(ctx, f);
     if (!confirmed(f)) return { ok: true, redirect: `${kidPage(kid.id)}/loeschen` };
-    await data.deleteKid(ctx.db, kid);
+    await deleteKidLogged(ctx, kid);
     return { ok: true, redirect: MANAGE, flash: `${kid.name} wurde gelöscht.` };
   },
   'kid.class.add': async (ctx, f) => {
     const kid = await kidOf(ctx, f);
     const c = await findClass(ctx.db, ctx.family.id, need(f, 'class', 'eine Klasse'));
     const assignLists = str(f, 'assign_lists') === 'ja';
-    const { assigned } = await addKidToClass(ctx.db, kid, c, { assignLists });
+    const { assigned } = await addKidToClassLogged(ctx, kid, c, { assignLists });
     return {
       ok: true,
       redirect: safeBack(str(f, 'back'), kidPage(kid.id)),
@@ -143,7 +161,7 @@ const handlers: Record<string, Handler> = {
   'kid.class.remove': async (ctx, f) => {
     const kid = await kidOf(ctx, f);
     const c = await findClass(ctx.db, ctx.family.id, need(f, 'class', 'eine Klasse'));
-    await removeKidFromClass(ctx.db, kid, c);
+    await removeKidFromClassLogged(ctx, kid, c);
     return { ok: true, redirect: safeBack(str(f, 'back'), kidPage(kid.id)), flash: `${kid.name} ist nicht mehr in der Klasse „${c.name}“. Zugewiesene Listen bleiben.` };
   },
 
@@ -152,20 +170,20 @@ const handlers: Record<string, Handler> = {
     const kid = await kidOf(ctx, f);
     const list = await listOf(ctx, f);
     const dir = direction(f, 'both');
-    await data.assignList(ctx.db, kid, list, dir);
+    await assignListLogged(ctx, kid, list, dir);
     return { ok: true, redirect: safeBack(str(f, 'back'), kidPage(kid.id)), flash: `${kid.name} übt jetzt „${list.name}“ (${DIRECTION_LABEL[dir]}).` };
   },
   pause: async (ctx, f) => {
     const kid = await kidOf(ctx, f);
     const list = await listOf(ctx, f);
     const active = str(f, 'active') === 'ja';
-    await data.setAssignmentActive(ctx.db, kid, list, active);
+    await setListActiveLogged(ctx, kid, list, active);
     return { ok: true, redirect: safeBack(str(f, 'back'), kidPage(kid.id)), flash: `„${list.name}“ ist für ${kid.name} jetzt ${active ? 'aktiv' : 'pausiert'}.` };
   },
   unassign: async (ctx, f) => {
     const kid = await kidOf(ctx, f);
     const list = await listOf(ctx, f);
-    await data.unassignList(ctx.db, kid, list);
+    await unassignListLogged(ctx, kid, list);
     return {
       ok: true,
       redirect: safeBack(str(f, 'back'), kidPage(kid.id)),
@@ -199,12 +217,12 @@ const handlers: Record<string, Handler> = {
   'list.share': async (ctx, f) => {
     const list = await listOf(ctx, f);
     const c = await findClass(ctx.db, ctx.family.id, need(f, 'class', 'eine Klasse'));
-    await shareList(ctx.db, ctx.family.id, list, c);
+    await shareListLogged(ctx, list, c);
     return { ok: true, redirect: listPage(list.id), flash: `„${list.name}“ gehört jetzt zur Klasse „${c.name}“. Lernstand und Zuweisungen bleiben.` };
   },
   'list.copy': async (ctx, f) => {
     const src = await listOf(ctx, f);
-    const { list, words } = await copyList(ctx.db, ctx.family.id, src, str(f, 'name') || undefined);
+    const { list, words } = await copyListLogged(ctx, src, str(f, 'name') || undefined);
     return { ok: true, redirect: listPage(list.id), flash: `Kopie „${list.name}“ mit ${plural(words, 'Wort', 'Wörtern')} angelegt – privat für eure Familie.` };
   },
 
@@ -252,7 +270,7 @@ const handlers: Record<string, Handler> = {
   'vocab.delete': async (ctx, f) => {
     const id = need(f, 'id', 'ein Wort');
     if (!confirmed(f)) return { ok: true, redirect: `${MANAGE}/wort/${encodeURIComponent(id)}/loeschen` };
-    const [v] = await data.deleteVocab(ctx.db, ctx.family.id, [id]);
+    const [v] = await deleteVocabLogged(ctx, [id]);
     return { ok: true, redirect: listPage(v.list_id), flash: `„${v.foreign_text} = ${v.native_text}“ gelöscht.` };
   },
 
@@ -260,11 +278,14 @@ const handlers: Record<string, Handler> = {
   'exam.create': async (ctx, f) => {
     const target = need(f, 'for', 'für wen der Test ist');
     const [kind, ref] = [target.slice(0, target.indexOf(':')), target.slice(target.indexOf(':') + 1)];
-    if ((kind !== 'kid' && kind !== 'class') || !ref) throw new UserError('Bitte auswählen, für wen der Test ist.');
+    // Class tests are entered only via MCP (owner decision); here only tests for one kid.
+    if (kind === 'class') throw new UserError('Klassentests werden über den KI-Assistenten (MCP, create_exam) eingetragen. Hier nur Tests für ein Kind.');
+    if (kind !== 'kid' || !ref) throw new UserError('Bitte auswählen, für wen der Test ist.');
     const r = await createExamFor(ctx, {
       name: need(f, 'name', 'einen Namen'),
       date: need(f, 'date', 'das Datum'),
-      ...(kind === 'kid' ? { kidRef: ref, familyOnly: true } : { classRef: ref }),
+      kidRef: ref,
+      familyOnly: true,
       ...examSelectionFrom(f),
     });
     return {
@@ -277,7 +298,7 @@ const handlers: Record<string, Handler> = {
   },
   'exam.update': async (ctx, f) => {
     const exam = await data.findExam(ctx.db, ctx.family.id, need(f, 'exam', 'einen Test'));
-    const r = await data.updateExam(ctx.db, ctx.family.id, exam, {
+    const r = await updateExamChecked(ctx, exam, {
       name: opt(f, 'name'),
       date: opt(f, 'date') || undefined,
       selection: f.has('list') ? examSelectionFrom(f) : undefined,
@@ -289,14 +310,29 @@ const handlers: Record<string, Handler> = {
   'exam.delete': async (ctx, f) => {
     const exam = await data.findExam(ctx.db, ctx.family.id, need(f, 'exam', 'einen Test'));
     if (!confirmed(f)) return { ok: true, redirect: `${MANAGE}/test/${exam.id}/loeschen` };
-    await data.deleteExam(ctx.db, exam, ctx.family.id);
+    await deleteExamChecked(ctx, exam);
     return { ok: true, redirect: `${MANAGE}#tests`, flash: `Vokabeltest „${exam.name}“ wurde gelöscht.` };
+  },
+  /** Per-kid opt-out of a (class) test: hidden=ja hides it for the kid, hidden=nein shows it again. */
+  'exam.hide': async (ctx, f) => {
+    const kid = await kidOf(ctx, f);
+    // Without kid filter: a hidden test is no longer in the kid's tests (setExamHiddenFor checks it concerns the kid).
+    const exam = await data.findExam(ctx.db, ctx.family.id, need(f, 'exam', 'einen Test'));
+    const hidden = str(f, 'hidden') === 'ja';
+    await setExamHiddenFor(ctx, kid, exam, hidden);
+    return {
+      ok: true,
+      redirect: safeBack(str(f, 'back'), kidPage(kid.id)),
+      flash: hidden
+        ? `„${exam.name}“ ist für ${kid.name} ausgeblendet: zählt nicht mehr für Runden und „Heute zu tun“.`
+        : `„${exam.name}“ gilt für ${kid.name} wieder.`,
+    };
   },
 
   // ─── family ───
   'parent.invite': async (ctx, f) => {
     const email = need(f, 'email', 'eine E-Mail-Adresse');
-    const r = await data.inviteParent(ctx.db, ctx.family.id, email);
+    const r = await inviteParentLogged(ctx, email);
     return {
       ok: true,
       redirect: '/eltern/familie',
@@ -342,7 +378,8 @@ export const handlePagePost = async (
 ): Promise<{ response?: Response; error: string | null; form: FormData | null; flash: string | null }> => {
   if (astro.request.method !== 'POST') return { error: null, form: null, flash: takeFlash(astro.cookies) };
   const form = await astro.request.formData();
-  const r = await runFormAction({ db: deps.db, speechQueue: deps.speechQueue, user: astro.locals.user!, family: astro.locals.family! }, form);
+  const user = astro.locals.user!;
+  const r = await runFormAction({ db: deps.db, speechQueue: deps.speechQueue, user, family: astro.locals.family!, actor: actorOf(user, 'web') }, form);
   if (!r.ok) return { error: r.error, form, flash: null };
   if (r.flash) setFlash(astro.cookies, astro.url, r.flash);
   return { response: astro.redirect(r.redirect, 303), error: null, form: null, flash: null };

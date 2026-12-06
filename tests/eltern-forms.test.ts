@@ -3,6 +3,8 @@ import * as cls from '../src/lib/classes';
 import * as data from '../src/lib/db';
 import { type FormCtx, type FormResult, runFormAction, safeBack, splitTags } from '../src/lib/eltern-forms';
 import * as inv from '../src/lib/invites';
+import { actorOf, listAudit } from '../src/lib/audit';
+import { createExamFor } from '../src/lib/manage';
 import { freshDb } from './helpers';
 
 let db: D1Database;
@@ -17,7 +19,7 @@ const speechQueue = { sendBatch: async (m: Iterable<{ body: unknown }>) => void 
 const parent = async (sub: string): Promise<FormCtx> => {
   const user = await data.upsertUserFromOidc(db, { sub, email: `${sub}@example.test`, name: sub });
   const family = (await data.familyOf(db, user.id))!;
-  return { db, user, family, speechQueue };
+  return { db, user, family, speechQueue, actor: actorOf(user, 'web') };
 };
 const form = (fields: Record<string, string | string[]>) => {
   const f = new FormData();
@@ -211,7 +213,7 @@ describe('parent forms: lists and words', () => {
     expect(await data.listLists(db, p.family.id)).toEqual([]);
   });
 
-  it('lets other class families add words to a class list but not change or delete it', async () => {
+  it('lets every class family change a class list and logs who did what', async () => {
     const a = await parent('forms-perm-a');
     const b = await parent('forms-perm-b');
     const c = await cls.createClass(db, a.user, a.family, { name: '8a Forms' });
@@ -222,19 +224,33 @@ describe('parent forms: lists and words', () => {
 
     ok(await run(b, { action: 'vocab.add', list: list.id, foreign: 'red', native: 'rot' }));
     const [red] = await data.listVocab(db, list.id);
-    expect(err(await run(b, { action: 'list.update', list: list.id, name: 'Meins' }))).toContain('Klassenliste');
-    expect(err(await run(b, { action: 'list.delete', list: list.id, confirm: 'ja' }))).toContain('Klassenliste');
-    expect(err(await run(b, { action: 'vocab.update', id: red.id, native: 'blau' }))).toContain('Klassenliste');
-    expect(err(await run(b, { action: 'vocab.delete', id: red.id, confirm: 'ja' }))).toContain('Klassenliste');
+    ok(await run(b, { action: 'list.update', list: list.id, name: 'Unsere Klassenliste' }));
+    ok(await run(b, { action: 'vocab.update', id: red.id, native: 'rot (Farbe)' }));
+    // The audit trail: A sees B's changes to the class list, with before/after.
+    const log = await listAudit(db, a.family.id, { listId: list.id });
+    expect(log.map((e) => [e.action, e.via, e.actor_name, e.class_id])).toEqual([
+      ['update_vocab', 'web', 'forms-perm-b', c.id],
+      ['update_list', 'web', 'forms-perm-b', c.id],
+      ['add_vocab', 'web', 'forms-perm-b', c.id],
+      ['create_list', 'web', 'forms-perm-a', c.id],
+    ]);
+    expect(JSON.parse(log[0].summary!)).toEqual({ native_text: ['rot', 'rot (Farbe)'] });
+    expect(JSON.parse(log[1].summary!)).toEqual({ name: ['Klassenliste', 'Unsere Klassenliste'] });
+    expect(await listAudit(db, a.family.id, { actor: 'perm-b', limit: 1 })).toHaveLength(1);
 
     // A copy is theirs to change.
     const copy = ok(await run(b, { action: 'list.copy', list: list.id, name: 'Unsere Kopie' }));
     expect(copy.flash).toContain('1 Wort');
     expect((await data.findList(db, b.family.id, 'Unsere Kopie')).class_id).toBeNull();
 
-    // Outsiders see nothing.
+    // Outsiders see nothing (neither the list nor its log).
     const x = await parent('forms-perm-x');
     expect(err(await run(x, { action: 'vocab.add', list: list.id, foreign: 'a', native: 'b' }))).toContain('Keine Vokabelliste');
+    expect(await listAudit(db, x.family.id, { listId: list.id })).toEqual([]);
+
+    ok(await run(b, { action: 'vocab.delete', id: red.id, confirm: 'ja' }));
+    ok(await run(b, { action: 'list.delete', list: list.id, confirm: 'ja' }));
+    expect((await listAudit(db, a.family.id, { listId: list.id, limit: 2 })).map((e) => e.action)).toEqual(['delete_list', 'delete_vocab']);
   });
 
   it('moves a family list into a class', async () => {
@@ -285,7 +301,7 @@ describe('parent forms: vocabulary tests', () => {
     expect(err(await run(p, { action: 'exam.delete', exam: exam.id, confirm: 'ja' }))).toContain('Kein Vokabeltest');
   });
 
-  it('enters a class test for a class list; other families may not change it', async () => {
+  it('enters class tests only via MCP; every class family may change them; per-kid hiding', async () => {
     const a = await parent('forms-cexam-a');
     const b = await parent('forms-cexam-b');
     const c = await cls.createClass(db, a.user, a.family, { name: '5e Forms' });
@@ -295,15 +311,32 @@ describe('parent forms: vocabulary tests', () => {
     const list = await data.findList(db, a.family.id, 'Unit 5');
     ok(await run(a, { action: 'vocab.bulk', list: list.id, text: 'cat; Katze\ndog; Hund' }));
 
-    ok(await run(a, { action: 'exam.create', for: `class:${c.id}`, name: 'Klassentest', date: future(3), list: list.id, mode: 'all' }));
+    // The web form refuses class tests; they come via MCP (create_exam → createExamFor).
+    expect(err(await run(a, { action: 'exam.create', for: `class:${c.id}`, name: 'Klassentest', date: future(3), list: list.id, mode: 'all' }))).toContain('MCP');
+    await createExamFor({ ...a, actor: actorOf(a.user, 'mcp') }, { name: 'Klassentest', date: future(3), list: list.id });
     const exam = await data.findExam(db, b.family.id, 'Klassentest');
     expect(exam).toMatchObject({ class_id: c.id, kid_id: null });
-    expect(err(await run(b, { action: 'exam.update', exam: exam.id, name: 'Anders' }))).toContain('Vokabeltest der Klasse');
-    expect(err(await run(b, { action: 'exam.delete', exam: exam.id, confirm: 'ja' }))).toContain('Vokabeltest der Klasse');
+    ok(await run(b, { action: 'exam.update', exam: exam.id, name: 'Anders' }));
 
-    const own = await data.createList(db, b.family.id, { name: 'Privat', foreign_lang: 'en' });
-    await data.addVocab(db, own, [{ foreign: 'a', native: 'b' }]);
-    expect(err(await run(b, { action: 'exam.create', for: `class:${c.id}`, name: 'X', date: future(3), list: own.id, mode: 'all' }))).toContain('keine Liste dieser Klasse');
+    // Per-kid hiding from the kid page; only for kids the test concerns (who learn its list).
+    const ben = await data.createKid(db, b.family.id, { name: 'Ben' });
+    expect(err(await run(b, { action: 'exam.hide', kid: ben.id, exam: exam.id, hidden: 'ja' }))).toContain('betrifft Ben nicht');
+    ok(await run(b, { action: 'assign', kid: ben.id, list: list.id }));
+    expect((await data.kidExams(db, ben)).map((e) => e.exam.name)).toEqual(['Anders']);
+    expect(ok(await run(b, { action: 'exam.hide', kid: ben.id, exam: exam.id, hidden: 'ja' })).flash).toContain('ausgeblendet');
+    expect(await data.kidExams(db, ben)).toEqual([]);
+    ok(await run(b, { action: 'exam.hide', kid: ben.id, exam: exam.id, hidden: 'nein' }));
+    expect((await data.kidExams(db, ben)).map((e) => e.exam.name)).toEqual(['Anders']);
+
+    const log = await listAudit(db, a.family.id, { examId: exam.id });
+    expect(log.map((e) => [e.action, e.via])).toEqual([
+      ['update_exam', 'web'],
+      ['create_exam', 'mcp'],
+    ]);
+    expect((await listAudit(db, b.family.id, { kidId: ben.id })).map((e) => e.action)).toEqual(['show_exam', 'hide_exam', 'assign_list']);
+
+    ok(await run(b, { action: 'exam.delete', exam: exam.id, confirm: 'ja' }));
+    await expect(data.findExam(db, a.family.id, exam.id)).rejects.toThrow(data.UserError);
   });
 });
 

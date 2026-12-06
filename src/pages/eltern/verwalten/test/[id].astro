@@ -49,7 +49,7 @@ const self = `/eltern/verwalten/test/${exam.id}`;
         <summary class="small">Wörter anzeigen</summary>
         <ul class="small">{words.map((w) => <li>{w.foreign_text} = {w.native_text}</li>)}</ul>
       </details>
-      {!canModify && <p class="small muted">Das ist ein Vokabeltest der Klasse. Ändern oder löschen dürfen ihn nur die Familie, die ihn eingetragen hat, und die Admins der Klasse.</p>}
+      {!canModify && <p class="small muted">Das ist ein Vokabeltest einer Klasse, in der eure Familie nicht (mehr) ist.</p>}
     </div>
 
     {canModify && (

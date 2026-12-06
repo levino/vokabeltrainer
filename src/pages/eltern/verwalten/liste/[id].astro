@@ -40,8 +40,8 @@ const fl = languageName(list.foreign_lang);
     <h1>{list.name} <span class="pill">{fl} → {languageName(list.native_lang)}</span></h1>
     <Notice flash={post.flash} error={post.error} />
     {cls && (
-      <p class="small muted">🎒 Klassenliste von {classLabel(cls)} – alle Familien der Klasse sehen sie und können Wörter ergänzen.
-        {canModify ? ' Ihr dürft sie ändern und löschen.' : ' Ändern und löschen dürfen nur die anlegende Familie und die Admins der Klasse.'}</p>
+      <p class="small muted">🎒 Klassenliste von {classLabel(cls)} – alle Familien der Klasse sehen sie und können sie ändern (jede Änderung wird protokolliert).
+        {canModify ? ' Ihr dürft sie ändern und löschen.' : ' Ändern und löschen dürfen nur Familien der Klasse.'}</p>
     )}
 
     <h2>Wer übt diese Liste?</h2>

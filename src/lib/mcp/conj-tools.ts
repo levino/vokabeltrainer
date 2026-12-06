@@ -14,6 +14,8 @@ import { conjKey, type FormWarning, tenseLabel, warningText } from '../conjugati
 import * as data from '../db';
 import { enqueueSpeech, vocabJobs } from '../tts-queue';
 import type { RegisterTool, ToolContext } from './tools';
+import { audit } from '../audit';
+import type { ManageCtx } from '../manage';
 
 /** Paragraph for the server INSTRUCTIONS. */
 export const CONJ_INSTRUCTIONS = `Verben (experimentell): Verbformen (Konjugation) per add_conjugation an ein Verb einer Liste hängen, z. B. aus einem Foto der Grammatikseite (source=photo). Formen vollständig mit Pronomen („j'ai“, „nous sommes“, „he has got / he's got“). Ergänzt die KI Formen selbst, source=ai: dann erst die Tabelle zeigen und nach Zustimmung mit confirm=true eintragen. Die Kinder üben Verben auf einer eigenen Seite (Link „Verben üben (experimentell)“ unten auf ihrer Startseite), ohne Punkte und nicht in „Heute zu tun“.`;
@@ -33,7 +35,8 @@ const tableText = (verb: string, native: string | null, tense: string, lang: str
 const warningsText = (ws: FormWarning[]) => (ws.length ? `\n⚠️ Bitte prüfen:\n${ws.map((w) => `  ${w.row}: ${warningText(w)}`).join('\n')}` : '');
 
 /** MCP tools for verb forms (experimental, see docs/plans/konjugation.md). Registered by registerTools. */
-export const registerConjTools = (tool: RegisterTool, { db, family, speechQueue }: ToolContext) => {
+export const registerConjTools = (tool: RegisterTool, { db, family, speechQueue }: ToolContext, mctx?: ManageCtx) => {
+  const log = mctx ? (e: Parameters<typeof audit>[1]) => audit(mctx, e) : async () => {};
   const required = (desc: string) => z.string().refine((s) => s.trim() !== '', 'darf nicht leer sein').describe(desc);
   const listRef = required('Name oder ID der Vokabelliste');
   const verbRef = required('Das Verb: ID oder Infinitiv, wie es in der Liste steht, z. B. "être" oder "to be"');
@@ -71,6 +74,15 @@ export const registerConjTools = (tool: RegisterTool, { db, family, speechQueue 
         const vocab = (await data.listVocab(db, l.id)).filter((v) => created.includes(v.foreign_text));
         await enqueueSpeech(speechQueue, vocabJobs(vocab, l));
       }
+      const added = results.flatMap((r) => (r.status === 'added' ? [r] : []));
+      if (added.length)
+        await log({
+          action: 'add_conjugation',
+          target: { type: 'conjugation', id: l.id, label: l.name },
+          listId: l.id,
+          classId: l.class_id,
+          summary: { source: a.source, tables: added.map((r) => ({ verb: r.verb, tense: r.tense, rows: r.rows.map((x) => x.text) })) },
+        });
       const preview = results.some((r) => r.status === 'preview');
       const parts = results.map((r) =>
         r.status === 'exists'
@@ -146,6 +158,13 @@ export const registerConjTools = (tool: RegisterTool, { db, family, speechQueue 
     async (a) => {
       const l = await data.findList(db, family.id, a.list);
       const r = await updateConjugation(db, family.id, l, { verb: a.verb, tense: a.tense, rows: a.rows.map((x) => ({ ...x, text: x.text ?? '' })) });
+      await log({
+        action: 'update_conjugation',
+        target: { type: 'conjugation', id: r.verb.id, label: `${r.verb.foreign_text} (${r.tense})` },
+        listId: l.id,
+        classId: l.class_id,
+        summary: { rows: a.rows, after: r.forms.map((x) => `${x.row}: ${x.text}`) },
+      });
       return `Gespeichert:\n${tableText(r.verb.foreign_text, r.verb.native_text, r.tense, l.foreign_lang, r.forms)}${warningsText(r.warnings)}`;
     },
   );
@@ -162,6 +181,14 @@ export const registerConjTools = (tool: RegisterTool, { db, family, speechQueue 
     async (a) => {
       const l = await data.findList(db, family.id, a.list);
       const r = await deleteConjugation(db, family.id, l, { verb: a.verb, tense: a.tense }, a.confirm === true);
+      if (a.confirm === true)
+        await log({
+          action: 'delete_conjugation',
+          target: { type: 'conjugation', id: r.verb.id, label: r.verb.foreign_text },
+          listId: l.id,
+          classId: l.class_id,
+          summary: { tables: r.tables.map((tb) => ({ tense: tb.tense, forms: tb.forms.map((x) => x.text) })) },
+        });
       const what = r.tables.map((tb) => `„${tb.vocab.foreign_text}“ ${tenseLabel(tb.tense, l.foreign_lang)} (${tb.forms.length} Formen)`).join(', ');
       return a.confirm === true
         ? `Gelöscht: ${what}. Die Vokabel „${r.verb.foreign_text}“ bleibt.`

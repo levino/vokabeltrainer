@@ -1,20 +1,30 @@
 import * as data from './db';
 import { type Exam, type Family, type Kid, type List, type ListDirection, UserError } from './db';
-import { classListImpact, type MyClass, myClasses } from './classes';
+import { addKidToClass, classListImpact, copyList, type MyClass, myClasses, removeKidFromClass, shareList } from './classes';
 import { enqueueDistractors, enqueueSpeech, type JobQueue, vocabJobs } from './tts-queue';
+import { audit, type AuditActor, changes } from './audit';
+import { getGoals, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from './gamification';
 
 /**
  * Parent actions shared by the MCP tools (src/lib/mcp/tools.ts) and the web
  * forms of the parent area (src/lib/eltern-forms.ts): everything that is more
  * than one db call – class defaults, permission checks and the background jobs
  * (read-aloud clips and multiple-choice distractors) – lives here once.
+ * Every change is written to the audit trail (src/lib/audit.ts) when the
+ * context names an actor.
  */
 export interface ManageCtx {
   db: D1Database;
   family: Family;
   /** Pre-generates read-aloud clips and distractors (absent on previews and in tests). */
   speechQueue?: JobQueue | null;
+  /** The acting parent, for the audit trail (absent: nothing is logged). */
+  actor?: AuditActor | null;
 }
+
+/** Class content is logged with its class (visible to all its families). */
+const listScope = (list: Pick<List, 'id' | 'class_id'>) => ({ listId: list.id, classId: list.class_id });
+const wordLabel = (v: { foreign_text: string; native_text: string }) => `${v.foreign_text} = ${v.native_text}`;
 
 const byRef = (classes: MyClass[], ref: string) =>
   classes.find((c) => c.id === ref.trim() || c.name.toLowerCase() === ref.trim().toLowerCase());
@@ -47,6 +57,12 @@ export const createListIn = async (
     native_lang: input.native_lang,
     class_id: cls?.id ?? null,
   });
+  await audit(ctx, {
+    action: 'create_list',
+    target: { type: 'list', id: list.id, label: list.name },
+    ...listScope(list),
+    summary: { name: list.name, foreign_lang: list.foreign_lang, native_lang: list.native_lang, class: cls?.name ?? null },
+  });
   return { list, cls };
 };
 
@@ -56,6 +72,8 @@ export const updateListChecked = async (ctx: ManageCtx, list: List, patch: { nam
   const n = await data.updateList(ctx.db, list, patch);
   if (n.foreign_lang !== list.foreign_lang || n.native_lang !== list.native_lang)
     await enqueueSpeech(ctx.speechQueue, vocabJobs(await data.listVocab(ctx.db, n.id), n));
+  const diff = changes(list, n, ['name', 'foreign_lang', 'native_lang']);
+  if (diff) await audit(ctx, { action: 'update_list', target: { type: 'list', id: n.id, label: n.name }, ...listScope(n), summary: diff });
   return n;
 };
 
@@ -69,7 +87,14 @@ export const listDeletePreview = async (ctx: ManageCtx, list: List) => {
 
 export const deleteListChecked = async (ctx: ManageCtx, list: List) => {
   await data.assertCanModifyList(ctx.db, ctx.family.id, list);
+  const words = await data.listVocab(ctx.db, list.id);
   await data.deleteList(ctx.db, list);
+  await audit(ctx, {
+    action: 'delete_list',
+    target: { type: 'list', id: list.id, label: list.name },
+    ...listScope(list),
+    summary: { name: list.name, foreign_lang: list.foreign_lang, words: words.length },
+  });
 };
 
 export interface VocabItemInput extends data.VocabInput {
@@ -90,6 +115,13 @@ export const addVocabWithJobs = async (ctx: ManageCtx, list: List, items: VocabI
     else auto.push(v.id);
   }
   await enqueueDistractors(speechQueue, await data.markDistractorsNeeded(db, auto));
+  if (added.length)
+    await audit(ctx, {
+      action: 'add_vocab',
+      target: { type: 'list', id: list.id, label: list.name },
+      ...listScope(list),
+      summary: { added: added.length, skipped: skipped.length, words: added.slice(0, 30).map(wordLabel) },
+    });
   return { added, skipped };
 };
 
@@ -101,11 +133,20 @@ export const updateVocabWithJobs = async (
   distractors?: { to_foreign?: string[]; to_native?: string[] },
 ) => {
   const { db, family, speechQueue } = ctx;
+  const before = await data.getVocabToModify(db, family.id, id);
+  const oldTags = patch.tags !== undefined ? (await data.listTaggedVocab(db, before.list_id)).find((w) => w.id === before.id)?.tags ?? [] : [];
   const v = await data.updateVocab(db, family.id, id, patch);
-  if (patch.foreign || patch.native) await enqueueSpeech(speechQueue, vocabJobs([v], await data.findList(db, family.id, v.list_id)));
-  if (distractors && (distractors.to_foreign?.length || distractors.to_native?.length))
-    await data.saveDistractors(db, v, { toForeign: distractors.to_foreign ?? [], toNative: distractors.to_native ?? [] }, 'parent');
+  const list = await data.findList(db, family.id, v.list_id);
+  if (patch.foreign || patch.native) await enqueueSpeech(speechQueue, vocabJobs([v], list));
+  const ownDistractors = !!distractors && !!(distractors.to_foreign?.length || distractors.to_native?.length);
+  if (ownDistractors)
+    await data.saveDistractors(db, v, { toForeign: distractors!.to_foreign ?? [], toNative: distractors!.to_native ?? [] }, 'parent');
   else if (patch.foreign || patch.native) await enqueueDistractors(speechQueue, await data.markDistractorsNeeded(db, [v.id]));
+  const diff = { ...changes(before, v, ['foreign_text', 'native_text', 'example', 'notes']) } as Record<string, unknown>;
+  if (patch.tags !== undefined && JSON.stringify(oldTags) !== JSON.stringify(patch.tags)) diff.tags = [oldTags, patch.tags];
+  if (ownDistractors) diff.distractors = distractors;
+  if (Object.keys(diff).length)
+    await audit(ctx, { action: 'update_vocab', target: { type: 'vocab', id: v.id, label: wordLabel(v) }, ...listScope(list), summary: diff });
   return v;
 };
 
@@ -136,7 +177,195 @@ export const createExamFor = async (
   if (!classId && !kid) throw new UserError('Bitte mit kid angeben, für welches Kind der Test ist (oder mit class für welche Klasse).');
   const { kidRef: _k, classRef: _c, familyOnly: _f, ...rest } = input;
   const r = await data.createExam(db, family.id, classId ? null : kid, { ...rest, classId });
+  await audit(ctx, {
+    action: 'create_exam',
+    target: { type: 'exam', id: r.exam.id, label: r.exam.name },
+    examId: r.exam.id,
+    classId,
+    kidId: classId ? null : kid?.id,
+    listId: r.list.id,
+    summary: { name: r.exam.name, date: r.exam.date, list: r.list.name, words: r.vocab.length, direction: r.direction, for: classId ? 'class' : kid?.name },
+  });
   return { ...r, classId, kid };
+};
+
+const examScope = (exam: Exam) => ({ examId: exam.id, classId: exam.class_id, kidId: exam.kid_id });
+
+/** Changes name, date or words of a test (any family of the class for a class test). */
+export const updateExamChecked = async (
+  ctx: ManageCtx,
+  exam: Exam,
+  patch: { name?: string; date?: string; selection?: data.ExamSelection; add?: boolean },
+) => {
+  const before = patch.selection ? (await data.examWords(ctx.db, exam.id)).length : 0;
+  const r = await data.updateExam(ctx.db, ctx.family.id, exam, patch);
+  const diff = { ...changes(exam, r.exam, ['name', 'date']) } as Record<string, unknown>;
+  if (r.selection) {
+    const after = (await data.examWords(ctx.db, exam.id)).length;
+    diff.words = { list: r.selection.list.name, mode: patch.add ? 'add' : 'replace', before, after, direction: r.selection.direction };
+  }
+  if (Object.keys(diff).length)
+    await audit(ctx, {
+      action: 'update_exam',
+      target: { type: 'exam', id: exam.id, label: r.exam.name },
+      ...examScope(exam),
+      listId: r.selection?.list.id ?? null,
+      summary: diff,
+    });
+  return r;
+};
+
+export const deleteExamChecked = async (ctx: ManageCtx, exam: Exam) => {
+  const words = (await data.examWords(ctx.db, exam.id)).length;
+  await data.deleteExam(ctx.db, exam, ctx.family.id);
+  await audit(ctx, { action: 'delete_exam', target: { type: 'exam', id: exam.id, label: exam.name }, ...examScope(exam), summary: { name: exam.name, date: exam.date, words } });
+};
+
+/**
+ * Hides a test for one of the family's kids (or shows it again). Only tests
+ * that concern the kid (its own and the class tests of its lists).
+ */
+export const setExamHiddenFor = async (ctx: ManageCtx, kid: Kid, exam: Exam, hidden: boolean) => {
+  const applies = await ctx.db
+    .prepare(`SELECT 1 FROM exams e WHERE e.id = ?2 AND ${data.examForKidSql('e', '?1', { includeHidden: true })}`)
+    .bind(kid.id, exam.id)
+    .first();
+  if (!applies) throw new UserError(`„${exam.name}“ betrifft ${kid.name} nicht (${kid.name} hat die Liste des Tests nicht zugewiesen).`);
+  const was = await data.isExamHidden(ctx.db, kid.id, exam.id);
+  if (was === hidden) return { changed: false };
+  await data.setExamHidden(ctx.db, kid, exam, hidden);
+  // Per kid: never with the class (other families do not see who opted out).
+  await audit(ctx, {
+    action: hidden ? 'hide_exam' : 'show_exam',
+    target: { type: 'exam', id: exam.id, label: exam.name },
+    examId: exam.id,
+    kidId: kid.id,
+    summary: { kid: kid.name, hidden },
+  });
+  return { changed: true };
+};
+
+// ─── kids, assignments and the rest (one place, so web and MCP log alike) ───
+
+export const createKidLogged = async (ctx: ManageCtx, input: data.KidInput & { name: string }) => {
+  const kid = await data.createKid(ctx.db, ctx.family.id, input);
+  await audit(ctx, {
+    action: 'create_kid',
+    target: { type: 'kid', id: kid.id, label: kid.name },
+    kidId: kid.id,
+    summary: { name: kid.name, emoji: kid.emoji, session_size: kid.session_size },
+  });
+  return kid;
+};
+
+/** Changes a kid and optionally its daily/weekly goal (validated before anything is stored). */
+export const updateKidLogged = async (ctx: ManageCtx, kid: Kid, patch: data.KidInput, goals: { daily?: number; weekly?: number } = {}) => {
+  const { db } = ctx;
+  if (goals.daily !== undefined) validateDailyGoal(goals.daily);
+  if (goals.weekly !== undefined) validateWeeklyGoal(goals.weekly);
+  const oldGoals = await getGoals(db, kid);
+  const next = await data.updateKid(db, kid, patch);
+  if (goals.daily !== undefined) await setDailyGoal(db, kid, goals.daily);
+  if (goals.weekly !== undefined) await setWeeklyGoal(db, kid, goals.weekly);
+  const newGoals = await getGoals(db, kid);
+  const diff = { ...changes(kid, next, ['name', 'emoji', 'color', 'daily_new_limit', 'session_size']), ...changes(oldGoals, newGoals, ['daily', 'weekly']) };
+  if (Object.keys(diff).length) await audit(ctx, { action: 'update_kid', target: { type: 'kid', id: kid.id, label: next.name }, kidId: kid.id, summary: diff });
+  return { kid: next, goals: newGoals };
+};
+
+export const deleteKidLogged = async (ctx: ManageCtx, kid: Kid) => {
+  await data.deleteKid(ctx.db, kid);
+  await audit(ctx, { action: 'delete_kid', target: { type: 'kid', id: kid.id, label: kid.name }, kidId: kid.id, summary: { name: kid.name } });
+};
+
+const assignmentOf = (db: D1Database, kid: Kid, list: List) =>
+  db.prepare('SELECT direction, active FROM kid_lists WHERE kid_id = ? AND list_id = ?').bind(kid.id, list.id).first<{ direction: ListDirection; active: number }>();
+
+/** Assignments are the family's business: logged per kid, never with the class. */
+export const assignListLogged = async (ctx: ManageCtx, kid: Kid, list: List, direction: ListDirection) => {
+  const before = await assignmentOf(ctx.db, kid, list);
+  await data.assignList(ctx.db, kid, list, direction);
+  await audit(ctx, {
+    action: 'assign_list',
+    target: { type: 'list', id: list.id, label: list.name },
+    kidId: kid.id,
+    listId: list.id,
+    summary: { kid: kid.name, direction, before: before ? { direction: before.direction, active: !!before.active } : null },
+  });
+};
+
+export const setListActiveLogged = async (ctx: ManageCtx, kid: Kid, list: List, active: boolean) => {
+  await data.setAssignmentActive(ctx.db, kid, list, active);
+  await audit(ctx, { action: active ? 'resume_list' : 'pause_list', target: { type: 'list', id: list.id, label: list.name }, kidId: kid.id, listId: list.id, summary: { kid: kid.name, active } });
+};
+
+export const unassignListLogged = async (ctx: ManageCtx, kid: Kid, list: List) => {
+  await data.unassignList(ctx.db, kid, list);
+  await audit(ctx, { action: 'unassign_list', target: { type: 'list', id: list.id, label: list.name }, kidId: kid.id, listId: list.id, summary: { kid: kid.name } });
+};
+
+export const deleteVocabLogged = async (ctx: ManageCtx, ids: string[]) => {
+  const deleted = await data.deleteVocab(ctx.db, ctx.family.id, ids);
+  const byList = new Map<string, typeof deleted>();
+  for (const v of deleted) byList.set(v.list_id, [...(byList.get(v.list_id) ?? []), v]);
+  for (const [listId, words] of byList) {
+    const list = await data.findList(ctx.db, ctx.family.id, listId).catch(() => null);
+    await audit(ctx, {
+      action: 'delete_vocab',
+      target: words.length === 1 ? { type: 'vocab', id: words[0].id, label: wordLabel(words[0]) } : { type: 'list', id: listId, label: list?.name },
+      listId,
+      classId: list?.class_id ?? null,
+      summary: { deleted: words.map((w) => ({ id: w.id, word: wordLabel(w) })) },
+    });
+  }
+  return deleted;
+};
+
+export const tagVocabLogged = async (ctx: ManageCtx, list: List, input: { words: string[]; add?: string[]; remove?: string[] }) => {
+  const r = await data.tagVocab(ctx.db, list, input);
+  await audit(ctx, {
+    action: 'tag_vocab',
+    target: { type: 'list', id: list.id, label: list.name },
+    ...listScope(list),
+    summary: { words: r.words.length, add: r.add, remove: input.remove ?? [] },
+  });
+  return r;
+};
+
+export const inviteParentLogged = async (ctx: ManageCtx, email: string) => {
+  const r = await data.inviteParent(ctx.db, ctx.family.id, email);
+  await audit(ctx, { action: 'invite_parent', target: { type: 'family', id: ctx.family.id, label: ctx.family.name }, summary: { email: email.trim().toLowerCase(), result: r } });
+  return r;
+};
+
+export const addKidToClassLogged = async (ctx: ManageCtx, kid: Kid, c: MyClass, opts: { assignLists?: boolean } = {}) => {
+  const r = await addKidToClass(ctx.db, kid, c, opts);
+  // The kid's membership is the family's business: no class_id (privacy).
+  await audit(ctx, { action: 'add_kid_to_class', target: { type: 'kid', id: kid.id, label: kid.name }, kidId: kid.id, summary: { class: c.name, class_id: c.id, assigned: r.assigned } });
+  return r;
+};
+
+export const removeKidFromClassLogged = async (ctx: ManageCtx, kid: Kid, c: MyClass) => {
+  await removeKidFromClass(ctx.db, kid, c);
+  await audit(ctx, { action: 'remove_kid_from_class', target: { type: 'kid', id: kid.id, label: kid.name }, kidId: kid.id, summary: { class: c.name, class_id: c.id } });
+};
+
+export const shareListLogged = async (ctx: ManageCtx, list: List, c: MyClass) => {
+  const r = await shareList(ctx.db, ctx.family.id, list, c);
+  if (!list.class_id)
+    await audit(ctx, { action: 'share_list', target: { type: 'list', id: list.id, label: list.name }, listId: list.id, classId: c.id, summary: { class: c.name } });
+  return r;
+};
+
+export const copyListLogged = async (ctx: ManageCtx, src: List, name?: string) => {
+  const r = await copyList(ctx.db, ctx.family.id, src, name);
+  await audit(ctx, {
+    action: 'copy_list',
+    target: { type: 'list', id: r.list.id, label: r.list.name },
+    listId: r.list.id,
+    summary: { from: { id: src.id, name: src.name }, words: r.words },
+  });
+  return r;
 };
 
 /** The tests the family sees: its own (per kid) and its classes' tests, newest date first. */
