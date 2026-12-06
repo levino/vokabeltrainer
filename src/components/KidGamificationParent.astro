@@ -24,7 +24,7 @@ const locked = g.badges.filter((b) => !b.unlockedAt);
     <span class="pill">🔥 Serie: {tage(g.streak.current)} · beste {tage(g.streak.best)}</span>
   </p>
   <div>
-    <div class="small muted">Letzte 7 Tage (✔ = alles von „Heute zu tun“ geschafft – je Sprache eine mündliche und eine schriftliche Runde, • = ein bisschen):</div>
+    <div class="small muted">Letzte 7 Tage (✔ = alles von „Heute zu tun“ geschafft – je Sprache eine mündliche und eine schriftliche Runde, • = ein bisschen, 🛡️ = Serienschutz genutzt). Für die Serie zählt jeder Tag mit mindestens einer erledigten Aufgabe; ein verpasster Tag pro 7 Tage bricht sie nicht.</div>
     <WeekDots days={g.last7} />
     <p class="small">Wochenziel diese Woche (Mo–So): <strong>{g.week.practised} von {g.week.goal} Tagen</strong>{g.week.reached && ' – geschafft ✔'}</p>
   </div>
@@ -32,7 +32,7 @@ const locked = g.badges.filter((b) => !b.unlockedAt);
     <table>
       <tbody>
         {unlocked.map((b) => (
-          <tr><td class="em">{b.emoji}</td><td><strong>{b.name}</strong><br /><span class="small muted">{b.description}</span></td><td class="small muted">{dateFmt.format(b.unlockedAt!)}</td></tr>
+          <tr><td class="em">{b.emoji}</td><td><strong>{b.name}</strong>{b.times > 1 && <span class="pill times">×{b.times}</span>}<br /><span class="small muted">{b.description}</span></td><td class="small muted">{dateFmt.format(b.lastAt!)}</td></tr>
         ))}
       </tbody>
     </table>
@@ -43,5 +43,6 @@ const locked = g.badges.filter((b) => !b.unlockedAt);
   <p class="small muted">Das Tagesziel ist „Heute zu tun“ (je Sprache mündlich und schriftlich). Ohne Listen zählt das Kartenziel; Ziele ändern über Claude, z. B. „Setze das Wochenziel von {kid.name} auf 4 Tage.“</p>
 </div>
 <style>
+  .gp .times { margin-left: 0.4rem; }
   .gp .em { font-size: 1.6rem; width: 2.5rem; text-align: center; }
 </style>

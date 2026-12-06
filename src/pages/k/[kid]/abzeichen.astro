@@ -39,10 +39,10 @@ const locked = g.badges.filter((b) => !b.unlockedAt);
       <p class="msg">{g.message}</p>
       <WeekDots days={g.week.days} color={kid.color} />
       <p class="small">
-        <strong>Diese Woche: {g.week.practised} von 7 Tagen geübt</strong>
+        <strong>Diese Woche: an {g.week.practised} von 7 Tagen alles geschafft</strong>
         <span class="muted">{g.week.reached ? ' – Wochenziel geschafft! 🎉' : ` – Wochenziel: ${g.week.goal} Tage`}</span><br />
         🔥 Serie: {tage(g.streak.current)} · Rekord: {tage(g.streak.best)}<br />
-        <span class="muted">Ein Tag zählt als geübt, wenn du dein Tagesziel ({g.daily.goal} Karten) schaffst oder eine ganze Runde lernst.</span>
+        <span class="muted">Für deine Serie zählt jeder Tag, an dem du mindestens eine Aufgabe von „Heute zu tun“ schaffst. Einen Tag verpasst? Der 🛡️ Serienschutz hält deine Serie – einmal pro Woche.</span>
       </p>
     </div>
     <p class="small muted kind">
@@ -58,9 +58,9 @@ const locked = g.badges.filter((b) => !b.unlockedAt);
         {unlocked.map((b) => (
           <li class="badge unlocked" data-code={b.code}>
             <span class="em">{b.emoji}</span>
-            <strong>{b.name}</strong>
+            <strong>{b.name}{b.times > 1 && <span class="times">×{b.times}</span>}</strong>
             <span class="desc">{b.description}</span>
-            <span class="date small">🗓️ {dateFmt.format(b.unlockedAt!)}</span>
+            <span class="date small">🗓️ {dateFmt.format(b.lastAt!)}</span>
           </li>
         ))}
       </ul>
@@ -111,6 +111,7 @@ const locked = g.badges.filter((b) => !b.unlockedAt);
   .badge { display: grid; grid-template-columns: 3.4rem 1fr; gap: 0.15rem 0.7rem; align-items: start; background: white; border: 2px solid var(--line); border-radius: var(--radius); padding: 0.8rem; box-shadow: var(--shadow); }
   .badge .em { grid-row: span 4; font-size: 2.6rem; text-align: center; line-height: 1.2; }
   .badge strong { font-size: 1.1rem; }
+  .badge .times { margin-left: 0.4rem; padding: 0 0.45rem; border-radius: 999px; background: #f59e0b; color: white; font-size: 0.95rem; }
   .badge .desc { color: #374151; font-size: 0.95rem; }
   .badge .date { color: var(--muted); }
   .badge.unlocked { background: #fffbeb; border-color: #fcd34d; }

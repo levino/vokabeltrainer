@@ -3,7 +3,7 @@
  * to "Meine Abzeichen". Self-contained (loads its own data), inserted with
  * one line on src/pages/k/[kid]/index.astro. */
 import { db, speechFor } from '../lib/config';
-import { kidGamification, tage } from '../lib/gamification';
+import { kidGamification, tage, WEEKDAYS, weekday } from '../lib/gamification';
 import WeekDots from './WeekDots.astro';
 
 interface Props {
@@ -12,6 +12,8 @@ interface Props {
 const { kid } = Astro.props;
 const g = await kidGamification(db(), kid, { evaluate: true, oral: !!speechFor(Astro.url).recognize });
 const R = 44;
+// Streak-saver used in the last 7 days (shown under the streak).
+const savedDay = g.streak.savedDays.filter((d) => d > g.last7[0].day - 1).at(-1);
 const C = 2 * Math.PI * R;
 ---
 <section class="kidstats card" style={`--c:${kid.color}`} aria-label="Punkte und Abzeichen">
@@ -61,9 +63,9 @@ const C = 2 * Math.PI * R;
     <div class="week-row">
       <WeekDots days={g.week.days} color={kid.color} />
       <div class="small">
-        <strong class="week-count">{g.week.practised} von 7 Tagen geübt</strong>
+        <strong class="week-count">An {g.week.practised} von 7 Tagen alles geschafft</strong>
         <span class="muted">{g.week.reached ? ' · Wochenziel geschafft! 🎉' : ` · Wochenziel: ${g.week.goal} Tage`}</span><br />
-        <span class="muted">🔥 Serie: {tage(g.streak.current)} · Rekord: {tage(g.streak.best)}</span>
+        <span class="muted">🔥 Serie: {tage(g.streak.current)} · Rekord: {tage(g.streak.best)}{savedDay !== undefined && ` · 🛡️ Serienschutz genutzt (${WEEKDAYS[weekday(savedDay)]})`}</span>
       </div>
     </div>
   </div>

@@ -74,8 +74,8 @@ describe('streaks and weeks', () => {
     expect(g.longestPause([1, 2, 10])).toBe(7);
   });
   it('has one streak rule and a German plural', () => {
-    expect(g.streakOf([1, 2, 3, 7, 8], 8)).toEqual({ current: 2, best: 3 });
-    expect(g.streakOf([], 8)).toEqual({ current: 0, best: 0 });
+    expect(g.streakOf([1, 2, 3, 7, 8], 8)).toMatchObject({ current: 2, best: 3, savedDays: [] });
+    expect(g.streakOf([], 8)).toMatchObject({ current: 0, best: 0, runs: [] });
     expect([0, 1, 2].map(g.tage)).toEqual(['0 Tage', '1 Tag', '2 Tage']);
   });
   it('knows weekdays (Monday first)', () => {
@@ -84,6 +84,32 @@ describe('streaks and weeks', () => {
     expect(g.weekStart(MON + 4)).toBe(MON);
     expect(g.dayIndex(Date.UTC(2026, 2, 2, 13))).toBe(MON);
   });
+  it('bridges one missed day per 7-day window (Serienschutz)', () => {
+    // 1 2 _ 4 5: one gap bridged, 4 days.
+    expect(g.streakOf([1, 2, 4, 5], 5)).toMatchObject({ current: 4, best: 4, savedDays: [3] });
+    // Two gaps 4 days apart: the second one breaks the streak.
+    expect(g.streakOf([1, 2, 4, 5, 6, 8], 8)).toMatchObject({ current: 1, best: 5, savedDays: [3] });
+    // Gaps 7 days apart are both bridged.
+    expect(g.streakOf([1, 3, 4, 5, 6, 7, 8, 9, 11], 11)).toMatchObject({ current: 9, savedDays: [2, 10] });
+    // Two days missed in a row always break it.
+    expect(g.streakOf([1, 2, 5], 5)).toMatchObject({ current: 1, best: 2 });
+    // Yesterday missed, today still open: the saver keeps the streak alive …
+    expect(g.streakOf([1, 2, 3], 5).current).toBe(3);
+    // … but not when it was used within the last 7 days, or after two missed days.
+    expect(g.streakOf([1, 3, 4], 6).current).toBe(0);
+    expect(g.streakOf([1, 2, 3], 6).current).toBe(0);
+    // Future days are ignored.
+    expect(g.streakOf([1, 2, 3, 9], 3).current).toBe(3);
+  });
+
+  it('counts how often a streak got that far (repeatable badges)', () => {
+    const runs = g.streakOf([1, 2, 3, 10, 11, 12, 13, 14, 20, 21], 21).runs;
+    expect(runs.map((r) => r.days)).toEqual([3, 5, 2]);
+    expect(g.streaksReaching(runs, 3)).toBe(2);
+    expect(g.streaksReaching(runs, 5)).toBe(1);
+    expect(g.streaksReaching(runs, 8)).toBe(0);
+  });
+
   it('counts a day as practised with the daily goal or a finished round', () => {
     const days = g.practisedDaysOf(
       [
@@ -156,9 +182,16 @@ describe('achievement rules', () => {
     ['mastered-50', { cardsMastered: 50 }, { cardsMastered: 49 }],
     ['mastered-100', { cardsMastered: 100 }, { cardsMastered: 99 }],
     ['mastered-500', { cardsMastered: 500 }, { cardsMastered: 499 }],
-    ['streak-3', { practisedDays: [1, 2, 3] }, { practisedDays: [1, 2, 4] }],
-    ['streak-7', { practisedDays: [1, 2, 3, 4, 5, 6, 7] }, { practisedDays: [1, 2, 3, 4, 5, 6] }],
-    ['streak-30', { practisedDays: Array.from({ length: 30 }, (_, i) => i) }, { practisedDays: Array.from({ length: 29 }, (_, i) => i) }],
+    ...g.STREAK_STEPS.map((n): [string, Partial<g.KidStats>, Partial<g.KidStats>] => [
+      `streak-${n}`,
+      { streakDays: Array.from({ length: n }, (_, i) => i + 1) },
+      { streakDays: Array.from({ length: n - 1 }, (_, i) => i + 1) },
+    ]),
+    ...g.ALL_DONE_STEPS.map((n): [string, Partial<g.KidStats>, Partial<g.KidStats>] => [
+      `all-done-${n}`,
+      { practisedDays: Array.from({ length: n }, (_, i) => i * 3) },
+      { practisedDays: Array.from({ length: n - 1 }, (_, i) => i * 3), streakDays: Array.from({ length: 300 }, (_, i) => i) },
+    ]),
     ['daily-goal', { goalDays: 1 }, {}],
     ['daily-goal-10', { goalDays: 10 }, { goalDays: 9 }],
     ['weekly-goal', { practisedDays: [MON, MON + 1, MON + 2, MON + 3, MON + 4], weeklyGoal: 5 }, { practisedDays: [MON, MON + 1, MON + 2, MON + 3, MON + 7], weeklyGoal: 5 }],
@@ -193,6 +226,18 @@ describe('achievement rules', () => {
     expect(g.classifyModes(['test', 'voice'])).toEqual({ written: true, oral: true });
     expect(g.classifyModes(['oral_test'])).toEqual({ written: false, oral: true });
     expect(g.classifyModes(['pronunciation'])).toEqual({ written: false, oral: false });
+  });
+  it('counts repeatable streak badges per new streak', () => {
+    const s = stats({ streakDays: [1, 2, 3, 4, 5, 10, 11, 12, 20, 21, 22, 24, 25] });
+    expect(g.timesEarned(rule('streak-3'), s)).toBe(3);
+    expect(g.timesEarned(rule('streak-5'), s)).toBe(2);
+    expect(g.timesEarned(rule('streak-8'), s)).toBe(0);
+    expect(g.timesEarned(rule('first-round'), stats({ rounds: 4 }))).toBe(1);
+    expect(rule('streak-8').progress!(s)).toEqual({ value: 5, target: 8 });
+  });
+  it('has short kid-friendly hints', () => {
+    expect(rule('streak-8').hint).toBe('Übe 8 Tage hintereinander.');
+    expect(rule('all-done-13').hint).toBe('Schaffe an 13 Tagen alles von „Heute zu tun“.');
   });
   it('shows progress for counting badges', () => {
     expect(rule('mastered-50').progress!(stats({ cardsMastered: 12 }))).toEqual({ value: 12, target: 50 });
@@ -259,8 +304,8 @@ describe('points ledger', () => {
     expect(before.unlockedCount).toBeGreaterThan(0);
     await data.deleteList(db, (await data.findList(db, family.id, list.id))!);
     const later = await g.kidGamification(db, kid, { t: t + 30 * DAY, evaluate: true });
-    expect(later.points).toBe(before.points);
-    expect(later.unlockedCount).toBe(before.unlockedCount);
+    expect(later.points).toBeGreaterThanOrEqual(before.points);
+    expect(later.unlockedCount).toBeGreaterThanOrEqual(before.unlockedCount);
     expect(later.streak.current).toBe(0);
   });
 });
@@ -295,6 +340,39 @@ describe('rounds and celebrations', () => {
     expect(g2.badges.filter((b) => b.unlockedAt).map((b) => b.code)).toEqual(expect.arrayContaining(codes));
     // Testheld is hooked up to exams now: visible, but not yet earned.
     expect(g2.badges.find((b) => b.code === 'exam-hero')?.unlockedAt).toBeNull();
+  });
+
+  it('earns streak badges again with every new streak and never takes them away', async () => {
+    const { kid } = await setup('repeat', 2);
+    const d0 = Date.UTC(2026, 2, 2, 15);
+    let n = 0;
+    const roundOn = (day: number) =>
+      g.recordRound(db, kid, { id: `round-rep-${++n}x`, mode: 'learn', cards: 2, firstTryGood: 2, startedAt: d0 + day * DAY, lang: 'en', style: 'written' }, d0 + day * DAY + 1000);
+    // Days 0, 1, 3 (day 2 bridged by the saver), then a break, then 10, 11, 12.
+    for (const d of [0, 1, 3]) await roundOn(d);
+    let gm = await g.kidGamification(db, kid, { t: d0 + 3 * DAY + 2000, evaluate: true, oral: false });
+    expect(gm.streak).toMatchObject({ current: 3, savedDays: [Math.floor(d0 / DAY) + 2] });
+    expect(gm.week.days.find((d) => d.saved)?.label).toBe('Mi');
+    expect(gm.badges.find((b) => b.code === 'streak-3')).toMatchObject({ times: 1 });
+    expect(gm.badges.find((b) => b.code === 'all-done-3')?.unlockedAt).not.toBeNull();
+    // Only the next locked step of a series is shown.
+    expect(gm.badges.filter((b) => !b.unlockedAt && b.code.startsWith('streak-')).map((b) => b.code)).toEqual(['streak-5']);
+    for (const d of [10, 11, 12]) await roundOn(d);
+    const t = d0 + 12 * DAY + 2000;
+    const fresh = await g.evaluateAchievements(db, kid, t, undefined, false);
+    expect(fresh).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'streak-3', times: 2 })]));
+    gm = await g.kidGamification(db, kid, { t, oral: false });
+    expect(gm.badges.find((b) => b.code === 'streak-3')).toMatchObject({ times: 2, lastAt: t });
+    const refs = (await db.prepare("SELECT ref FROM points_ledger WHERE kid_id = ? AND kind = 'achievement'").bind(kid.id).all<{ ref: string }>()).results.map((r) => r.ref);
+    expect(refs).toEqual(expect.arrayContaining(['streak-3', 'streak-3#2']));
+    // Deleting the rounds does not take the badge (or its count) away.
+    await db.prepare('DELETE FROM rounds WHERE kid_id = ?').bind(kid.id).run();
+    expect(await g.evaluateAchievements(db, kid, t + DAY, undefined, false)).toEqual([]);
+    gm = await g.kidGamification(db, kid, { t: t + DAY, oral: false });
+    expect(gm.badges.find((b) => b.code === 'streak-3')).toMatchObject({ times: 2 });
+    // MCP text and parent page read the same numbers.
+    const lines = (await g.gamificationLines(db, kid, t + DAY)).join('\n');
+    expect(lines).toContain('3 Tage am Stück ×2');
   });
 
   it('rejects malformed round ids and clamps counts', async () => {

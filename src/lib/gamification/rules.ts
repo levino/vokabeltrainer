@@ -138,9 +138,12 @@ export const practisedDaysOf = (cardsPerDay: Map<number, number> | [number, numb
 export interface WeekDay {
   day: number;
   label: (typeof WEEKDAYS)[number];
+  /** Everything of "Heute zu tun" done (full dot). */
   practised: boolean;
-  /** Answered something, but neither daily goal nor a full round. */
+  /** Answered something, but not everything of "Heute zu tun" (half dot). */
   some: boolean;
+  /** Missed, but the streak-saver ("Serienschutz") kept the streak alive. */
+  saved: boolean;
   today: boolean;
   future: boolean;
 }
@@ -152,26 +155,29 @@ export interface WeekView {
   reached: boolean;
 }
 
-/** Mo–So of the current week. Missed days are simply empty, never marked. */
-export const weekView = (today: number, practisedDays: number[], reviewDays: number[], goal: number): WeekView => {
+/** Mo–So of the current week. Missed days are simply empty, never marked
+ * (a day bridged by the streak-saver shows a shield). */
+export const weekView = (today: number, practisedDays: number[], reviewDays: number[], goal: number, savedDays: number[] = []): WeekView => {
   const p = new Set(practisedDays);
   const r = new Set(reviewDays);
+  const sv = new Set(savedDays);
   const start = weekStart(today);
   const days = WEEKDAYS.map((label, i) => {
     const day = start + i;
-    return { day, label, practised: p.has(day), some: !p.has(day) && r.has(day), today: day === today, future: day > today };
+    return { day, label, practised: p.has(day), some: !p.has(day) && r.has(day), saved: sv.has(day), today: day === today, future: day > today };
   });
   const practised = days.filter((d) => d.practised).length;
   return { days, practised, goal, reached: practised >= goal };
 };
 
 /** The last 7 days (rolling, oldest first), for parents. */
-export const lastDays = (today: number, practisedDays: number[], reviewDays: number[], n = 7) => {
+export const lastDays = (today: number, practisedDays: number[], reviewDays: number[], n = 7, savedDays: number[] = []) => {
   const p = new Set(practisedDays);
   const r = new Set(reviewDays);
+  const sv = new Set(savedDays);
   return Array.from({ length: n }, (_, i) => {
     const day = today - n + 1 + i;
-    return { day, label: WEEKDAYS[weekday(day)], practised: p.has(day), some: !p.has(day) && r.has(day) };
+    return { day, label: WEEKDAYS[weekday(day)], practised: p.has(day), some: !p.has(day) && r.has(day), saved: sv.has(day) };
   });
 };
 
@@ -194,15 +200,77 @@ export const currentStreak = (days: number[], today: number) => {
   return n;
 };
 
+/** Two days bridged by the streak-saver must be at least this far apart:
+ * one missed day per 7-day window. */
+export const SAVER_WINDOW = 7;
+
+export interface StreakRun {
+  start: number;
+  end: number;
+  /** Practised days in the run (bridged days do not count). */
+  days: number;
+  /** Missed days bridged by the streak-saver ("Serienschutz"). */
+  saved: number[];
+}
+
+export interface Streak {
+  /** Days of the running streak (0 when it is broken). */
+  current: number;
+  /** Longest streak ever. */
+  best: number;
+  /** Every run, oldest first (a new run starts after a break): drives the
+   * repeatable streak badges. */
+  runs: StreakRun[];
+  /** All days bridged by the streak-saver, for the day dots. */
+  savedDays: number[];
+}
+
+/** Splits the streak days into runs. A single missed day does not break a
+ * run when no other missed day was bridged in the 7-day window before it. */
+export const streakRuns = (streakDays: number[]): StreakRun[] => {
+  const runs: StreakRun[] = [];
+  for (const d of [...new Set(streakDays)].sort((a, b) => a - b)) {
+    const r = runs.at(-1);
+    if (r && d === r.end + 1) {
+      r.end = d;
+      r.days++;
+    } else if (r && d === r.end + 2 && saverFree(r, r.end + 1)) {
+      r.saved.push(r.end + 1);
+      r.end = d;
+      r.days++;
+    } else runs.push({ start: d, end: d, days: 1, saved: [] });
+  }
+  return runs;
+};
+const saverFree = (r: StreakRun, missed: number) => !r.saved.length || missed - r.saved.at(-1)! >= SAVER_WINDOW;
+
 /** THE streak ("Serie"), the single rule for every place that shows one (kid
- * home, week widget, badges page, parent pages, MCP, streak badges): a day
- * counts when it is practised (see practisedDaysOf), i.e. the same days that
- * get a ✔ in the week dots. Load it with store.ts#kidStreak or read
- * kidGamification().streak – never count review days directly. */
-export const streakOf = (practisedDays: number[], today: number) => ({
-  current: currentStreak(practisedDays, today),
-  best: bestStreak(practisedDays),
-});
+ * home, week widget, badges page, parent pages, MCP, streak badges). A day
+ * counts once at least one to-do of "Heute zu tun" was done (see
+ * KidStats.streakDays); one missed day per 7-day window is bridged by the
+ * streak-saver. The streak runs up to today, or up to yesterday while today
+ * is still open (also when yesterday was missed and the saver is free).
+ * Load it with store.ts#kidStreak or read kidGamification().streak – never
+ * count review days directly. */
+export const streakOf = (streakDays: number[], today: number): Streak => {
+  const runs = streakRuns(streakDays.filter((d) => d <= today));
+  const last = runs.at(-1);
+  const alive = !!last && (today - last.end <= 1 || (today - last.end === 2 && saverFree(last, today - 1)));
+  return {
+    current: alive ? last!.days : 0,
+    best: Math.max(0, ...runs.map((r) => r.days)),
+    runs,
+    savedDays: runs.flatMap((r) => r.saved),
+  };
+};
+
+/** How often a streak of at least `n` days was reached (each new run counts). */
+export const streaksReaching = (runs: StreakRun[], n: number) => runs.filter((r) => r.days >= n).length;
+
+/** Streak badges ("Tage am Stück"), repeatable. */
+export const STREAK_STEPS = [3, 5, 8, 13, 21, 34, 55, 89, 144] as const;
+/** Lifetime badges: days with everything of "Heute zu tun" done, never reset. */
+export const ALL_DONE_STEPS = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233] as const;
 
 /** "1 Tag", "2 Tage", "0 Tage". */
 export const tage = (n: number) => `${n} ${n === 1 ? 'Tag' : 'Tage'}`;
@@ -224,7 +292,7 @@ export const encouragement = (o: {
   if (last !== undefined && o.today - last - 1 >= 3) return 'Schön, dass du wieder da bist! Heute geht’s weiter. 🌈';
   if (o.streak >= 3) return `Du hast die letzten ${o.streak} Tage super durchgehalten! 🔥`;
   if (o.week.reached) return 'Wochenziel geschafft – super fleißig diese Woche! 🎉';
-  if (o.week.practised >= 2) return `Super fleißig diese Woche – schon ${o.week.practised} Tage geübt! 💪`;
+  if (o.week.practised >= 2) return `Super fleißig diese Woche – schon an ${o.week.practised} Tagen alles geschafft! 💪`;
   if (days.at(-1) === o.today) return 'Toll, dass du heute geübt hast! 🌟';
   return 'Jeder Tag zählt – schön, dass du da bist! 🌱';
 };
@@ -257,9 +325,13 @@ export interface KidStats {
   perfectTests: number;
   /** Days on which the daily goal (current goal) was reached. */
   goalDays: number;
-  /** Days (UTC day numbers) that count as practised: daily goal reached or a
-   * round finished. Drives the week view and the weekly goal. */
+  /** Days (UTC day numbers) with everything of "Heute zu tun" done (without
+   * lists: daily goal reached or a round finished). Full week dots, the
+   * weekly goal and the "Alles geschafft" badges. */
   practisedDays: number[];
+  /** Days that count for the streak: at least one to-do of "Heute zu tun"
+   * done (a finished round in some language and style), or a practised day. */
+  streakDays: number[];
   /** The kid's weekly goal (practised days per week, Mo–So). */
   weeklyGoal: number;
   /** Vokabeltests (today or over) for which the kid's last answer to every word was right. */
@@ -282,6 +354,7 @@ export const emptyStats = (): KidStats => ({
   perfectTests: 0,
   goalDays: 0,
   practisedDays: [],
+  streakDays: [],
   weeklyGoal: DEFAULT_WEEKLY_GOAL,
   examsPrepared: 0,
 });
@@ -329,7 +402,12 @@ export interface Achievement {
   hint: string;
   /** Not shown while locked (e.g. its feature does not exist yet). */
   secret?: boolean;
+  /** A ladder of badges ("streak", "all-done"): of its locked ones only the
+   * next is shown. */
+  series?: string;
   unlocked: (s: KidStats) => boolean;
+  /** Repeatable badges: how often it was earned (shown as ×2, ×3 …). */
+  times?: (s: KidStats) => number;
   /** Progress towards a counting goal, shown on locked badges. */
   progress?: (s: KidStats) => { value: number; target: number };
 }
@@ -338,6 +416,41 @@ const count = (target: number, value: (s: KidStats) => number) => ({
   unlocked: (s: KidStats) => value(s) >= target,
   progress: (s: KidStats) => ({ value: Math.min(target, value(s)), target }),
 });
+
+const STREAK_EMOJI: Record<(typeof STREAK_STEPS)[number], string> = {
+  3: '🔥', 5: '🚀', 8: '⚡', 13: '🌈', 21: '🏅', 34: '💎', 55: '🌋', 89: '🦄', 144: '🌠',
+};
+const ALL_DONE_EMOJI: Record<(typeof ALL_DONE_STEPS)[number], string> = {
+  1: '🎉', 2: '✌️', 3: '🍀', 5: '🖐️', 8: '🐙', 13: '🍩', 21: '🎲', 34: '🌳', 55: '🏰', 89: '🪐', 144: '🎆', 233: '🌌',
+};
+
+/** "3 Tage am Stück" … "144 Tage am Stück": earned again with every new
+ * streak that gets that far. */
+const STREAK_BADGES: Achievement[] = STREAK_STEPS.map((n) => {
+  const times = (s: KidStats) => streaksReaching(streakOf(s.streakDays, Infinity).runs, n);
+  return {
+    code: `streak-${n}`,
+    emoji: STREAK_EMOJI[n],
+    name: `${n} Tage am Stück`,
+    description: `${n} Tage hintereinander geübt.`,
+    hint: `Übe ${n} Tage hintereinander.`,
+    series: 'streak',
+    times,
+    unlocked: (s) => times(s) > 0,
+    progress: (s) => ({ value: Math.min(n, streakOf(s.streakDays, Infinity).best), target: n }),
+  };
+});
+
+/** Days with everything of "Heute zu tun" done, in total (never reset). */
+const ALL_DONE_BADGES: Achievement[] = ALL_DONE_STEPS.map((n) => ({
+  code: `all-done-${n}`,
+  emoji: ALL_DONE_EMOJI[n],
+  name: n === 1 ? 'Alles geschafft' : `${n} Tage alles geschafft`,
+  description: n === 1 ? 'Einen Tag lang alles von „Heute zu tun“ geschafft.' : `An ${n} Tagen alles von „Heute zu tun“ geschafft.`,
+  hint: n === 1 ? 'Schaffe an einem Tag alles von „Heute zu tun“.' : `Schaffe an ${n} Tagen alles von „Heute zu tun“.`,
+  series: 'all-done',
+  ...count(n, (s) => new Set(s.practisedDays).size),
+}));
 
 export const ACHIEVEMENTS: readonly Achievement[] = [
   {
@@ -380,30 +493,8 @@ export const ACHIEVEMENTS: readonly Achievement[] = [
     hint: 'Lerne 500 Wörter, bis sie sicher sitzen.',
     ...count(500, (s) => s.cardsMastered),
   },
-  {
-    code: 'streak-3',
-    emoji: '🔥',
-    name: '3 Tage am Stück',
-    description: 'Drei Tage hintereinander geübt.',
-    hint: 'Schaffe an 3 Tagen hintereinander alles von „Heute zu tun“.',
-    ...count(3, (s) => bestStreak(s.practisedDays)),
-  },
-  {
-    code: 'streak-7',
-    emoji: '🚀',
-    name: '7 Tage am Stück',
-    description: 'Eine ganze Woche jeden Tag geübt!',
-    hint: 'Schaffe an 7 Tagen hintereinander alles von „Heute zu tun“.',
-    ...count(7, (s) => bestStreak(s.practisedDays)),
-  },
-  {
-    code: 'streak-30',
-    emoji: '🏅',
-    name: '30 Tage am Stück',
-    description: 'Einen ganzen Monat jeden Tag. Unglaublich!',
-    hint: 'Schaffe an 30 Tagen hintereinander alles von „Heute zu tun“.',
-    ...count(30, (s) => bestStreak(s.practisedDays)),
-  },
+  ...STREAK_BADGES,
+  ...ALL_DONE_BADGES,
   {
     code: 'daily-goal',
     emoji: '🎯',
@@ -533,3 +624,6 @@ export const achievementByCode = (code: string) => ACHIEVEMENTS.find((a) => a.co
 
 /** Codes of all achievements whose rule holds for these stats. */
 export const earnedAchievements = (s: KidStats) => ACHIEVEMENTS.filter((a) => a.unlocked(s)).map((a) => a.code);
+
+/** How often an achievement is earned by these stats (0, 1, or more for repeatable ones). */
+export const timesEarned = (a: Achievement, s: KidStats) => (a.times ? a.times(s) : a.unlocked(s) ? 1 : 0);

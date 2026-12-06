@@ -218,7 +218,7 @@ export const celebrate = (c: Celebration, home: string, mount?: HTMLElement | nu
       const li = el('li', 'badge');
       li.dataset.code = b.code;
       li.appendChild(el('span', 'em', b.emoji));
-      li.appendChild(el('strong', undefined, b.name));
+      li.appendChild(el('strong', undefined, b.times > 1 ? `${b.name} ×${b.times}` : b.name));
       li.appendChild(el('span', undefined, b.description));
       ul.appendChild(li);
     }
