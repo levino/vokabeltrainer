@@ -893,7 +893,7 @@ export interface PackageOptions {
 const introducedOn = async (db: D1Database, kidId: string, t: number) =>
   (
     await db
-      .prepare('SELECT COUNT(*) AS n FROM card_state WHERE kid_id = ? AND first_seen_at >= ?')
+      .prepare("SELECT COUNT(*) AS n FROM card_state WHERE kid_id = ? AND first_seen_at >= ? AND direction NOT LIKE 'conj:%'")
       .bind(kidId, startOfToday(t))
       .first<{ n: number }>()
   )?.n ?? 0;
@@ -1158,7 +1158,7 @@ export const kidProgress = async (db: D1Database, kid: Kid, t = now()) => {
     await db
       .prepare(
         `SELECT v.foreign_text, v.native_text, cs.direction, cs.lapses, cs.reps FROM card_state cs
-         JOIN vocab v ON v.id = cs.vocab_id WHERE cs.kid_id = ? AND cs.lapses > 0
+         JOIN vocab v ON v.id = cs.vocab_id WHERE cs.kid_id = ? AND cs.lapses > 0 AND cs.direction NOT LIKE 'conj:%'
          ORDER BY cs.lapses DESC, cs.reps DESC LIMIT 10`,
       )
       .bind(kid.id)

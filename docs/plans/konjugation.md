@@ -1,7 +1,8 @@
 # Plan: Konjugation üben (Englisch und Französisch)
 
-Stand: 6. Dezember 2026 · Status: Entwurf zur Abstimmung mit Levin. Bisher gibt es
-nur diesen Plan, noch keinen Code.
+Stand: 6. Dezember 2026 · Status: Phase 1 als **experimentelles MVP** umgesetzt
+(siehe „Entscheidungen (vorläufig)“ und „Umsetzung Phase 1 (MVP)“ am Ende).
+Levin probiert es aus und gibt Feedback.
 
 ## 1. Ziel
 
@@ -464,3 +465,79 @@ Typischer Ablauf: Foto der Grammatikseite → `add_conjugation` →
 10. **Klasse:** Sollen die Klassenadmins die Verben für alle eintragen (wie
     Klassenlisten)? Technisch ist das automatisch so, weil die Formen an der
     Liste hängen.
+
+## Entscheidungen (vorläufig)
+
+Für das MVP gelten die Empfehlungen dieses Plans. Alles lässt sich nach Levins
+Feedback ändern.
+
+1. **Tabelle oder Einzelformen:** Plan pro Form. Tabelle, wenn das Verb in der
+   Zeit neu ist oder mindestens 3 Formen fällig sind, sonst Einzelformen.
+2. **Zeilen antippen:** Ja. Nach dem Aufdecken sind alle Zeilen ✅, das Kind
+   tippt die falschen an (❌), dann „Fertig“.
+3. **Pronomen mitschreiben:** Ja. Die Formen werden mit Pronomen gespeichert
+   („j'ai“, „nous sommes“) und so beim Aufdecken gezeigt.
+4. **Akzente:** Im MVP bewertet sich das Kind selbst. Der Hinweis beim
+   Aufdecken lautet „Stimmt es genau so, mit allen Buchstaben und Akzenten?“.
+   Der strenge Vergleich (`judgeForm`) kommt mit dem Fototest (Phase 2).
+5. **Eigener To-do-Eintrag:** Vorerst keiner. Solange es experimentell ist,
+   gibt es nur eine eigene Seite `/k/<kind>/verben`. Sie ist erreichbar über
+   den kleinen Link „Verben üben (experimentell)“ unten auf der Startseite des
+   Kindes und nicht über „Heute zu tun“. Später soll der Eintrag „Verben“ nur
+   bei Bedarf erscheinen (Abschnitt 9).
+6. **Englisch:** Nur die kritischen Zeilen (3. Person, to be, have got). Die
+   Zeilen sind frei, es gibt keinen Zwang zu sechs Zeilen.
+7. **Zeiten:** Zunächst Präsens bzw. simple present. Das Werkzeug nimmt aber
+   jede Zeit an (`present`, `past`, `passe_compose` usw.).
+8. **KI-Formen:** Sind erlaubt. Bei `source=ai` zeigt das Werkzeug ohne
+   `confirm=true` nur eine Vorschau und speichert nichts. Erst der zweite
+   Aufruf mit `confirm=true` trägt die Formen ein. Fotos (`photo`) und
+   Elterneingaben (`parent`) gelten sofort als bestätigt.
+9. **Punkte:** Solange es experimentell ist, gibt es **keine** Punkte. Verben
+   zählen nicht für Tagesziel, Serie, Abzeichen oder „Heute zu tun“, und die
+   Elternübersicht zeigt sie nicht. Später kommt 1 Punkt pro Form.
+10. **Klasse:** Die Formen hängen an der Liste und werden deshalb automatisch
+    mit der Klasse geteilt. Ändern dürfen sie dieselben Leute, die die Liste
+    ändern dürfen.
+
+## Umsetzung Phase 1 (MVP, experimentell)
+
+- **Migration `0015_conjugation.sql`** (rein additiv): Tabelle `verb_forms` wie
+  in 5.2, dazu `conj_reviews` als eigenes Antwortprotokoll. Abweichung vom
+  Plan: Die Antworten landen nicht in `reviews`, damit der Punkte-Trigger,
+  Tagesziel, Serie und Abzeichen sie nicht sehen. `kid_lists.conj_tenses` und
+  `rounds.kind` kommen erst mit „Heute zu tun“, ebenso
+  `set_conjugation_practice`. Bis dahin übt das Kind alle bestätigten Formen
+  seiner aktiven Listen.
+- **Lernstand:** liegt in `card_state` mit `direction = 'conj:<tense>:<row>'`.
+  Vokabelabfragen filtern `direction NOT LIKE 'conj:%'` an diesen Stellen:
+  `introducedOn` (Neue-Wörter-Budget) und `kidProgress.hardest` in
+  `src/lib/db.ts` sowie die Karten- und Sprachabfragen in `loadStats`
+  (`src/lib/gamification/store.ts`).
+- **`src/lib/conjugation.ts`** (rein, mit Unit-Tests): Schlüssel, Pronomen,
+  Regelprüfer (französisch -er mit -ger/-cer, englisch 3. Person -s/-es/-ies,
+  have → has), Prüftabelle (être, avoir, aller, faire, to be, have got) und
+  der Rundenbau `buildConjTasks`. Eine Tabelle zählt 3 Aufgaben, eine
+  Einzelform oder eine Einführung 1. Gedeckelt wird bei `roundCap` (10) und
+  nach 6 Minuten. Pro Tag kommen höchstens 2 neue Verb×Zeit-Paare dazu. Ein
+  neues Verb erscheint erst als Tabelle zum Abschreiben und zwei Aufgaben
+  später aus dem Kopf. Nicht fällige Zeilen einer Tabelle werden als `extra`
+  verbucht.
+- **`src/lib/conj-db.ts`**: Eintragen, Anzeigen, Korrigieren und Löschen,
+  Rundenbau für Kinder, `recordConjReview`.
+- **MCP** (`src/lib/mcp/conj-tools.ts`): `add_conjugation`,
+  `list_conjugations`, `update_conjugation`, `delete_conjugation` (erst
+  Vorschau, dann `confirm=true`).
+- **Kinderseite** `/k/<kind>/verben` (`src/scripts/verbs.ts`, API
+  `/api/conj-review`): Die Kopfzeile trägt das Abzeichen „Experimentell“.
+  Antworten, die nicht abgeschickt werden konnten, sammelt eine kleine
+  Offline-Outbox. Die Wiederholung „Zum Schluss nochmal“ gibt es hier noch
+  nicht.
+- **Feature-Flag:** Die Variable `CONJUGATION=off` (wrangler vars) schaltet
+  Seite, Link und API ab. Standard ist an. Sichtbar wird die Funktion für ein
+  Kind aber erst, wenn es in einer aktiven Liste mindestens ein Verb mit
+  bestätigten Formen gibt. Damit sieht sie praktisch nur, wer Verben
+  einträgt.
+- **Noch nicht drin:** „Problem melden“ auf der Verbseite, Vokabeltests mit
+  Verben, Fototest und `judgeForm`, Mündlich, Elternansicht der Formen
+  (Eltern sehen sie per `list_conjugations`).

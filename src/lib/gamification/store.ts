@@ -193,7 +193,7 @@ export const loadStats = async (
   opts: { oral?: boolean; t?: number } = {},
 ): Promise<KidStats> => {
   const [cards, hours, days, langs, modes, rounds, tests, roundDays, kidLangs, exams] = await Promise.all([
-    db.prepare('SELECT algorithm, state FROM card_state WHERE kid_id = ?').bind(kid.id).all<{ algorithm: string; state: string }>(),
+    db.prepare("SELECT algorithm, state FROM card_state WHERE kid_id = ? AND direction NOT LIKE 'conj:%'").bind(kid.id).all<{ algorithm: string; state: string }>(),
     db
       .prepare('SELECT CAST(reviewed_at / ?2 AS INTEGER) AS h, COUNT(*) AS n FROM reviews WHERE kid_id = ?1 GROUP BY h')
       .bind(kid.id, HOUR)
@@ -208,7 +208,7 @@ export const loadStats = async (
     db
       .prepare(
         `SELECT DISTINCT l.foreign_lang AS lang FROM card_state cs JOIN vocab v ON v.id = cs.vocab_id
-         JOIN lists l ON l.id = v.list_id WHERE cs.kid_id = ?`,
+         JOIN lists l ON l.id = v.list_id WHERE cs.kid_id = ? AND cs.direction NOT LIKE 'conj:%'`,
       )
       .bind(kid.id)
       .all<{ lang: string }>(),

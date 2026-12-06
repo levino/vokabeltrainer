@@ -2,7 +2,8 @@
 import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
 import KidStats from '../../../components/KidStats.astro';
-import { db, speechFor } from '../../../lib/config';
+import { conjugationEnabled, db, speechFor } from '../../../lib/config';
+import { conjLanguages } from '../../../lib/conj-db';
 import { kidStreak, tage } from '../../../lib/gamification';
 import { findKid, kidProgress, kidTodos, languageName, openTest, UserError } from '../../../lib/db';
 import { choicesFor, type Direction, directionLabel, directionParam } from '../../../lib/directions';
@@ -20,11 +21,13 @@ try {
   throw e;
 }
 const oral = !!speechFor(Astro.url).recognize;
-const [progress, open, todos, streak] = await Promise.all([
+const [progress, open, todos, streak, verbLangs] = await Promise.all([
   kidProgress(db(), kid),
   openTest(db(), kid),
   kidTodos(db(), kid, undefined, { oral }),
   kidStreak(db(), kid, { oral }),
+  // Verben üben (experimentell): only a small link at the bottom, once verbs exist.
+  conjugationEnabled() ? conjLanguages(db(), kid.id) : Promise.resolve([] as string[]),
 ]);
 const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 const learn = (params: Record<string, string | number | undefined>) =>
@@ -168,6 +171,10 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
         </div>
       ))}
     </div>
+
+    {verbLangs.length > 0 && (
+      <p class="verbs-link small"><a href={`/k/${kid.id}/verben`}>Verben üben (experimentell)</a></p>
+    )}
   </main>
 </Layout>
 <style>
@@ -211,6 +218,8 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
   .chip input { width: auto; min-height: 0; }
   .size { background: var(--c); font-size: 1.2rem; min-height: 60px; min-width: 8rem; }
   .size.btn-ghost { background: transparent; color: var(--ink); }
+  .verbs-link { margin-top: 2rem; text-align: center; }
+  .verbs-link a { color: var(--muted); }
   .testcard { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; margin-top: 1rem; }
   .testcard form { margin: 0; }
   .testbtn { background: var(--c); font-size: 1.2rem; min-height: 60px; }
