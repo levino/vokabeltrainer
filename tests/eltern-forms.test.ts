@@ -140,3 +140,109 @@ describe('parent forms: classes and assignments', () => {
     expect(err(await run(p, { action: 'assign', kid: kid.id, list: foreignList.id }))).toContain('Keine Vokabelliste');
   });
 });
+
+describe('parent forms: lists and words', () => {
+  it('creates a list in the only class by default, or privately on request', async () => {
+    const a = await parent('forms-list-cls');
+    const c = await cls.createClass(db, a.user, a.family, { name: '7c Forms' });
+    // No target sent: like create_list, the family's only class.
+    const r = ok(await run(a, { action: 'list.create', name: 'Unit 2', foreign_lang: 'en' }));
+    expect(r.flash).toContain('in der Klasse „7c Forms“');
+    expect((await data.findList(db, a.family.id, 'Unit 2')).class_id).toBe(c.id);
+    ok(await run(a, { action: 'list.create', name: 'Privat', foreign_lang: 'fr', target: 'family' }));
+    expect((await data.findList(db, a.family.id, 'Privat')).class_id).toBeNull();
+    expect(err(await run(a, { action: 'list.create', name: 'X', foreign_lang: 'english' }))).toContain('Sprachcode');
+    expect(err(await run(a, { action: 'list.create', name: 'Y', foreign_lang: 'en', target: 'nope' }))).toContain('Keine Klasse');
+  });
+
+  it('adds words one by one and pasted, queueing clips and distractors like add_vocab', async () => {
+    const p = await parent('forms-words');
+    ok(await run(p, { action: 'list.create', name: 'Unit 3', foreign_lang: 'en', target: 'family' }));
+    const list = await data.findList(db, p.family.id, 'Unit 3');
+    jobs.length = 0;
+
+    const one = ok(await run(p, { action: 'vocab.add', list: list.id, foreign: 'the dog', native: 'der Hund', example: 'The dog barks.', tags: 'Seite 5' }));
+    expect(one.flash).toBe('„the dog = der Hund“ hinzugefügt.');
+    expect(jobs).toEqual(expect.arrayContaining([{ text: 'the dog', lang: 'en' }, { text: 'der Hund', lang: 'de' }]));
+    expect(jobs.filter((j) => (j as { kind?: string }).kind === 'distractors')).toHaveLength(1);
+    expect(err(await run(p, { action: 'vocab.add', list: list.id, foreign: 'the cat', native: '' }))).toContain('deutsche Bedeutung');
+
+    jobs.length = 0;
+    const bulk = ok(
+      await run(p, {
+        action: 'vocab.bulk',
+        list: list.id,
+        text: 'the cat; die Katze\nto run – rennen\nthe house\tdas Haus\n\nthe dog = der Hund',
+        tags: 'Unit 3',
+      }),
+    );
+    expect(bulk.flash).toBe('3 Wörter hinzugefügt, 1 Dublette übersprungen.');
+    const words = await data.listTaggedVocab(db, list.id);
+    expect(words.map((w) => `${w.foreign_text}=${w.native_text}`)).toEqual(['the dog=der Hund', 'the cat=die Katze', 'to run=rennen', 'the house=das Haus']);
+    expect(words[0]).toMatchObject({ example: 'The dog barks.', tags: ['Seite 5'] });
+    expect(words[1].tags).toEqual(['Unit 3']);
+    expect(jobs.filter((j) => (j as { kind?: string }).kind === 'distractors')).toHaveLength(3);
+    expect(err(await run(p, { action: 'vocab.bulk', list: list.id, text: 'nur ein Wort' }))).toContain('Zeile nicht verstanden');
+
+    // Edit: progress stays (same id), new text gets new jobs; tags are replaced.
+    jobs.length = 0;
+    const cat = words[1];
+    const upd = ok(await run(p, { action: 'vocab.update', id: cat.id, foreign: 'the cat', native: 'die Katze, der Kater', example: '', notes: 'Plural: cats', tags: 'Tiere, Seite 6' }));
+    expect(upd.redirect).toBe(`/eltern/verwalten/liste/${list.id}`);
+    const after = (await data.listTaggedVocab(db, list.id)).find((w) => w.id === cat.id)!;
+    expect(after).toMatchObject({ native_text: 'die Katze, der Kater', example: null, notes: 'Plural: cats', tags: ['Tiere', 'Seite 6'] });
+    expect(jobs).toEqual(expect.arrayContaining([{ text: 'die Katze, der Kater', lang: 'de' }, { kind: 'distractors', vocabId: cat.id }]));
+
+    // Delete only with confirm=ja.
+    expect(ok(await run(p, { action: 'vocab.delete', id: cat.id })).redirect).toBe(`/eltern/verwalten/wort/${cat.id}/loeschen`);
+    expect(await data.listVocab(db, list.id)).toHaveLength(4);
+    ok(await run(p, { action: 'vocab.delete', id: cat.id, confirm: 'ja' }));
+    expect(await data.listVocab(db, list.id)).toHaveLength(3);
+  });
+
+  it('renames and deletes a list only after confirming', async () => {
+    const p = await parent('forms-list-del');
+    ok(await run(p, { action: 'list.create', name: 'Alt', foreign_lang: 'en', target: 'family' }));
+    const list = await data.findList(db, p.family.id, 'Alt');
+    ok(await run(p, { action: 'list.update', list: list.id, name: 'Neu', foreign_lang: 'fr' }));
+    expect(await data.findList(db, p.family.id, list.id)).toMatchObject({ name: 'Neu', foreign_lang: 'fr' });
+    expect(ok(await run(p, { action: 'list.delete', list: list.id })).redirect).toBe(`/eltern/verwalten/liste/${list.id}/loeschen`);
+    ok(await run(p, { action: 'list.delete', list: list.id, confirm: 'ja' }));
+    expect(await data.listLists(db, p.family.id)).toEqual([]);
+  });
+
+  it('lets other class families add words to a class list but not change or delete it', async () => {
+    const a = await parent('forms-perm-a');
+    const b = await parent('forms-perm-b');
+    const c = await cls.createClass(db, a.user, a.family, { name: '8a Forms' });
+    const { token } = await inv.createInvite(db, a, { kind: 'class', cls: c });
+    expect((await inv.redeemInvite(db, token, b.user)).ok).toBe(true);
+    ok(await run(a, { action: 'list.create', name: 'Klassenliste', foreign_lang: 'en', target: c.id }));
+    const list = await data.findList(db, a.family.id, 'Klassenliste');
+
+    ok(await run(b, { action: 'vocab.add', list: list.id, foreign: 'red', native: 'rot' }));
+    const [red] = await data.listVocab(db, list.id);
+    expect(err(await run(b, { action: 'list.update', list: list.id, name: 'Meins' }))).toContain('Klassenliste');
+    expect(err(await run(b, { action: 'list.delete', list: list.id, confirm: 'ja' }))).toContain('Klassenliste');
+    expect(err(await run(b, { action: 'vocab.update', id: red.id, native: 'blau' }))).toContain('Klassenliste');
+    expect(err(await run(b, { action: 'vocab.delete', id: red.id, confirm: 'ja' }))).toContain('Klassenliste');
+
+    // A copy is theirs to change.
+    const copy = ok(await run(b, { action: 'list.copy', list: list.id, name: 'Unsere Kopie' }));
+    expect(copy.flash).toContain('1 Wort');
+    expect((await data.findList(db, b.family.id, 'Unsere Kopie')).class_id).toBeNull();
+
+    // Outsiders see nothing.
+    const x = await parent('forms-perm-x');
+    expect(err(await run(x, { action: 'vocab.add', list: list.id, foreign: 'a', native: 'b' }))).toContain('Keine Vokabelliste');
+  });
+
+  it('moves a family list into a class', async () => {
+    const a = await parent('forms-share');
+    const c = await cls.createClass(db, a.user, a.family, { name: '9d Forms' });
+    ok(await run(a, { action: 'list.create', name: 'Eigene', foreign_lang: 'la', target: 'family' }));
+    const list = await data.findList(db, a.family.id, 'Eigene');
+    ok(await run(a, { action: 'list.share', list: list.id, class: c.id }));
+    expect((await data.findList(db, a.family.id, list.id)).class_id).toBe(c.id);
+  });
+});

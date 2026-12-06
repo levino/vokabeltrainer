@@ -1,0 +1,53 @@
+---
+import Layout from '../../../../layouts/Layout.astro';
+import Notice from '../../../../components/Notice.astro';
+import { db } from '../../../../lib/config';
+import { LANGUAGES } from '../../../../lib/db';
+import { classLabel, myClasses } from '../../../../lib/classes';
+import { pagePost, refill } from '../../../../lib/eltern-page';
+
+const post = await pagePost(Astro);
+if (post.response) return post.response;
+const classes = await myClasses(db(), Astro.locals.family!.id);
+const f = post.form;
+// Like create_list: with exactly one class, lists go there by default.
+const target = refill(f, 'target', classes.length === 1 ? classes[0].id : 'family');
+const lang = refill(f, 'foreign_lang', 'en');
+const langs = Object.entries(LANGUAGES).filter(([code]) => code !== 'de');
+---
+<Layout title="Liste anlegen" back={{ href: '/eltern/verwalten', label: 'Verwalten' }}>
+  <main>
+    <h1>Vokabelliste anlegen</h1>
+    <Notice flash={post.flash} error={post.error} />
+    <form method="post" class="card" data-astro-reload>
+      <input type="hidden" name="action" value="list.create" />
+      <div class="field">
+        <label for="name">Name</label>
+        <input id="name" name="name" required maxlength="80" placeholder="z. B. Englisch Unit 3" value={refill(f, 'name')} />
+      </div>
+      <div class="field">
+        <label for="foreign_lang">Fremdsprache</label>
+        <select id="foreign_lang" name="foreign_lang">
+          {langs.map(([code, name]) => <option value={code} selected={code === lang}>{name}</option>)}
+        </select>
+      </div>
+      {classes.length > 0 && (
+        <fieldset class="field target">
+          <legend>Für wen?</legend>
+          {classes.map((c) => (
+            <label><input type="radio" name="target" value={c.id} checked={target === c.id} /> 🎒 Klasse {classLabel(c)} <span class="small muted">– alle Familien der Klasse sehen sie</span></label>
+          ))}
+          <label><input type="radio" name="target" value="family" checked={target === 'family'} /> Nur für unsere Familie</label>
+        </fieldset>
+      )}
+      {classes.length === 0 && <input type="hidden" name="target" value="family" />}
+      <button>Anlegen</button>
+    </form>
+  </main>
+</Layout>
+<style>
+  .target { border: 0; padding: 0; }
+  .target legend { font-weight: 600; margin-bottom: 0.3rem; }
+  .target label { display: flex; gap: 0.5rem; align-items: baseline; font-weight: 500; }
+  .target input { width: auto; }
+</style>

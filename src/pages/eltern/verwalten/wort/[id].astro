@@ -1,0 +1,68 @@
+---
+import type { Vocab } from '../../../../lib/db';
+import Layout from '../../../../layouts/Layout.astro';
+import Notice from '../../../../components/Notice.astro';
+import { db } from '../../../../lib/config';
+import { findList, getVocabToModify, languageName, listTaggedVocab, UserError } from '../../../../lib/db';
+import { pagePost, refill } from '../../../../lib/eltern-page';
+
+const post = await pagePost(Astro);
+if (post.response) return post.response;
+const family = Astro.locals.family!;
+let v: Vocab;
+try {
+  v = await getVocabToModify(db(), family.id, Astro.params.id!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect('/eltern/verwalten');
+  throw e;
+}
+const list = await findList(db(), family.id, v.list_id);
+const tags = (await listTaggedVocab(db(), list.id)).find((w) => w.id === v.id)?.tags ?? [];
+const f = post.form;
+const back = `/eltern/verwalten/liste/${list.id}`;
+---
+<Layout title="Wort ändern" back={{ href: back, label: list.name }}>
+  <main>
+    <h1>{v.foreign_text} = {v.native_text}</h1>
+    <Notice error={post.error} />
+    <form method="post" class="card" data-astro-reload>
+      <input type="hidden" name="action" value="vocab.update" />
+      <input type="hidden" name="id" value={v.id} />
+      <div class="form-grid">
+        <div>
+          <label for="foreign">{languageName(list.foreign_lang)}</label>
+          <input id="foreign" name="foreign" required autocomplete="off" autocapitalize="off" value={refill(f, 'foreign', v.foreign_text)} />
+        </div>
+        <div>
+          <label for="native">{languageName(list.native_lang)}</label>
+          <input id="native" name="native" required autocomplete="off" value={refill(f, 'native', v.native_text)} />
+        </div>
+      </div>
+      <div class="field more">
+        <label for="example">Beispielsatz <span class="muted small">(optional)</span></label>
+        <input id="example" name="example" autocomplete="off" value={refill(f, 'example', v.example)} />
+      </div>
+      <div class="field">
+        <label for="notes">Hinweis <span class="muted small">(optional, z. B. „unregelmäßig: went, gone“)</span></label>
+        <input id="notes" name="notes" autocomplete="off" value={refill(f, 'notes', v.notes)} />
+      </div>
+      <div class="field">
+        <label for="tags">Tags <span class="muted small">(mit Komma getrennt, z. B. Seite 5, schwierig)</span></label>
+        <input id="tags" name="tags" autocomplete="off" value={refill(f, 'tags', tags.join(', '))} />
+      </div>
+      <p class="small muted">Der Lernstand bleibt beim Ändern erhalten.</p>
+      <div class="row">
+        <button>Speichern</button>
+        <a class="btn btn-ghost" href={back}>Abbrechen</a>
+      </div>
+    </form>
+    <div class="card row spread danger">
+      <span class="small muted">Wort mit dem Lernstand daran löschen.</span>
+      <a class="btn btn-danger btn-small" href={`/eltern/verwalten/wort/${v.id}/loeschen`}>Löschen …</a>
+    </div>
+  </main>
+</Layout>
+<style>
+  .more { margin-top: 0.75rem; }
+  .danger { margin-top: 2rem; }
+</style>

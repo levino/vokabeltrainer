@@ -1,0 +1,35 @@
+---
+import type { Vocab } from '../../../../../lib/db';
+import Layout from '../../../../../layouts/Layout.astro';
+import Notice from '../../../../../components/Notice.astro';
+import { db } from '../../../../../lib/config';
+import { getVocabToModify, UserError } from '../../../../../lib/db';
+import { pagePost } from '../../../../../lib/eltern-page';
+
+const post = await pagePost(Astro);
+if (post.response) return post.response;
+let v: Vocab;
+try {
+  v = await getVocabToModify(db(), Astro.locals.family!.id, Astro.params.id!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect('/eltern/verwalten');
+  throw e;
+}
+const back = `/eltern/verwalten/wort/${v.id}`;
+---
+<Layout title="Wort löschen" back={{ href: back, label: 'Wort ändern' }}>
+  <main>
+    <h1>„{v.foreign_text} = {v.native_text}“ löschen?</h1>
+    <Notice error={post.error} />
+    <div class="card stack">
+      <p>Das Wort verschwindet aus der Liste und aus eingetragenen Vokabeltests; der Lernstand aller Kinder an diesem Wort geht verloren.</p>
+      <form method="post" class="row" data-astro-reload>
+        <input type="hidden" name="action" value="vocab.delete" />
+        <input type="hidden" name="id" value={v.id} />
+        <input type="hidden" name="confirm" value="ja" />
+        <button class="btn-danger">Ja, löschen</button>
+        <a class="btn btn-ghost" href={back}>Abbrechen</a>
+      </form>
+    </div>
+  </main>
+</Layout>

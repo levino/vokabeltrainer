@@ -1,0 +1,47 @@
+---
+import type { List } from '../../../../../lib/db';
+import Layout from '../../../../../layouts/Layout.astro';
+import Notice from '../../../../../components/Notice.astro';
+import { db, speechQueue } from '../../../../../lib/config';
+import { findList, UserError } from '../../../../../lib/db';
+import { listDeletePreview } from '../../../../../lib/manage';
+import { pagePost } from '../../../../../lib/eltern-page';
+
+const post = await pagePost(Astro);
+if (post.response) return post.response;
+const family = Astro.locals.family!;
+let list: List;
+let preview: Awaited<ReturnType<typeof listDeletePreview>>;
+try {
+  list = await findList(db(), family.id, Astro.params.id!);
+  preview = await listDeletePreview({ db: db(), family, speechQueue: speechQueue() }, list);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect(`/eltern/verwalten/liste/${Astro.params.id}`);
+  throw e;
+}
+const back = `/eltern/verwalten/liste/${list.id}`;
+---
+<Layout title={`${list.name} löschen`} back={{ href: back, label: list.name }}>
+  <main>
+    <h1>„{list.name}“ löschen?</h1>
+    <Notice error={post.error} />
+    <div class="card stack">
+      <p>Das kann nicht rückgängig gemacht werden. Verloren gehen:</p>
+      <ul>
+        <li>{preview.words} {preview.words === 1 ? 'Wort' : 'Wörter'}</li>
+        <li>der Lernstand aller Kinder an diesen Wörtern</li>
+        <li>die Wörter dieser Liste in eingetragenen Vokabeltests</li>
+      </ul>
+      {preview.impact && (
+        <p class="error">Das ist eine Klassenliste: Sie verschwindet für alle Familien der Klasse ({preview.impact.kids} {preview.impact.kids === 1 ? 'Kind' : 'Kinder'} in {preview.impact.families} {preview.impact.families === 1 ? 'Familie' : 'Familien'} üben sie).</p>
+      )}
+      <form method="post" class="row" data-astro-reload>
+        <input type="hidden" name="action" value="list.delete" />
+        <input type="hidden" name="list" value={list.id} />
+        <input type="hidden" name="confirm" value="ja" />
+        <button class="btn-danger">Ja, endgültig löschen</button>
+        <a class="btn btn-ghost" href={back}>Abbrechen</a>
+      </form>
+    </div>
+  </main>
+</Layout>

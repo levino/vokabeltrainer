@@ -5,7 +5,7 @@ import { db } from '../../../lib/config';
 import { canModifyOwned, findList, languageName, listAssignments, listTaggedVocab, listTags, tagKey, UserError } from '../../../lib/db';
 import { classLabel, findClass } from '../../../lib/classes';
 
-// Read-only. Words are added and edited through Claude (MCP).
+// Read-only; changes: /eltern/verwalten/liste/[id] or Claude (MCP).
 const family = Astro.locals.family!;
 let list: List;
 try {
@@ -25,17 +25,20 @@ const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fr
 ---
 <Layout title={list.name} back={{ href: '/eltern', label: 'Elternbereich' }}>
   <main>
-    <h1>{list.name} <span class="pill">{languageName(list.foreign_lang)} → {languageName(list.native_lang)}</span></h1>
+    <div class="row spread">
+      <h1>{list.name} <span class="pill">{languageName(list.foreign_lang)} → {languageName(list.native_lang)}</span></h1>
+      <a class="btn btn-ghost btn-small" href={`/eltern/verwalten/liste/${list.id}`}>✏️ Bearbeiten</a>
+    </div>
     {cls && (
       <p class="card small">🎒 Klassenliste von <a href={`/eltern/klasse/${cls.id}`}>{classLabel(cls)}</a> – alle Familien der Klasse sehen sie und können Wörter ergänzen.
-        {canModify ? ' Ihr dürft sie ändern und löschen.' : ' Ändern und löschen dürfen nur die anlegende Familie und die Admins; für eigene Änderungen in Claude „Kopiere die Liste in unsere Familie“.'}
+        {canModify ? ' Ihr dürft sie ändern und löschen.' : ' Ändern und löschen dürfen nur die anlegende Familie und die Admins; für eigene Änderungen unter „Bearbeiten“ eine Kopie für eure Familie anlegen.'}
         Der Lernstand bleibt pro Kind privat.</p>
     )}
 
     <h2>{cls ? 'Wer von euch lernt diese Liste?' : 'Wer lernt diese Liste?'}</h2>
     <div class="card">
       {learners.length === 0 ? (
-        <p class="muted">Noch keinem Kind zugewiesen. Bitte in Claude: „Weise Mia die Liste {list.name} zu.“</p>
+        <p class="muted">Noch keinem Kind zugewiesen. <a href={`/eltern/verwalten/liste/${list.id}`}>Zuweisen</a></p>
       ) : (
         <ul class="learners">
           {learners.map((a) => (
@@ -59,7 +62,7 @@ const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fr
       </p>
     )}
     {all.length === 0 ? (
-      <div class="card muted">Noch keine Wörter. Bitte in Claude: „Füge der Liste {list.name} diese Vokabeln hinzu: …“</div>
+      <div class="card muted">Noch keine Wörter. <a href={`/eltern/verwalten/liste/${list.id}#neu`}>Wörter eintragen</a></div>
     ) : (
       <div class="card">
         <table>
@@ -78,7 +81,7 @@ const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fr
         </table>
       </div>
     )}
-    <p class="small muted">Wörter ändern, Liste umbenennen oder löschen geht über Claude mit dem Vokabeltrainer-Connector.</p>
+    <p class="small muted">Wörter eintragen oder ändern, Liste umbenennen oder löschen: <a href={`/eltern/verwalten/liste/${list.id}`}>Bearbeiten</a> – oder über Claude mit dem Vokabeltrainer-Connector.</p>
   </main>
 </Layout>
 <style>

@@ -1,0 +1,203 @@
+---
+import type { List } from '../../../../lib/db';
+import Layout from '../../../../layouts/Layout.astro';
+import Notice from '../../../../components/Notice.astro';
+import { db } from '../../../../lib/config';
+import { canModifyOwned, findList, LANGUAGES, languageName, LIST_DIRECTIONS, listAssignments, listKids, listTaggedVocab, UserError } from '../../../../lib/db';
+import { classLabel, findClass, myClasses } from '../../../../lib/classes';
+import { DIRECTION_LABEL } from '../../../../lib/manage';
+import { MAX_BULK_WORDS } from '../../../../lib/eltern-forms';
+import { pagePost, refill } from '../../../../lib/eltern-page';
+
+const post = await pagePost(Astro);
+if (post.response) return post.response;
+const family = Astro.locals.family!;
+let list: List;
+try {
+  list = await findList(db(), family.id, Astro.params.id!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect('/eltern/verwalten');
+  throw e;
+}
+const [words, learners, kids, classes, canModify] = await Promise.all([
+  listTaggedVocab(db(), list.id),
+  listAssignments(db(), list.id, family.id),
+  listKids(db(), family.id),
+  myClasses(db(), family.id),
+  canModifyOwned(db(), family.id, list),
+]);
+const cls = list.class_id ? await findClass(db(), family.id, list.class_id) : null;
+const learning = new Set(learners.map((a) => a.kid_id));
+const freeKids = kids.filter((k) => !learning.has(k.id));
+const f = post.form;
+const action = f?.get('action');
+const self = `/eltern/verwalten/liste/${list.id}`;
+const langs = Object.entries(LANGUAGES).filter(([code]) => code !== 'de');
+const fl = languageName(list.foreign_lang);
+---
+<Layout title={list.name} back={{ href: '/eltern/verwalten', label: 'Verwalten' }}>
+  <main>
+    <h1>{list.name} <span class="pill">{fl} → {languageName(list.native_lang)}</span></h1>
+    <Notice flash={post.flash} error={post.error} />
+    {cls && (
+      <p class="small muted">🎒 Klassenliste von {classLabel(cls)} – alle Familien der Klasse sehen sie und können Wörter ergänzen.
+        {canModify ? ' Ihr dürft sie ändern und löschen.' : ' Ändern und löschen dürfen nur die anlegende Familie und die Admins der Klasse.'}</p>
+    )}
+
+    <h2>Wer übt diese Liste?</h2>
+    <div class="card">
+      {learners.length === 0 ? <p class="muted">Noch keinem Kind zugewiesen.</p> : (
+        <ul class="plain">
+          {learners.map((a) => (
+            <li><a href={`/eltern/verwalten/kind/${a.kid_id}`}>{a.emoji} {a.name}</a> <span class="small muted">· {DIRECTION_LABEL[a.direction]}{a.active ? '' : ' · pausiert'}</span></li>
+          ))}
+        </ul>
+      )}
+      {freeKids.length > 0 && (
+        <form method="post" class="form-grid assign" data-astro-reload>
+          <input type="hidden" name="action" value="assign" />
+          <input type="hidden" name="list" value={list.id} />
+          <input type="hidden" name="back" value={self} />
+          <div>
+            <label for="kid">Kind</label>
+            <select id="kid" name="kid">{freeKids.map((k) => <option value={k.id}>{k.emoji} {k.name}</option>)}</select>
+          </div>
+          <div>
+            <label for="direction">Richtung</label>
+            <select id="direction" name="direction">{LIST_DIRECTIONS.map((d) => <option value={d} selected={d === 'both'}>{DIRECTION_LABEL[d]}</option>)}</select>
+          </div>
+          <div><button>Zuweisen</button></div>
+        </form>
+      )}
+    </div>
+
+    <h2 id="neu">Wörter eintragen</h2>
+    <form method="post" class="card" data-astro-reload>
+      <input type="hidden" name="action" value="vocab.add" />
+      <input type="hidden" name="list" value={list.id} />
+      <div class="form-grid">
+        <div>
+          <label for="foreign">{fl}</label>
+          <input id="foreign" name="foreign" required autocomplete="off" autocapitalize="off" placeholder={list.foreign_lang === 'en' ? 'the dog' : ''} value={action === 'vocab.add' ? refill(f, 'foreign') : ''} />
+        </div>
+        <div>
+          <label for="native">Deutsch</label>
+          <input id="native" name="native" required autocomplete="off" placeholder={list.foreign_lang === 'en' ? 'der Hund' : ''} value={action === 'vocab.add' ? refill(f, 'native') : ''} />
+        </div>
+      </div>
+      <div class="form-grid more">
+        <div>
+          <label for="example">Beispielsatz <span class="muted small">(optional)</span></label>
+          <input id="example" name="example" autocomplete="off" value={action === 'vocab.add' ? refill(f, 'example') : ''} />
+        </div>
+        <div>
+          <label for="tags1">Tags <span class="muted small">(optional, z. B. Seite 5)</span></label>
+          <input id="tags1" name="tags" autocomplete="off" value={refill(f, 'tags')} />
+        </div>
+      </div>
+      <p><button>Hinzufügen</button></p>
+      <p class="small muted">Bei Nomen den Artikel mit angeben („der Hund“, „le chien“).</p>
+    </form>
+
+    <details class="card bulk" open={action === 'vocab.bulk'}>
+      <summary>Viele Wörter auf einmal einfügen</summary>
+      <form method="post" class="stack" data-astro-reload>
+        <input type="hidden" name="action" value="vocab.bulk" />
+        <input type="hidden" name="list" value={list.id} />
+        <label for="text">Ein Wortpaar pro Zeile: {fl}, dann Deutsch – getrennt durch Tab, „;“, „=“ oder „ – “. Optional dahinter ein Beispielsatz.</label>
+        <textarea id="text" name="text" rows="8" autocapitalize="off" placeholder={'the dog; der Hund\nto run – rennen\nthe house\tdas Haus'}>{action === 'vocab.bulk' ? refill(f, 'text') : ''}</textarea>
+        <div>
+          <label for="tags2">Tags für alle <span class="muted small">(optional)</span></label>
+          <input id="tags2" name="tags" autocomplete="off" />
+        </div>
+        <p class="small muted">Höchstens {MAX_BULK_WORDS} Wörter auf einmal. Wörter, die schon in der Liste stehen, werden übersprungen. Aus Excel oder Google Tabellen kopierte Spalten funktionieren direkt.</p>
+        <button>Alle hinzufügen</button>
+      </form>
+    </details>
+    <p class="small muted">Foto der Vokabelliste: geht über Claude mit dem Vokabeltrainer-Connector („Hier ist ein Foto von Unit 4 – trage die Wörter in {list.name} ein“).</p>
+
+    <h2>{words.length} {words.length === 1 ? 'Wort' : 'Wörter'}</h2>
+    {words.length === 0 ? <div class="card muted">Noch keine Wörter.</div> : (
+      <div class="card">
+        <ol class="words">
+          {words.map((w) => (
+            <li>
+              <span class="w"><strong>{w.foreign_text}</strong> = {w.native_text}
+                {(w.example || w.notes) && <span class="small muted"> · {[w.example, w.notes].filter(Boolean).join(' · ')}</span>}
+                {w.tags.map((t) => <span class="pill tag">{t}</span>)}</span>
+              {canModify && <a class="btn btn-ghost btn-small" href={`/eltern/verwalten/wort/${w.id}`}>Ändern</a>}
+            </li>
+          ))}
+        </ol>
+      </div>
+    )}
+
+    {canModify && (
+      <>
+        <h2>Liste umbenennen</h2>
+        <form method="post" class="card form-grid" data-astro-reload>
+          <input type="hidden" name="action" value="list.update" />
+          <input type="hidden" name="list" value={list.id} />
+          <div>
+            <label for="lname">Name</label>
+            <input id="lname" name="name" required maxlength="80" value={action === 'list.update' ? refill(f, 'name') : list.name} />
+          </div>
+          <div>
+            <label for="lang">Fremdsprache</label>
+            <select id="lang" name="foreign_lang">{langs.map(([code, name]) => <option value={code} selected={code === list.foreign_lang}>{name}</option>)}</select>
+          </div>
+          <div><button>Speichern</button></div>
+        </form>
+      </>
+    )}
+
+    {!list.class_id && list.family_id === family.id && classes.length > 0 && (
+      <>
+        <h2>In eine Klasse verschieben</h2>
+        <form method="post" class="card form-grid" data-astro-reload>
+          <input type="hidden" name="action" value="list.share" />
+          <input type="hidden" name="list" value={list.id} />
+          <div>
+            <label for="class">Klasse</label>
+            <select id="class" name="class">{classes.map((c) => <option value={c.id}>{classLabel(c)}</option>)}</select>
+          </div>
+          <div><button class="btn-ghost">Verschieben</button></div>
+        </form>
+        <p class="small muted">Dann sehen alle Familien der Klasse die Liste. Lernstand und Zuweisungen bleiben.</p>
+      </>
+    )}
+    {list.class_id && (
+      <form method="post" class="card row spread" data-astro-reload>
+        <input type="hidden" name="action" value="list.copy" />
+        <input type="hidden" name="list" value={list.id} />
+        <span class="small muted">Eigene Kopie für eure Familie anlegen (um sie nur für euch zu ändern; der Lernstand wird nicht übernommen).</span>
+        <button class="btn-ghost btn-small">Kopieren</button>
+      </form>
+    )}
+
+    {canModify && (
+      <div class="card row spread danger">
+        <span class="small muted">Liste mit allen Wörtern und dem Lernstand daran löschen.</span>
+        <a class="btn btn-danger btn-small" href={`${self}/loeschen`}>Löschen …</a>
+      </div>
+    )}
+  </main>
+</Layout>
+<style>
+  .plain { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
+  .assign { margin-top: 1rem; }
+  .more { margin-top: 0.75rem; }
+  .bulk { margin-top: 1rem; }
+  .bulk summary { cursor: pointer; font-weight: 700; }
+  .bulk form { margin-top: 0.8rem; }
+  .bulk label { font-weight: 500; }
+  .words { margin: 0; padding-left: 1.6rem; }
+  .words li { padding: 0.45rem 0; border-bottom: 1px solid var(--line); }
+  .words li { display: list-item; }
+  .words li > * { vertical-align: middle; }
+  .words .w { display: inline-block; max-width: calc(100% - 6rem); overflow-wrap: anywhere; }
+  .words .btn { float: right; }
+  .words li::after { content: ''; display: block; clear: both; }
+  .tag { margin-left: 0.3rem; font-size: 0.75rem; }
+  .danger { margin-top: 2rem; }
+</style>

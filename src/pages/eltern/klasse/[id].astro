@@ -36,7 +36,7 @@ const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeZone
 
     <h2>Listen der Klasse ({lists.length})</h2>
     {lists.length === 0 ? (
-      <div class="card muted">Noch keine Listen. Bitte in Claude: „Lege in der Klasse {cls.name} die Liste Unit 1 mit diesen Wörtern an …“</div>
+      <div class="card muted">Noch keine Listen. <a href="/eltern/verwalten/liste/neu">Liste anlegen</a></div>
     ) : (
       <div class="card">
         <table>
@@ -79,6 +79,6 @@ const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeZone
         </div>
       </>
     )}
-    <p class="small muted">Klasse umbenennen, Kinder zuordnen, Listen anlegen oder verschieben, Einladungen: über Claude mit dem Vokabeltrainer-Connector.</p>
+    <p class="small muted">Kinder der Klasse zuordnen: beim Kind unter <a href="/eltern/verwalten">Verwalten</a>. Listen anlegen oder in die Klasse verschieben ebenfalls dort.</p>
   </main>
 </Layout>
