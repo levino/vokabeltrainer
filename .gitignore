@@ -5,3 +5,6 @@ dist/
 .dev.vars
 worker-configuration.d.ts
 test-results/
+
+# Claude Code agent worktrees
+.claude/worktrees/
