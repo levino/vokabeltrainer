@@ -20,11 +20,16 @@ const payload = { id: test.id, kidName: kid.name, items: test.items, results: te
 <Layout title="Test" back={{ href: `/k/${kid.id}`, label: kid.name }}>
   <main class="test" style={`--c:${kid.color}`}>
     <section id="write" hidden={!!test.finished_at}>
-      <h1>📝 Test</h1>
+      <h1>✏️ Schriftlicher Test: {languageName(test.items[0]?.lang ?? '')}</h1>
       <div class="card instr">
-        Schreib die Antworten auf einen Zettel, mit Nummer – so:
+        Schreib die Wörter auf {languageName(test.items[0]?.lang ?? '')} auf einen Zettel, mit Nummer – so:
         <span class="paper">1. …<br />2. …</span>
-        Wenn du fertig bist, mach ein Foto vom Zettel. Ich lese es und sage dir, was richtig ist.
+        Wenn du fertig bist, mach <strong>ein</strong> Foto vom Zettel. Ich lese es und sage dir, was richtig ist.
+      </div>
+      <div id="camera-block" class="card camera-block" hidden>
+        <strong>📷 <span id="camera-block-text"></span></strong>
+        <p class="small" id="camera-help"></p>
+        <p class="small muted">Die Aufgabe bleibt offen, bis du den Test mit Foto gemacht hast.</p>
       </div>
       <ol class="prompts">
         {test.items.map((it) => (
@@ -37,7 +42,6 @@ const payload = { id: test.id, kidName: kid.name, items: test.items, results: te
       </ol>
       <div class="actions">
         <label class="btn btn-big photo" for="photo">📷 Foto vom Zettel machen</label>
-        <button type="button" class="btn-ghost self-btn">Ohne Foto selbst korrigieren</button>
       </div>
     </section>
 
@@ -53,16 +57,17 @@ const payload = { id: test.id, kidName: kid.name, items: test.items, results: te
       <p class="big" id="error-text"></p>
       <div class="actions">
         <label class="btn btn-big photo" for="photo" id="retake">📷 Neues Foto</label>
-        <button type="button" class="btn-ghost self-btn">Selbst korrigieren</button>
+        <a class="btn btn-ghost btn-big" href={`/k/${kid.id}`}>Später weitermachen</a>
       </div>
     </section>
 
     <section id="review" hidden>
       <h1 id="review-title">So habe ich es gelesen</h1>
-      <p class="hint" id="review-hint">Habe ich etwas falsch gelesen? Dann tippe auf „war doch richtig“ oder „doch falsch“.</p>
+      <p class="hint" id="review-hint">Habe ich etwas falsch gelesen? Dann mach ein neues, schärferes Foto.</p>
       <ol id="results" class="results"></ol>
       <p class="error" id="finish-error" hidden></p>
       <div class="actions">
+        <label class="btn btn-ghost btn-big" for="photo" id="retake-review">📷 Neues Foto</label>
         <button type="button" id="finish" class="btn-big finish">Fertig ✔</button>
       </div>
     </section>
@@ -72,7 +77,8 @@ const payload = { id: test.id, kidName: kid.name, items: test.items, results: te
       <h1 id="score"></h1>
       <p class="big" id="done-text"></p>
       <div class="actions">
-        <a class="btn btn-big" href={`/k/${kid.id}`}>Zurück</a>
+        <a class="btn btn-big" id="practice-wrong" href={`/k/${kid.id}/lernen?${new URLSearchParams({ modus: 'mc', test: test.id })}`} hidden>Falsche Wörter üben ▶</a>
+        <a class="btn btn-ghost btn-big" href={`/k/${kid.id}`}>Zurück</a>
         <button type="button" class="btn-ghost btn-big" id="show-results">Ergebnis ansehen</button>
       </div>
     </section>
@@ -102,6 +108,9 @@ const payload = { id: test.id, kidName: kid.name, items: test.items, results: te
   .trophy { font-size: 6rem; }
   .hint { color: var(--muted); font-size: 1.1rem; }
   .results { list-style: none; padding: 0; display: grid; gap: 0.7rem; }
+  .camera-block { border: 3px solid var(--again); background: #fef2f2; display: grid; gap: 0.3rem; }
+  .camera-block p { margin: 0; }
+  .photo.off { opacity: 0.45; pointer-events: none; }
 </style>
 <style is:global>
   .res { display: grid; grid-template-columns: 2.4rem 1fr auto; gap: 0.8rem; align-items: center; background: white; border-radius: 18px; padding: 0.8rem 1rem; border: 3px solid var(--line); box-shadow: var(--shadow); }
@@ -114,6 +123,7 @@ const payload = { id: test.id, kidName: kid.name, items: test.items, results: te
   .res .read q { font-family: 'Comic Sans MS', 'Segoe Print', cursive; }
   .res.hard .read q, .res.again .read q { color: var(--again); text-decoration: line-through; text-decoration-thickness: 2px; }
   .res .fix { margin-top: 0.2rem; font-size: 1.15rem; color: var(--good); font-weight: 750; }
+  .res .note { margin-top: 0.15rem; color: var(--muted); }
   .res .side { display: flex; flex-direction: column; gap: 0.4rem; align-items: stretch; min-width: 9.5rem; }
   .res .badge { text-align: center; font-weight: 800; border-radius: 99px; padding: 0.3rem 0.7rem; color: white; }
   .res.good .badge { background: var(--good); } .res.hard .badge { background: var(--hard); } .res.again .badge { background: var(--again); }

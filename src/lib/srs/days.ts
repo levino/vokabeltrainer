@@ -69,3 +69,11 @@ export const dayLevel = (p: Pick<DayProgress, 'last' | 'goodDays'> | null | unde
   if (p.last !== 'good' || p.goodDays < 1) return 'learning';
   return p.goodDays >= SECURE_DAYS ? 'secure' : 'almost';
 };
+
+/**
+ * The grade that counts for the days and levels: a "fast richtig" answer of
+ * free recall (small typo, missing accent; FSRS "Hard") counts as right; a
+ * right multiple-choice answer (also "Hard") does not – recognising is not
+ * knowing (plan sections B and E).
+ */
+export const dayGrade = (grade: Grade, style: string | null | undefined): Grade => (grade === 'hard' && style !== 'mc' ? 'good' : grade);

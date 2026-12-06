@@ -19,7 +19,6 @@ import {
   deleteKidLogged,
   deleteListChecked,
   deleteVocabLogged,
-  DIRECTION_LABEL,
   inviteParentLogged,
   type ManageCtx,
   setExamHiddenFor,
@@ -55,7 +54,7 @@ export interface ToolContext {
   classSync?: ClassSyncConfig | null;
 }
 
-export const INSTRUCTIONS = `Vokabeltrainer für Kinder. Eltern pflegen hier Vokabellisten und weisen sie ihren Kindern zu; die Kinder lernen am Tablet – schriftlich (Wort sehen, auf Papier schreiben, aufdecken, richtig/falsch) oder mündlich (Lösung sagen, die App prüft Antwort und Aussprache). Jeden Tag steht pro Sprache je eine mündliche und eine schriftliche Runde auf „Heute zu tun“.
+export const INSTRUCTIONS = `Vokabeltrainer für Kinder. Eltern pflegen hier Vokabellisten und weisen sie ihren Kindern zu; die Kinder lernen am Tablet, immer Deutsch → Fremdsprache: neue Wörter kennenlernen und im Multiple Choice wählen, mündlich (Lösung sagen, die App prüft Antwort und Aussprache) und im schriftlichen Test (10 Wörter auf Papier, ein Foto, die App prüft). Jeden Tag steht pro Sprache ein schriftlicher Test, eine mündliche Runde und – wenn es neue Wörter gibt – eine Multiple-Choice-Runde auf „Heute zu tun“.
 Typischer Ablauf: overview → create_list → add_vocab (z. B. aus einem Foto der Schulbuchseite) → assign_list. Steht ein Vokabeltest an: create_exam (Datum, Liste, ggf. Wortbereich).
 Klassen: Familien einer Schulklasse teilen sich Listen (list_classes, share_list). Klassen aus dem Schul-Login (Zitadel) kommen automatisch, sync_classes holt sie sofort; mit add_kid_to_class wählen die Eltern, welches Kind in welcher Klasse ist. Ist die Familie in einer Klasse, landen neue Listen und Vokabeltests standardmäßig dort; Lernstand und Testergebnisse bleiben immer pro Kind privat.
 Klassenlisten und Klassentests dürfen alle Familien der Klasse anlegen, ändern und löschen; Klassentests gibt es nur hier (create_exam). Ein Klassentest gilt nur für Kinder, die seine Liste zugewiesen haben; mit hide_exam blenden Eltern einen Test für ein Kind aus. Jede Änderung durch Eltern (hier oder im Elternbereich) wird protokolliert; einsehen können das Protokoll nur App-Admins.
@@ -81,9 +80,6 @@ const optInt = (desc?: string) => (desc ? z.number().int().describe(desc) : z.nu
 
 const kidRef = required('Name oder ID des Kindes');
 const listRef = required('Name oder ID der Vokabelliste');
-const direction = z
-  .enum(data.LIST_DIRECTIONS as [data.ListDirection, ...data.ListDirection[]])
-  .describe('Abfragerichtung: to_native = Fremdwort zeigen, deutsche Bedeutung nennen; to_foreign = umgekehrt; both = beides (Standard).');
 const optBool = (desc: string) => z.boolean().describe(desc).optional();
 const distractorsArg = z
   .object({
@@ -154,7 +150,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       for (const k of kids) {
         lines.push(`- ${kidLine(k)}`);
         for (const a of await data.kidAssignments(db, k.id))
-          lines.push(`    lernt „${a.name}“ (${DIRECTION_LABEL[a.direction]})${a.active ? '' : ' – pausiert'}`);
+          lines.push(`    lernt „${a.name}“${a.active ? '' : ' – pausiert'}`);
         for (const e of await data.kidExams(db, k)) lines.push(`    Vokabeltest ${examLine(e)}`);
       }
       lines.push('', `Vokabellisten (${lists.length}):`);
@@ -429,16 +425,15 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     'assign_list',
     {
       title: 'Liste einem Kind zuweisen',
-      description: 'Ein Kind soll eine Liste lernen. Erneut aufrufen ändert die Richtung bzw. reaktiviert eine pausierte Liste.',
-      inputSchema: { kid: kidRef, list: listRef, direction: direction.optional() },
+      description: 'Ein Kind soll eine Liste lernen (immer Deutsch → Fremdsprache). Erneut aufrufen reaktiviert eine pausierte Liste.',
+      inputSchema: { kid: kidRef, list: listRef },
       annotations: { idempotentHint: true },
     },
     async (a) => {
       const kid = await data.findKid(db, family.id, a.kid);
       const l = await data.findList(db, family.id, a.list);
-      const dir = a.direction ?? 'both';
-      await assignListLogged(mctx, kid, l, dir);
-      return `${kid.name} lernt jetzt „${l.name}“ (${DIRECTION_LABEL[dir]}).`;
+      await assignListLogged(mctx, kid, l, 'to_foreign');
+      return `${kid.name} lernt jetzt „${l.name}“.`;
     },
   );
 
@@ -500,19 +495,19 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         '',
         'Details:',
         `Heute: ${p.reviewsToday} Abfragen, davon ${p.correctToday} gewusst`,
-        `Heute zu tun: ${todos.items.filter((i) => i.done).length} von ${todos.items.length} erledigt${todos.items.length ? ` (${todos.items.map((i) => `${i.done ? '✅' : '⬜'} ${i.title}${i.tag ? ` – ${i.tag}` : ''}${i.examKind && i.hint ? ` (${i.hint})` : ''}`).join('; ')})` : ''}`,
-        `Tagesplan: ${todos.plan.langs.map((l) => `${languageName(l.lang)}: ${l.newWords.length} neue Wörter${l.exam ? `, Test am ${dateLabel(l.exam.date)}: heute ${l.exam.introduce.length} Testwörter einführen (noch ${l.exam.stillNew} nie geübt; alle spätestens 3 Tage vorher)` : ''}`).join(' · ') || '–'}`,
-        'So wird geübt: schriftlich nur Deutsch → Fremdsprache (auf Papier, nur richtig, wenn es genau so dasteht), mündlich 70 % Deutsch → Fremdsprache und 30 % Hören → Deutsch; ein neues Wort wird erst einmal gezeigt, vorgelesen und abgeschrieben (ohne Bewertung), dann abgefragt.',
+        `Heute zu tun: ${todos.items.filter((i) => i.done).length} von ${todos.items.length} erledigt${todos.items.length ? ` (${todos.items.map((i) => `${i.done ? '✅' : '⬜'} ${i.title}${i.tag ? ` – ${i.tag}` : ''}${i.optional ? ' (freiwillig, Testtag)' : ''}`).join('; ')})` : ''}`,
+        `Tagesplan: ${todos.plan.langs.map((l) => `${languageName(l.lang)}: ${l.newWords.length} neue Wörter${l.exams.map((e) => `, Test am ${dateLabel(e.date)}: heute ${e.introduce.length} Testwörter einführen (noch ${e.stillNew} nie geübt; alle spätestens 3 Tage vorher)${e.fits ? '' : ' – WARNUNG: bei höchstens 10 neuen Wörtern pro Tag nicht rechtzeitig zu schaffen'}`).join('')}`).join(' · ') || '–'}`,
+        'So wird geübt (immer Deutsch → Fremdsprache): ein neues Wort wird erst gezeigt und vorgelesen, dann im Multiple Choice aus vier Antworten gewählt; nach zwei richtigen Multiple-Choice-Antworten wird es frei abgefragt – mündlich (Spracherkennung prüft) und im schriftlichen Test (alle Wörter auf Papier, ein Foto, die App prüft). Jeden Tag je Sprache: ein schriftlicher Test, eine mündliche Runde und, wenn es neue Wörter gibt, eine Multiple-Choice-Runde.',
         `Letzte 7 Tage: ${days.map((d) => `${weekdayOf(d.date).slice(0, 2)} ${shortDate(d.date)} ${d.rounds} Runden/${d.answers} Antworten`).join(' · ')}`,
         ...(await gamificationLines(db, kid)),
         '',
-        'Listen (gezählt in Wörtern; ein Wort in beiden Richtungen zählt einmal, mit seiner schwächeren Richtung):',
+        'Listen (gezählt in Wörtern):',
         ...p.lists.map(
           (l) =>
             `- „${l.name}“${l.active ? '' : ' (pausiert)'}: ${l.words} Wörter: ${levelSummary(l.levels, ', ')} · ${l.due} jetzt fällig`,
         ),
         ...(pace.newWords
-          ? [`Noch nicht dran: ${pace.newWords} Wörter – mit den täglichen Aufgaben etwa ${pace.wordsPerDay} neue pro Tag (höchstens 3 pro Runde, kein Tageslimit – wer mehr übt, bekommt mehr; in den 3 Tagen vor einem Test keine neuen außer Testwörtern), alle in etwa ${pace.days} ${pace.days === 1 ? 'Tag' : 'Tagen'} dran, wenn täglich geübt wird.`]
+          ? [`Noch nicht dran: ${pace.newWords} Wörter – mit den täglichen Aufgaben etwa ${pace.wordsPerDay} neue pro Tag (höchstens ${NEW_WORDS_PER_ROUND} pro Runde, kein Tageslimit – wer mehr übt, bekommt mehr; in den 3 Tagen vor einem Test keine neuen außer Testwörtern), alle in etwa ${pace.days} ${pace.days === 1 ? 'Tag' : 'Tagen'} dran, wenn täglich geübt wird.`]
           : []),
       ];
       if (exams.length) lines.push('', 'Vokabeltests:', ...exams.map((e) => `- ${examLine(e)}`));
@@ -545,7 +540,6 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       .array(z.string())
       .optional()
       .describe('Optional: diese Wörter (Fremdwort, Übersetzung oder ID aus list_vocab), auch zusätzlich zu tags. Ohne tags/words: alle Wörter der Liste.'),
-    direction: direction.optional().describe('Abfragerichtung im Test; Standard: to_foreign (Deutsch → Fremdsprache).'),
   };
   const selectionOf = (a: {
     list: string;
@@ -554,7 +548,6 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     tags?: string[];
     exclude_tags?: string[];
     words?: string[];
-    direction?: data.ListDirection;
   }) => ({
     list: a.list,
     from: a.from_position,
@@ -562,7 +555,6 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     tags: a.tags,
     excludeTags: a.exclude_tags,
     words: a.words,
-    direction: a.direction,
   });
 
   tool(
@@ -570,7 +562,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     {
       title: 'Vokabeltest eintragen',
       description:
-        'Trägt einen anstehenden Vokabeltest (Klassenarbeit, Test) ein. Ist die Liste eine Klassenliste, wird es ein Klassentest: er gilt für alle Kinder der Klasse, die seine Liste zugewiesen haben (jedes Kind hat seinen eigenen Stand; einzelne Kinder blendet hide_exam aus) – außer mit family_only=true, dann nur für das angegebene Kind. Klassentests dürfen alle Familien der Klasse ändern und löschen; sie werden nur hier eingetragen (nicht im Elternbereich). Das Kind sieht ihn auf seiner Startseite mit Countdown, Bereitschaft und „Für den Test üben“. Bis zum Termin mischen die täglichen Runden Testwörter (in der Testrichtung) und den übrigen Wortschatz: mehr als 7 Tage vorher 2 von 10 Aufgaben, 4–7 Tage 5, 2–3 Tage 6, am Vortag 7 und die schriftliche Runde wird ein Probetest auf Papier mit allen Testwörtern; am Testtag gelten die Aufgaben als erledigt (freiwilliges Aufwärmen). In den 3 Tagen vorher kommen keine neuen Wörter außer Testwörtern dazu. Wörter: alle einer Liste, alle mit bestimmten Tags (z. B. Seiten), einzelne Wörter oder Kombinationen (Tags + Extra-Wörter, exclude_tags); from_position/to_position grenzen vorher auf einen Bereich ein. Weitere Listen mit update_exam (add=true) hinzufügen.',
+        'Trägt einen anstehenden Vokabeltest (Klassenarbeit, Test) ein. Ist die Liste eine Klassenliste, wird es ein Klassentest: er gilt für alle Kinder der Klasse, die seine Liste zugewiesen haben (jedes Kind hat seinen eigenen Stand; einzelne Kinder blendet hide_exam aus) – außer mit family_only=true, dann nur für das angegebene Kind. Klassentests dürfen alle Familien der Klasse ändern und löschen; sie werden nur hier eingetragen (nicht im Elternbereich). Das Kind sieht ihn auf seiner Startseite mit Countdown und Bereitschaft. Abgefragt wird immer Deutsch → Fremdsprache. Noch nicht geübte Testwörter werden rechtzeitig eingeführt (höchstens 10 pro Tag, fertig 3 Tage vor dem Test; reicht das nicht, warnt kid_progress); in den 7 Tagen vorher kommen die Testwörter in allen Runden besonders oft dran, bis sie sitzen (mehrere Tests einer Sprache werden gemischt). Am Testtag sind die Aufgaben der Sprache freiwillig. In den 3 Tagen vorher kommen keine neuen Wörter außer Testwörtern dazu. Wörter: alle einer Liste, alle mit bestimmten Tags (z. B. Seiten), einzelne Wörter oder Kombinationen (Tags + Extra-Wörter, exclude_tags); from_position/to_position grenzen vorher auf einen Bereich ein. Weitere Listen mit update_exam (add=true) hinzufügen.',
       inputSchema: {
         kid: optStr('Name oder ID des Kindes (nötig für Familienlisten oder mit family_only=true)'),
         class: optStr('Optional: Name oder ID der Klasse (Standard: die Klasse der Liste)'),
@@ -587,7 +579,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       const past = r.exam.date < berlinToday() ? ' Achtung: das Datum liegt in der Vergangenheit.' : '';
       const who = classId ? 'die Klasse (alle Kinder, die die Liste üben)' : kid!.name;
       const hint = !classId && !r.assigned ? ` Hinweis: ${kid!.name} lernt „${r.list.name}“ sonst nicht – die Wörter kommen nur über „Für den Test üben“ dran.` : '';
-      return `Vokabeltest „${r.exam.name}“ für ${who} am ${dateLabel(r.exam.date)} eingetragen (id ${r.exam.id}): ${r.vocab.length} Wörter aus „${r.list.name}“ (${DIRECTION_LABEL[r.direction]}).${hint}${past}`;
+      return `Vokabeltest „${r.exam.name}“ für ${who} am ${dateLabel(r.exam.date)} eingetragen (id ${r.exam.id}): ${r.vocab.length} Wörter aus „${r.list.name}“.${hint}${past}`;
     },
   );
 

@@ -1,51 +1,39 @@
-import { type Direction, pickByShare, receptiveSlots } from './directions';
+import { examWordsPerRound } from './exam';
 import type { Grade } from './srs/types';
 
 /**
- * Lernpakete: before a round the kid picks a size (10 / 15 / 20). Pure
- * filling rules; db.ts collects the candidates.
+ * The rounds of the three modes (plan sections B, C, G). Pure filling rules;
+ * db.ts collects the candidates (one card per word: native → foreign).
  *
- * A round is limited by effort, not by outcome: it ends after `roundCap`
- * answers (right or wrong) or after ROUND_TIME_MS, whichever comes first
- * (src/scripts/learn.ts); the regular tasks are always different cards.
- * Then "Zum Schluss nochmal": the words answered wrong come back exactly once
- * at the end of the round (see endRepeatCount), right or wrong – no loop. That
- * is for motivation ("jetzt weiß ich es") and one extra retrieval; only the
- * first answer counts for FSRS (the repeat is logged as practice), so the
- * word stays a lapse and is due again soon – next round or tomorrow. Why:
+ * A round is limited by effort, not by outcome: a fixed number of tasks
+ * (default 10) and at most ROUND_TIME_MS of *visible* time (src/scripts/learn.ts);
+ * the words answered wrong come back once at the end ("Zum Schluss nochmal",
+ * practice only). A round counts as done when at least MIN_ANSWERED_SHARE of
+ * its tasks were answered. Why short rounds with one repeat:
  *  - Short spaced sessions beat one long session for children's word
  *    learning (https://parentingscience.com/spaced-learning/), and retrieval
  *    across several sessions predicts retention
  *    (https://www.cambridge.org/core/journals/journal-of-child-language/article/fostering-retention-of-word-learning-the-number-of-training-sessions-children-retrieve-words-positively-relates-to-posttraining-retention/CAD724BCD77EB45BE82D698F6B832E6C).
  *  - Duolingo lessons are about 12–15 exercises
  *    (https://research.duolingo.com/papers/portnoff.edm21.pdf), mistakes are
- *    reviewed once at the end of the lesson
- *    (https://blog.duolingo.com/spaced-repetition-for-learning); we do the
- *    same, capped so that a bad round stays short.
- *  - FSRS has no real short-term model; same-day repeats only mildly help its
- *    long-term prediction (Anki forum, FSRS developers:
- *    https://forums.ankiweb.net/t/fsrs-5-1d-scheduling-and-learning-steps/50242),
- *    so "repeat until right" loops are not needed: one Again per card is enough.
+ *    reviewed once at the end (https://blog.duolingo.com/spaced-repetition-for-learning).
  *
- *  0. With a test coming (exam to-do): its words take their share of the
- *     round first (see examWordsPerRound in exam.ts and pickExamWords).
- *  1. Due cards (oldest due first), with the productive share enforced at
- *     selection: receptive cards beyond it wait (directions.ts).
- *  2. Then new words, within the new-word budget (see newWordBudget); a new
- *     word takes two tasks: "Kennenlernen" and the productive question.
- *  2a. New words come round-robin from the kid's lists (newest assigned
- *     list first, see roundRobin): a new unit does not wait until an older,
- *     bigger list is through.
- *  3. Free slots of an explicitly chosen package (the to-dos always choose
- *     one) are filled from the other words that are not due: a weighted
- *     random pick favouring weak words and words not seen for a long time
- *     (restWeight, weightedOrder). Every answer to them is an ordinary FSRS
- *     answer (an early review; see recordReview in db.ts), so a word just
- *     answered moves back and the next round brings other words.
- *     Every word at most once per round; words seen today only if nothing
- *     else is left; if due, new and other words cannot fill the round, more
- *     new words beyond the budget do (except just before a test).
- * The package never holds more tasks than the round has.
+ * Modes ("Erkennen → Auswählen → selbst Abrufen", phase6/Duolingo, see README):
+ *  - Multiple choice (pickMcRound): new words (met once, "Kennenlernen", then
+ *    picked from four) and words still in the multiple-choice phase (fewer
+ *    than MC_TO_GRADUATE right MC answers, distractors.ts). Planned new test
+ *    words first (front-loading, daily-plan.ts), then up to
+ *    NEW_WORDS_PER_ROUND new words of the normal vocabulary (round-robin over
+ *    the lists, newest assignment first), then the words still in the MC
+ *    phase. Free places: more new words, then known words as practice
+ *    (weak and long unseen first; does not touch the schedule).
+ *  - Oral round and written test (pickKnownRound): only words past the MC
+ *    phase. Due first (most overdue first), then a weighted random pick of
+ *    the others (restWeight: weak and long unseen words more often; words
+ *    seen today only if nothing else is left). With a test coming, its words
+ *    take their share first (examWordsPerRound: the majority in the 7 days
+ *    before it) until they sit. Fewer known words: a shorter round.
+ * Every word at most once per round.
  */
 export const PACKAGE_SIZES = [10, 15, 20] as const;
 /** Default answers per round (kids.session_size default). */
@@ -76,27 +64,18 @@ export const parsePackageSize = (s: string | null | undefined): PackageSize | nu
 export const roundCap = (size: PackageSize | null, sessionSize: number) =>
   Math.max(1, Math.min(MAX_ROUND_SIZE, size == null ? sessionSize || DEFAULT_ROUND_SIZE : size));
 
-/**
- * New words are counted in words, not cards (a word learned in both
- * directions is one new word). There is no daily limit: only a round
- * ("Lerneinheit") is limited – at most NEW_WORDS_PER_ROUND brand-new words
- * (three introductions plus three questions are six tasks, four stay for
- * reviews; a school handout for year 5: at most 7–10 new words at a time),
- * NEW_WORDS_MORE_ROUND in a round the kid asked for ("Weiter üben") – and by
- * the test planning (no new words of the normal vocabulary just before a
- * test; test words follow examIntroPace). With two to-dos a day per language
- * that is about 6 new words a day; a kid who wants more gets more. A round is
- * never filled with the same few words again (fillPackage).
- * The old kid setting daily_new_limit is no longer used.
- */
-export const NEW_WORDS_PER_ROUND = 3;
-export const NEW_WORDS_MORE_ROUND = 4;
-/** Rounds of "Heute zu tun" per language and day (oral + written), for estimates. */
-export const TODO_ROUNDS_PER_DAY = 2;
+/** New words of the normal vocabulary per multiple-choice round (a school
+ * handout for year 5: 7–10 new words at a time; test words may add up to
+ * MAX_NEW_PER_ROUND in all, exam.ts). Not before a test (NO_NEW_BEFORE_EXAM_DAYS). */
+export const NEW_WORDS_PER_ROUND = 5;
+/** Multiple-choice rounds of "Heute zu tun" per language and day, for estimates. */
+export const TODO_ROUNDS_PER_DAY = 1;
+/** A round counts as done ("Heute zu tun", points) with at least this share of its tasks answered. */
+export const MIN_ANSWERED_SHARE = 0.5;
+export const roundCounts = (answered: number, tasks: number) => tasks > 0 && answered >= Math.ceil(tasks * MIN_ANSWERED_SHARE);
 
 /** New words (of the normal vocabulary) allowed in this round. */
-export const newWordBudget = (o: { examSoon?: boolean; more?: boolean }): number =>
-  o.examSoon ? 0 : o.more ? NEW_WORDS_MORE_ROUND : NEW_WORDS_PER_ROUND;
+export const newWordBudget = (o: { examSoon?: boolean }): number => (o.examSoon ? 0 : NEW_WORDS_PER_ROUND);
 
 export interface RestCandidate<C> {
   card: C;
@@ -152,169 +131,110 @@ export const roundRobin = <T>(items: readonly T[], group: (x: T) => string): T[]
   return out;
 };
 
-export type PackageKind = 'due' | 'new' | 'extra';
 
-export interface FilledPackage<C> {
-  cards: { card: C; kind: PackageKind }[];
-  /** Only extra cards: nothing due, nothing new. */
-  extraRound: boolean;
-}
-
-/**
- * Fills `n` tasks from the normal vocabulary (rules above). `fresh` holds
- * one card per new word (its first question); `newCost` is how many tasks
- * that word takes (2 with its "Kennenlernen" card). `freshKnown` are
- * cards never asked of words the kid already knows (e.g. the listening
- * direction of a word learned productively): they come after the due cards
- * and count towards the receptive share like them, but not as new words.
- */
-export const fillPackage = <C extends { direction: Direction; vocabId: string }>(o: {
-  /** Due cards, sorted oldest due first. */
-  due: C[];
-  /** New words in introduction order (one card each). */
-  fresh: C[];
-  freshKnown?: C[];
-  /** Seen, not due. */
-  rest: RestCandidate<C>[];
-  /** Tasks to fill. */
-  n: number;
-  /** Fill free tasks with extras (explicitly chosen package). */
-  extras: boolean;
-  /** Productive share of the round (directions.ts). */
-  share: number;
-  /** New words allowed (newWordBudget). */
-  newBudget: number;
-  newCost?: (c: C) => number;
-  /** Receptive tasks allowed (default: by the share of n; a test mix passes what is left of the whole round's). */
-  receptiveCap?: number;
-  /** With extras: if due, new and distinct extra words cannot fill the round,
-   * more new words beyond the budget fill it (never the same words again). */
-  overflowNew?: boolean;
-  /** Start of today (Berlin): words seen today only if nothing else is left. */
-  todayStart?: number;
-  /** Now (for "days since last seen"); default: todayStart, else 0. */
-  now?: number;
-  /** Random source for the weighted pick (default: fixed seed). */
-  rng?: () => number;
-}): FilledPackage<C> => {
-  const n = Math.max(0, o.n);
-  const cap = Math.max(0, o.receptiveCap ?? receptiveSlots(n, o.share));
-  const fr = o.freshKnown ?? [];
-  const picked = pickByShare([...o.due, ...fr], n, o.share, cap);
-  const isFreshR = new Set(fr);
-  let left = n - picked.length;
-  const fresh: C[] = [];
-  for (const c of o.fresh) {
-    if (fresh.length >= o.newBudget) break;
-    const cost = o.newCost?.(c) ?? 1;
-    if (cost > left) break;
-    fresh.push(c);
-    left -= cost;
+/** Spreads `a` evenly into `b` (the test words into the rest of the round). */
+export const interleave = <T>(a: T[], b: T[]): T[] => {
+  const out: T[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && (j >= b.length || i / a.length <= j / b.length)) out.push(a[i++]);
+    else out.push(b[j++]);
   }
-  let receptive = picked.filter((c) => c.direction !== 'to_foreign').length;
-  const extra: C[] = [];
-  // Each word at most once per round: extras only for words not asked yet;
-  // words practised today only if nothing else is left (not even new words).
-  const words = new Set([...picked, ...fresh].map((c) => c.vocabId));
-  const today = (r: RestCandidate<C>) => (r.lastSeenAt ?? 0) >= (o.todayStart ?? Infinity);
-  const now = o.now ?? (Number.isFinite(o.todayStart) ? o.todayStart! : 0);
-  const ordered = weightedOrder(o.rest, (r) => restWeight(r, now), o.rng ?? seededRand('rest'));
-  const addExtras = (cands: RestCandidate<C>[]) => {
-    if (!o.extras) return;
-    for (const r of cands) {
-      if (left <= 0) break;
-      if (words.has(r.card.vocabId)) continue;
-      if (r.card.direction !== 'to_foreign') {
-        if (receptive >= cap) continue;
-        receptive++;
-      }
-      words.add(r.card.vocabId);
-      extra.push(r.card);
-      left--;
-    }
-  };
-  addExtras(ordered.filter((r) => !today(r)));
-  // Still room: more new words rather than the same few words again.
-  if (o.extras && o.overflowNew)
-    for (const c of o.fresh) {
-      if (left <= 0) break;
-      if (words.has(c.vocabId)) continue;
-      const cost = o.newCost?.(c) ?? 1;
-      if (cost > left) continue;
-      words.add(c.vocabId);
-      fresh.push(c);
-      left -= cost;
-    }
-  // The list is exhausted: today's words once more (each once), else the round ends early.
-  addExtras(ordered.filter(today));
-  const due = picked.filter((c) => !isFreshR.has(c));
-  return {
-    cards: [
-      ...picked.map((card) => ({ card, kind: isFreshR.has(card) ? ('new' as const) : ('due' as const) })),
-      ...fresh.map((card) => ({ card, kind: 'new' as const })),
-      ...extra.map((card) => ({ card, kind: 'extra' as const })),
-    ],
-    extraRound: extra.length > 0 && !due.length && !fresh.length && !picked.length,
-  };
+  return out;
 };
 
-export interface ExamCandidate<C> {
-  /** The card to ask for this word (one per word and round). */
-  card: C;
-  /** Due now (with the compressed exam intervals). */
+/** One word of the kid's vocabulary (its native → foreign card) as a round candidate. */
+export interface WordCandidate<C> extends RestCandidate<C> {
+  vocabId: string;
+  listId: string;
+  /** Never asked (no answer at all). */
+  isNew: boolean;
+  /** Past the multiple-choice phase: asked freely (oral, written test). */
+  known: boolean;
   due: boolean;
   dueAt: number;
-  /** Never asked (in any of the test's directions). */
-  isNew: boolean;
-  /** Latest time the word was on screen, null = never. */
-  lastSeenAt: number | null;
-  /** Weakest latest answer over the test's directions (again < hard < good). */
-  lastGrade: Grade | null;
-  /** 0..1, lowest over the test's directions. */
-  mastery: number;
-  /** Tasks it takes (2 for a new word with its "Kennenlernen" card). */
-  cost: number;
+  /** Days to the nearest upcoming test containing the word, null = none. */
+  examDays: number | null;
+  /** "Sitzt" (then test words lose their priority). */
+  secure: boolean;
+}
+
+interface PickOptions {
+  now?: number;
+  /** Start of today (Berlin): words seen today only if nothing else is left. */
+  todayStart?: number;
+  rng?: () => number;
+}
+
+/** Due first (most overdue first), then weighted (not seen today), then today's. */
+const byPriority = <C>(cs: WordCandidate<C>[], o: PickOptions) => {
+  const now = o.now ?? 0;
+  const todayStart = o.todayStart ?? Infinity;
+  const rng = o.rng ?? seededRand('rest');
+  const today = (c: WordCandidate<C>) => (c.lastSeenAt ?? 0) >= todayStart;
+  const rest = cs.filter((c) => !c.due);
+  return [
+    ...cs.filter((c) => c.due).sort((a, b) => a.dueAt - b.dueAt),
+    ...weightedOrder(rest.filter((c) => !today(c)), (c) => restWeight(c, now), rng),
+    ...weightedOrder(rest.filter(today), (c) => restWeight(c, now), rng),
+  ];
+};
+
+/**
+ * Oral round and written test: `n` known words. Words of an upcoming test
+ * that do not sit yet take their share first (examWordsPerRound by the
+ * nearest test), then the rest of the known vocabulary; both due first.
+ */
+export const pickKnownRound = <C>(cands: WordCandidate<C>[], n: number, o: PickOptions = {}): WordCandidate<C>[] => {
+  const known = cands.filter((c) => c.known);
+  const exam = known.filter((c) => c.examDays != null && c.examDays >= 0 && !c.secure);
+  const nearest = Math.min(...exam.map((c) => c.examDays!));
+  const share = exam.length ? Math.min(n, examWordsPerRound(nearest, n)) : 0;
+  const examPicked = byPriority(exam, o).slice(0, share);
+  const taken = new Set(examPicked.map((c) => c.vocabId));
+  const rest = byPriority(known.filter((c) => !taken.has(c.vocabId)), o).slice(0, n - examPicked.length);
+  // A short list of test words leaves room: more test words before other words is not needed.
+  return interleave(examPicked, rest);
+};
+
+export interface McPick<C> {
+  cand: WordCandidate<C>;
+  /** A known word asked as practice: logged, does not touch the schedule. */
+  practice: boolean;
 }
 
 /**
- * The test words of a round, the same rules as the normal vocabulary: first
- * the due ones (most overdue first), then the new ones (in list order), then
- * a weighted random pick of the others (restWeight: weak and long unseen
- * words more often; words seen today only if nothing else is left). Each
- * word at most once (plus the end repeat after a miss). Up to `words` words
- * within `maxTasks` tasks; `minNew` new words go first (front-loading, see
- * examIntroPace in exam.ts).
+ * Multiple-choice round of `n` questions (the "Kennenlernen" card of a new
+ * word comes on top): planned new test words, then new words of the normal
+ * vocabulary (in the given order, up to `newBudget`), then words still in the
+ * MC phase (test words first), then more new words (test words first; normal
+ * ones only with `overflowNew`), then known words as practice.
  */
-export const pickExamWords = <C>(
-  cands: ExamCandidate<C>[],
-  words: number,
-  maxTasks: number,
-  minNew = 0,
-  o: { now?: number; todayStart?: number; rng?: () => number } = {},
-): ExamCandidate<C>[] => {
-  const now = o.now ?? 0;
-  const todayStart = o.todayStart ?? Infinity;
-  const rng = o.rng ?? seededRand('exam');
-  const due = cands.filter((c) => c.due).sort((a, b) => a.dueAt - b.dueAt);
-  const fresh = cands.filter((c) => !c.due && c.isNew);
-  const rest = cands.filter((c) => !c.due && !c.isNew);
-  const today = (c: ExamCandidate<C>) => (c.lastSeenAt ?? 0) >= todayStart;
-  const weighted = (cs: ExamCandidate<C>[]) => weightedOrder(cs, (c) => restWeight(c, now), rng);
-  // Words not introduced yet first, as many as the plan needs today (examIntroPace).
-  const order = [
-    ...fresh.slice(0, minNew),
-    ...due,
-    ...fresh.slice(minNew),
-    ...weighted(rest.filter((c) => !today(c))),
-    ...weighted(rest.filter(today)),
-  ];
-  const out: ExamCandidate<C>[] = [];
-  let tasks = 0;
-  for (const c of order) {
-    if (out.length >= words) break;
-    if (tasks + c.cost > maxTasks) continue;
-    out.push(c);
-    tasks += c.cost;
-  }
+export const pickMcRound = <C>(
+  cands: WordCandidate<C>[],
+  n: number,
+  o: PickOptions & { introduce?: readonly string[]; newBudget: number; overflowNew?: boolean } = { newBudget: NEW_WORDS_PER_ROUND },
+): McPick<C>[] => {
+  const out: McPick<C>[] = [];
+  const used = new Set<string>();
+  const add = (cs: WordCandidate<C>[], max: number, practice = false) => {
+    for (const c of cs) {
+      if (out.length >= n || max <= 0) break;
+      if (used.has(c.vocabId)) continue;
+      used.add(c.vocabId);
+      out.push({ cand: c, practice });
+      max--;
+    }
+  };
+  const fresh = cands.filter((c) => c.isNew);
+  const planned = (o.introduce ?? []).map((id) => fresh.find((c) => c.vocabId === id)).filter((c): c is WordCandidate<C> => !!c);
+  add(planned, n);
+  add(fresh.filter((c) => c.examDays == null), o.newBudget);
+  const inMc = cands.filter((c) => !c.isNew && !c.known);
+  add([...byPriority(inMc.filter((c) => c.examDays != null), o), ...byPriority(inMc.filter((c) => c.examDays == null), o)], n);
+  add(fresh.filter((c) => c.examDays != null), n);
+  if (o.overflowNew) add(fresh, n);
+  add(byPriority(cands.filter((c) => c.known), o), n, true);
   return out;
 };

@@ -15,6 +15,10 @@ interface RoundReport {
   cards: number;
   firstTryGood: number;
   startedAt: number;
+  /** Visible time of the round (ms): booked on the day it was played, also when sent later. */
+  durationMs?: number;
+  /** Tasks of the round (it counts with at least half of them answered). */
+  tasks?: number;
   /** What the round was about ("Heute zu tun": language × style). */
   listId?: string | null;
   examId?: string | null;
@@ -82,6 +86,8 @@ export const reportRound = async (opts: {
   firstTryGood: number;
   /** When the round started (points since then are summed up). */
   startedAt: number;
+  durationMs?: number;
+  tasks?: number;
   /** Given by the page, so a reload after the round never counts twice. */
   roundId?: string;
   listId?: string | null;
@@ -98,6 +104,8 @@ export const reportRound = async (opts: {
     cards: opts.cards,
     firstTryGood: opts.firstTryGood,
     startedAt: opts.startedAt,
+    durationMs: opts.durationMs,
+    tasks: opts.tasks,
     listId: opts.listId ?? null,
     examId: opts.examId ?? null,
     lang: opts.lang ?? null,

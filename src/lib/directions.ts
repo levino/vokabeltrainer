@@ -1,63 +1,24 @@
 /**
- * Practice directions within a round. Pure functions; db.ts (buildPackage)
- * collects the cards.
- *
- * "Gemischt" (the default) is mostly productive (native → foreign), because
- * producing the foreign word is the harder skill, it is what school tests ask,
- * and productive practice builds most of the receptive knowledge along the
- * way (Webb 2009; Schneider, Healy & Bourne 2002: the retrieval direction
- * should match the later test):
- *  - Written rounds (paper): 100 % native → foreign – that also trains the
- *    spelling (Comunicar 2017).
- *  - Oral rounds: 70 % native → foreign, 30 % listening foreign → native.
- *  - Together about 85 % productive.
- * The share holds when the cards are *selected*, not only for the order:
- * receptive cards that are due beyond the share simply wait.
- *  - A new word is first met once without a grade (see it, hear it, copy it
- *    once: the "Kennenlernen" card), then asked productively at least
- *    INTRO_GAP cards later in the same round – nobody has to produce a word
- *    they never saw, and then retrieval does the work (testing effect).
- *
- * The kid may also pick one direction ("Deutsch → Französisch" /
- * "Französisch → Deutsch"); that choice is honoured as it is.
+ * Direction of the questions: only native → foreign ("Deutsch → Englisch",
+ * Levin's decision, plan section A). Producing the foreign word is the
+ * harder skill, it is what school tests ask, and productive practice builds
+ * most of the receptive knowledge along the way (Webb 2009; Schneider, Healy
+ * & Bourne 2002: the retrieval direction should match the later test).
+ * There is no direction choice any more – not for the kid, not in the
+ * assignment. Older card states of the other direction (to_native) stay in
+ * the database and are ignored.
+ *  - A new word is first met once without a grade (see it, hear it: the
+ *    "Kennenlernen" card), then asked at least INTRO_GAP cards later in the
+ *    same round – nobody has to produce a word they never saw.
  */
 
 export type Direction = 'to_native' | 'to_foreign';
+/** The only direction that is asked. */
+export const ASKED: Direction = 'to_foreign';
 
-/** The kid's choice on the start page: mixed (default) or one direction. */
-export type DirectionChoice = 'mixed' | Direction;
-export const DIRECTION_CHOICES: readonly DirectionChoice[] = ['mixed', 'to_foreign', 'to_native'];
-export const isDirectionChoice = (s: unknown): s is DirectionChoice => DIRECTION_CHOICES.includes(s as DirectionChoice);
-
-/** Share of productive (native → foreign) cards in a mixed oral round. */
-export const ORAL_PRODUCTIVE_SHARE = 0.7;
-/** …and in a mixed written round (on paper). */
-export const WRITTEN_PRODUCTIVE_SHARE = 1;
-/** Productive share of a mixed round of this style (no style yet = written, the main form). */
-export const productiveShare = (style: 'oral' | 'written' | null | undefined) =>
-  style === 'oral' ? ORAL_PRODUCTIVE_SHARE : WRITTEN_PRODUCTIVE_SHARE;
-/** Receptive (foreign → native) tasks a round of `n` tasks may hold at most. */
-export const receptiveSlots = (n: number, share: number) => Math.max(0, Math.round((1 - share) * n));
-/** At least this many other cards between a new word's receptive
- * introduction and its first productive question in the same round. */
+/** At least this many other cards between a new word's introduction and its
+ * first question in the same round. */
 export const INTRO_GAP = 3;
-
-/** Label of a choice, with the language names: "Deutsch → Französisch". */
-export const directionLabel = (c: DirectionChoice, nativeName: string, foreignName: string) =>
-  c === 'mixed' ? 'Gemischt' : c === 'to_foreign' ? `${nativeName} → ${foreignName}` : `${foreignName} → ${nativeName}`;
-
-/** Query parameter names (?richtung=) → choice. */
-export const DIRECTION_PARAM: Record<string, DirectionChoice> = { gemischt: 'mixed', hin: 'to_foreign', zurueck: 'to_native' };
-export const directionParam = (c: DirectionChoice) => Object.entries(DIRECTION_PARAM).find(([, v]) => v === c)![0];
-
-/** Which choices make sense for a set of allowed directions (from the lists
- * in the round): "Gemischt" only if both are possible. */
-export const choicesFor = (allowed: ReadonlySet<Direction>): DirectionChoice[] =>
-  allowed.size >= 2 ? ['mixed', 'to_foreign', 'to_native'] : [...allowed];
-
-/** The choice that applies: the wanted one if the lists allow it, else mixed (= whatever the lists allow). */
-export const effectiveChoice = (want: DirectionChoice | null | undefined, allowed: ReadonlySet<Direction>): DirectionChoice =>
-  want && want !== 'mixed' && allowed.has(want) ? want : 'mixed';
 
 export interface DirCard {
   vocabId: string;
@@ -69,29 +30,6 @@ export interface DirCard {
 }
 
 /**
- * Picks up to `n` cards from one priority-ordered list so that at most
- * receptiveSlots(n, share) are receptive (to_native): the share is enforced
- * at selection – receptive cards beyond it wait for another round – while
- * missing receptive cards are made up with productive ones. Keeps the
- * priority order within each direction; returns them interleaved.
- */
-export const pickByShare = <C extends { direction: Direction }>(cards: C[], n: number, share: number, receptiveCap = receptiveSlots(n, share)): C[] => {
-  const f = cards.filter((c) => c.direction === 'to_foreign');
-  const r = cards.filter((c) => c.direction !== 'to_foreign');
-  const rTake = Math.max(0, Math.min(receptiveCap, r.length, n));
-  const fTake = Math.min(f.length, n - rTake);
-  // Interleave evenly: the receptive cards spread over the round, not in a block.
-  const out: C[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < fTake || j < rTake) {
-    if (j < rTake && (i >= fTake || (j + 0.5) / rTake <= (i + 0.5) / fTake)) out.push(r[j++]);
-    else out.push(f[i++]);
-  }
-  return out;
-};
-
-/**
  * Orders a round. The cards are already selected (the share holds); here
  * the directions are interleaved at about `share` productive cards and a new
  * word's "Kennenlernen" card (intro) comes at least `gap` cards before its
@@ -100,7 +38,7 @@ export const pickByShare = <C extends { direction: Direction }>(cards: C[], n: n
  * comes as soon as its word is ready, and if the round is too short, as
  * late as possible. Within each direction the given order is kept.
  */
-export const mixDirections = <C extends DirCard>(cards: C[], share: number, gap = INTRO_GAP): C[] => {
+export const mixDirections = <C extends DirCard>(cards: C[], share = 1, gap = INTRO_GAP): C[] => {
   const intros = cards.filter((c) => c.intro);
   const introOf = new Set(intros.map((c) => c.vocabId));
   const paired = cards.filter((c) => !c.intro && c.direction === 'to_foreign' && introOf.has(c.vocabId));

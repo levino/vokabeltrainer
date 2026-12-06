@@ -1,6 +1,7 @@
 import type { TestItem, TestResult, TestSource } from '../lib/db';
 import type { Celebration } from '../lib/gamification/store';
 import { celebrate } from './celebrate';
+import { DEVICE_HELP, deviceProblem, deviceState } from './devices';
 
 type Grade = 'again' | 'hard' | 'good';
 interface Payload {
@@ -21,7 +22,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   if (text !== undefined) e.textContent = text;
   return e;
 };
-const BADGE: Record<Grade, string> = { good: '✅ richtig', hard: '🤔 fast', again: '❌ falsch' };
+const BADGE: Record<Grade, string> = { good: '✅ richtig', hard: '🤏 fast richtig', again: '❌ falsch' };
 const SECTIONS = ['write', 'reading', 'error', 'review', 'done'];
 const showOnly = (id: string) => {
   for (const s of SECTIONS) $(s).hidden = s !== id;
@@ -56,10 +57,9 @@ const toJpeg = async (file: File): Promise<string> => {
 export const start = () => {
   const data = JSON.parse($('test-data').textContent ?? '{}') as Payload;
   const items = data.items;
-  let source: TestSource = 'photo';
-  /** Final grade per item (index = n - 1); null = not graded yet (self-correction).
-   * good or again; "hard" only in tests finished before it was dropped. */
-  let grades: (Grade | null)[] = [];
+  /** The app's grade per item (index = n - 1): richtig, fast richtig or falsch. No self-correction:
+   * a misread sheet is photographed again. */
+  let grades: Grade[] = [];
   let read: TestResult[] = [];
 
   const render = (readonly: boolean) => {
@@ -73,78 +73,34 @@ export const start = () => {
       li.appendChild(el('div', 'n', `${it.n}.`));
       const body = el('div');
       body.appendChild(el('div', 'prompt', it.prompt));
-      if (source === 'photo' && r) {
-        const line = el('div', 'read');
-        if (!r.read) line.textContent = r.legible === false ? 'Nicht lesbar' : 'Nichts geschrieben';
-        else {
-          line.appendChild(document.createTextNode(r.legible === false ? 'Schwer zu lesen: ' : 'Gelesen: '));
-          line.appendChild(el('q', undefined, r.read));
-        }
-        body.appendChild(line);
-        // Wrong, overruled, or right with a small slip: show the correct spelling.
-        if (g !== 'good' || r.auto !== 'good' || r.exact === false) body.appendChild(el('div', 'fix', `Richtig: ${it.expected}`));
-      } else {
-        body.appendChild(el('div', 'fix', `Lösung: ${it.expected}`));
+      const line = el('div', 'read');
+      if (!r?.read) line.textContent = r?.legible === false ? 'Nicht lesbar' : 'Nichts geschrieben';
+      else {
+        line.appendChild(document.createTextNode(r.legible === false ? 'Schwer zu lesen: ' : 'Gelesen: '));
+        line.appendChild(el('q', undefined, r.read));
+      }
+      body.appendChild(line);
+      // Fast richtig or falsch: the correct spelling, and why.
+      if (g !== 'good') {
+        body.appendChild(el('div', 'fix', `Richtig: ${it.expected}`));
+        if (r?.note) body.appendChild(el('div', 'note', r.note));
       }
       li.appendChild(body);
       const side = el('div', 'side');
-      if (source === 'photo' || readonly) {
-        if (g) side.appendChild(el('span', 'badge', BADGE[g]));
-        if (!readonly && g) {
-          const set = (to: Grade, label: string) => {
-            const b = el('button', 'btn-ghost override', label);
-            b.type = 'button';
-            b.onclick = () => {
-              grades[i] = to;
-              render(false);
-            };
-            side.appendChild(b);
-          };
-          if (g !== 'good') set('good', 'war doch richtig');
-          if (g !== 'again') set('again', 'doch falsch');
-        }
-      } else {
-        // Self-correction: right or wrong.
-        const btns = el('div', 'grade-btns');
-        for (const [grade, label, title] of [
-          ['again', '❌', 'Falsch'],
-          ['good', '✅', 'Richtig'],
-        ] as const) {
-          const b = el('button', `${grade}${g === grade ? ' on' : ''}`, label);
-          b.type = 'button';
-          b.title = title;
-          b.setAttribute('aria-label', title);
-          b.dataset.grade = grade;
-          b.onclick = () => {
-            grades[i] = grade;
-            render(false);
-          };
-          btns.appendChild(b);
-        }
-        side.appendChild(btns);
-      }
+      if (g) side.appendChild(el('span', 'badge', BADGE[g]));
       li.appendChild(side);
       list.appendChild(li);
     });
-    ($('finish') as HTMLButtonElement).disabled = grades.some((g) => !g);
     $('finish').hidden = readonly;
+    $('retake-review').hidden = readonly;
   };
 
   const showReview = () => {
-    $('review-title').textContent = source === 'photo' ? 'So habe ich es gelesen' : 'Selbst korrigieren';
-    $('review-hint').textContent =
-      source === 'photo'
-        ? 'Habe ich etwas falsch gelesen? Dann tippe auf „war doch richtig“ oder „doch falsch“.'
-        : 'Vergleiche mit deinem Zettel und tippe bei jeder Antwort: ❌ falsch oder ✅ richtig.';
+    $('review-title').textContent = 'So habe ich es gelesen';
+    $('review-hint').textContent = 'Habe ich etwas falsch gelesen? Dann mach ein neues, schärferes Foto.';
     $('finish-error').hidden = true;
     render(false);
     showOnly('review');
-  };
-
-  const selfCorrect = () => {
-    source = 'self';
-    grades = items.map(() => null);
-    showReview();
   };
 
   const fail = (msg: string, canRetake = true) => {
@@ -168,10 +124,18 @@ export const start = () => {
     }).catch(() => null);
     if (!res) return fail('Keine Verbindung. Versuch es gleich noch mal.');
     const body = (await res.json().catch(() => ({}))) as { results?: TestResult[]; error?: string; final?: boolean };
-    if (!res.ok || !body.results) return fail(body.error ?? 'Das Lesen hat nicht geklappt. Versuch es noch mal.', !body.final);
-    source = 'photo';
+    if (!res.ok || !body.results) {
+      // Out of photos, but one was read: finish with that reading.
+      if (body.final && read.length) {
+        showReview();
+        $('review-hint').textContent = body.error ?? '';
+        $('retake-review').hidden = true;
+        return;
+      }
+      return fail(body.error ?? 'Das Lesen hat nicht geklappt. Versuch es noch mal.', !body.final);
+    }
     read = body.results;
-    grades = read.map((r) => r.grade);
+    grades = items.map((it) => read.find((r) => r.n === it.n)?.auto ?? 'again');
     showReview();
   };
 
@@ -181,10 +145,10 @@ export const start = () => {
     const res = await fetch(`/api/tests/${data.id}/finish`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ grades, source }),
+      body: JSON.stringify({ grades }),
     }).catch(() => null);
     const body = res
-      ? ((await res.json().catch(() => ({}))) as { score?: number; total?: number; error?: string; gamification?: Celebration | null })
+      ? ((await res.json().catch(() => ({}))) as { score?: number; total?: number; counted?: boolean; wrong?: string[]; error?: string; gamification?: Celebration | null })
       : {};
     if (!res?.ok || body.score === undefined) {
       $('finish-error').textContent = body.error ?? 'Speichern hat nicht geklappt. Tippe noch mal auf „Fertig“.';
@@ -192,20 +156,27 @@ export const start = () => {
       btn.disabled = false;
       return;
     }
-    done(body.score, body.total ?? items.length);
+    done(body.score, body.total ?? items.length, body.counted ?? true);
     if (body.gamification) celebrate(body.gamification, data.home, $('done'));
   };
 
-  const done = (score: number, total: number) => {
+  const done = (score: number, total: number, counted: boolean) => {
+    const close = grades.filter((g) => g === 'hard').length;
+    const wrong = grades.filter((g) => g === 'again').length;
     $('score').textContent = `${score} von ${total} richtig`;
     const ratio = total ? score / total : 0;
-    $('done-emoji').textContent = ratio === 1 ? '🏆' : ratio >= 0.75 ? '🌟' : ratio >= 0.5 ? '👍' : '💪';
+    $('done-emoji').textContent = ratio === 1 && !close ? '🏆' : ratio >= 0.75 ? '🌟' : ratio >= 0.5 ? '👍' : '💪';
     $('done-text').textContent =
-      (ratio === 1
+      (ratio === 1 && !close
         ? `Alles richtig, ${data.kidName}! Super!`
         : ratio >= 0.5
           ? `Gut gemacht, ${data.kidName}!`
-          : `Nicht schlimm, ${data.kidName} – die Wörter kommen beim Lernen bald wieder.`);
+          : `Nicht schlimm, ${data.kidName} – die Wörter kommen bald wieder.`) +
+      (close ? ` ${close === 1 ? '1 Wort war' : `${close} Wörter waren`} fast richtig – achte auf die Schreibweise.` : '') +
+      (counted ? '' : ' Weniger als die Hälfte war beantwortet – die Aufgabe bleibt offen.');
+    // The words answered wrong: a short multiple-choice round right away (practice, not booked).
+    $('practice-wrong').hidden = !wrong;
+    $('practice-wrong').textContent = `${wrong === 1 ? 'Das falsche Wort' : `Die ${wrong} falschen Wörter`} gleich üben ▶`;
     showOnly('done');
   };
 
@@ -215,7 +186,6 @@ export const start = () => {
     input.value = '';
     if (file) void upload(file);
   };
-  document.querySelectorAll<HTMLButtonElement>('.self-btn').forEach((b) => (b.onclick = selfCorrect));
   $('finish').onclick = () => void finish();
   $('show-results').onclick = () => {
     $('review-title').textContent = 'Dein Ergebnis';
@@ -225,14 +195,25 @@ export const start = () => {
   };
 
   if (data.finished) {
-    source = data.source ?? 'self';
     read = data.results ?? [];
     grades = items.map((it) => read.find((r) => r.n === it.n)?.grade ?? 'again');
-    done(data.score ?? 0, items.length);
-  } else if (data.results && data.source === 'photo') {
-    // Photo already read (e.g. page reloaded before "Fertig").
-    read = data.results;
-    grades = read.map((r) => r.grade);
-    showReview();
+    done(data.score ?? 0, items.length, true);
+  } else {
+    if (data.results && data.source === 'photo') {
+      // Photo already read (e.g. page reloaded before "Fertig").
+      read = data.results;
+      grades = items.map((it) => read.find((r) => r.n === it.n)?.auto ?? 'again');
+      showReview();
+    }
+    // No camera: no test here, with a hint how to allow it (the to-do stays open).
+    void deviceState('camera').then((s) => {
+      const problem = deviceProblem('camera', s);
+      if (!problem) return;
+      for (const l of document.querySelectorAll<HTMLElement>('label.photo')) l.classList.add('off');
+      $<HTMLInputElement>('photo').disabled = true;
+      $('camera-block').hidden = false;
+      $('camera-block-text').textContent = problem;
+      $('camera-help').textContent = s === 'denied' ? DEVICE_HELP.camera : '';
+    });
   }
 };

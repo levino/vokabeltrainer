@@ -5,11 +5,10 @@ import KidStats from '../../../components/KidStats.astro';
 import { conjugationEnabled, db, speechFor } from '../../../lib/config';
 import { conjLanguages } from '../../../lib/conj-db';
 import { kidStreak, tage } from '../../../lib/gamification';
-import { findKid, kidProgress, kidTodos, languageName, openTest, UserError } from '../../../lib/db';
-import { choicesFor, type Direction, directionLabel, directionParam } from '../../../lib/directions';
-import { countdown, examRoundKind } from '../../../lib/exam';
+import { findKid, kidProgress, kidTodos, languageName, UserError } from '../../../lib/db';
+import { countdown, EXAM_FOCUS_DAYS } from '../../../lib/exam';
 import { PACKAGE_SIZES } from '../../../lib/packages';
-import { examHint, STYLE_ICON, STYLE_PARAM } from '../../../lib/plan';
+import { STYLE_ICON, STYLE_PARAM } from '../../../lib/plan';
 import { levelSummary } from '../../../lib/srs';
 
 const family = Astro.locals.family!;
@@ -21,9 +20,8 @@ try {
   throw e;
 }
 const oral = !!speechFor(Astro.url).recognize;
-const [progress, open, todos, streak, verbLangs] = await Promise.all([
+const [progress, todos, streak, verbLangs] = await Promise.all([
   kidProgress(db(), kid),
-  openTest(db(), kid),
   kidTodos(db(), kid, undefined, { oral }),
   kidStreak(db(), kid, { oral }),
   // Verben üben (experimentell): only a small link at the bottom, once verbs exist.
@@ -34,11 +32,6 @@ const learn = (params: Record<string, string | number | undefined>) =>
   `/k/${kid.id}/lernen?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`;
 const active = progress.lists.filter((l) => l.active && l.cards > 0);
 const langs = [...new Set(active.map((l) => l.foreignLang))];
-// Direction chips: what the active lists allow; the kid's saved choice is preselected.
-const allowed = new Set<Direction>(active.flatMap((l) => (l.direction === 'both' ? (['to_native', 'to_foreign'] as const) : [l.direction])));
-const choices = choicesFor(allowed);
-const current = kid.practice_direction && choices.includes(kid.practice_direction) ? kid.practice_direction : choices[0];
-const foreignName = langs.length === 1 ? languageName(langs[0]) : 'Fremdsprache';
 const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd34d', new: '#efe9de' };
 ---
 <Layout title={kid.name} back={{ href: '/', label: 'Wer lernt?' }}>
@@ -63,15 +56,17 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
           {todos.allDone && <p class="big alldone">Alles geschafft für heute! 🎉</p>}
           <ul class="todos">
             {todos.items.map((it) => (
-              <li class={it.done ? 'done' : 'open'} data-key={it.key}>
-                <a class="todo-btn" href={learn(it.params)} data-style={it.style} data-lang={it.lang}>
+              <li class={it.done ? 'done' : it.optional ? 'optional' : 'open'} data-key={it.key}>
+                <a class="todo-btn" href={`/k/${kid.id}/${it.path}`} data-style={it.style} data-lang={it.lang}>
                   <span class="check" aria-label={it.done ? 'erledigt' : 'offen'}>{it.done ? '✅' : STYLE_ICON[it.style]}</span>
                   <span class="what">
                     <strong>{it.title}</strong>
                     {it.tag && <span class="pill tag">{it.tag}</span>}
-                    {it.hint && (!it.done || it.examKind === 'warmup') && <span class="small hint">{it.hint}</span>}
+                    {it.optional && !it.done && <span class="pill">freiwillig</span>}
+                    {it.hint && !it.done && <span class="small hint">{it.hint}</span>}
+                    <span class="small blocked" hidden></span>
                   </span>
-                  <span class="go">{it.examKind === 'warmup' ? 'Aufwärmen' : it.done ? 'Noch mal' : 'Los ▶'}</span>
+                  <span class="go">{it.done ? 'Noch mal' : 'Los ▶'}</span>
                 </a>
               </li>
             ))}
@@ -82,7 +77,7 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
 
     {langs.length > 0 && (
       <div class="row quick" aria-label="Frei üben">
-        {langs.map((l) => <a class="btn btn-ghost" href={learn({ lang: l, n: 10, mehr: 1 })} data-quick={l}>{languageName(l)} üben ▶</a>)}
+        {langs.map((l) => <a class="btn btn-ghost" href={learn({ lang: l, n: 10, modus: oral ? STYLE_PARAM.oral : STYLE_PARAM.mc })} data-quick={l}>{languageName(l)} üben ▶</a>)}
       </div>
     )}
 
@@ -101,14 +96,7 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
           <span style={`width:${pct(r.shaky, r.total)}%; background: #fcd34d`}></span>
         </div>
         <p class="feedback">{r.message}</p>
-        <p class="small muted mixinfo">{examHint(examRoundKind(daysLeft, null), daysLeft, kid.session_size || 10)}</p>
-        <div class="row">
-          <a class="btn examgo" href={learn({ exam: exam.id, n: kid.session_size || 10 })}>Für den Test üben ▶</a>
-          <form method="post" action={`/k/${kid.id}/test`}>
-            <input type="hidden" name="exam" value={exam.id} />
-            <button type="submit" class="btn-ghost probetest">📝 Probetest</button>
-          </form>
-        </div>
+        <p class="small muted mixinfo">{daysLeft <= EXAM_FOCUS_DAYS ? 'Die Testwörter kommen in deinen Aufgaben von „Heute zu tun“ besonders oft dran.' : 'Die Testwörter lernst du nach und nach in deinen Aufgaben von „Heute zu tun“.'}</p>
       </div>
     ))}
 
@@ -129,38 +117,16 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
             </select>
           </label>
         )}
-        {choices.length > 1 && (
-          <fieldset class="row chips">
-            <legend class="small muted">Richtung</legend>
-            {choices.map((c) => (
-              <label class="chip dir"><input type="radio" name="richtung" value={directionParam(c)} checked={c === current} /> {directionLabel(c, 'Deutsch', foreignName)}</label>
-            ))}
-          </fieldset>
-        )}
         <fieldset class="row chips">
           <legend class="small muted">Wie?</legend>
-          <label class="chip"><input type="radio" name="modus" value={STYLE_PARAM.written} checked /> ✏️ Schriftlich</label>
-          {oral && <label class="chip"><input type="radio" name="modus" value={STYLE_PARAM.oral} /> 🎤 Mündlich</label>}
+          {oral && <label class="chip" data-needs="microphone"><input type="radio" name="modus" value={STYLE_PARAM.oral} checked /> 🎤 Mündlich</label>}
+          <label class="chip"><input type="radio" name="modus" value={STYLE_PARAM.mc} checked={!oral} /> 🧩 Aus vier wählen</label>
+          <label class="chip" data-needs="camera"><input type="radio" name="modus" value={STYLE_PARAM.written} /> ✏️ Schriftlicher Test</label>
         </fieldset>
         <div class="row">
           {PACKAGE_SIZES.map((n) => <button type="submit" name="n" value={n} class="size">{n} Wörter</button>)}
         </div>
       </form>
-    )}
-
-    {active.length > 0 && (
-      <div class="card testcard">
-        <div>
-          <strong class="big">📝 Test schreiben</strong>
-          <div class="muted">8 Wörter auf Papier schreiben, Foto machen – ich korrigiere.</div>
-        </div>
-        <div class="row">
-          {open && <a class="btn btn-ghost" href={`/k/${kid.id}/test/${open.id}`}>Angefangenen Test fortsetzen</a>}
-          <form method="post" action={`/k/${kid.id}/test`}>
-            <button type="submit" class="testbtn">Test schreiben ✏️</button>
-          </form>
-        </div>
-      </div>
     )}
 
     {progress.lists.length > 0 && <h2>Deine Listen</h2>}
@@ -183,6 +149,40 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
       <p class="verbs-link small"><a href={`/k/${kid.id}/verben`}>Verben üben (experimentell)</a></p>
     )}
   </main>
+  <script>
+    import { DEVICE_HELP, deviceProblem, deviceState } from '../../../scripts/devices';
+    import { onPage } from '../../../scripts/page';
+    // No camera / no microphone here: the test / oral to-do is switched off with a hint how to
+    // allow it. It stays open (never booked as something else).
+    onPage('#todos', () => {
+      for (const [style, kind] of [['written', 'camera'], ['oral', 'microphone']] as const) {
+        const links = document.querySelectorAll<HTMLAnchorElement>(`#todos .todo-btn[data-style="${style}"]`);
+        const chips = document.querySelectorAll<HTMLElement>(`.pick [data-needs="${kind}"]`);
+        if (!links.length && !chips.length) continue;
+        void deviceState(kind).then((s) => {
+          const problem = deviceProblem(kind, s);
+          if (!problem) return;
+          for (const a of links) {
+            if (a.closest('li')?.classList.contains('done')) continue;
+            a.classList.add('off');
+            a.setAttribute('aria-disabled', 'true');
+            a.addEventListener('click', (e) => e.preventDefault());
+            const b = a.querySelector<HTMLElement>('.blocked');
+            if (b) {
+              b.hidden = false;
+              b.textContent = `${problem} ${s === 'denied' ? DEVICE_HELP[kind] : ''}`.trim();
+            }
+            a.querySelector<HTMLElement>('.hint')?.setAttribute('hidden', '');
+          }
+          for (const c of chips) {
+            c.querySelector('input')?.setAttribute('disabled', '');
+            c.title = problem;
+            c.classList.add('off');
+          }
+        });
+      }
+    });
+  </script>
 </Layout>
 <style>
   .quick { gap: 0.6rem; flex-wrap: wrap; margin: 0 0 1rem; }
@@ -193,9 +193,10 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
   .exam { border: 3px solid #fb923c; background: #fff7ed; margin: 1rem 0; display: grid; gap: 0.6rem; }
   .exambar { height: 16px; }
   .feedback { margin: 0; font-size: 1.15rem; }
-  .exam form { margin: 0; }
-  .examgo { background: #ea580c; font-size: 1.2rem; min-height: 60px; }
-  .probetest { min-height: 60px; }
+  .todo-btn.off { opacity: 0.6; filter: grayscale(0.6); cursor: not-allowed; }
+  .blocked { flex-basis: 100%; font-weight: 600; }
+  .optional .todo-btn { opacity: 0.85; }
+  .chip.off { opacity: 0.45; cursor: not-allowed; }
   .todo { border: 3px solid var(--c); margin-bottom: 1rem; }
   .todo h2 { margin: 0 0 0.6rem; }
   .alldone { margin: 0 0 0.6rem; animation: pop 0.5s ease-out; }
@@ -228,9 +229,6 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
   .size.btn-ghost { background: transparent; color: var(--ink); }
   .verbs-link { margin-top: 2rem; text-align: center; }
   .verbs-link a { color: var(--muted); }
-  .testcard { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; margin-top: 1rem; }
-  .testcard form { margin: 0; }
-  .testbtn { background: var(--c); font-size: 1.2rem; min-height: 60px; }
   @keyframes checkoff { 0% { transform: scale(0.3) rotate(-20deg); opacity: 0; } 100% { transform: none; opacity: 1; } }
   @keyframes pop { 0% { transform: scale(0.9); opacity: 0; } 100% { transform: none; opacity: 1; } }
   @media (prefers-reduced-motion: reduce) { .done .check, .alldone { animation: none; } .todo-btn { transition: none; } }

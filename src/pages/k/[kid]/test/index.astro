@@ -2,21 +2,21 @@
 import { db } from '../../../../lib/config';
 import { createTest, findKid, openTest, UserError } from '../../../../lib/db';
 
-// POST (button "Test schreiben" on the kid page) starts a new test; GET goes
-// back to a test started in the last hours, if there is one.
+// The written test of a language (?lang=…, from "Heute zu tun"): goes back to
+// a test of that language started in the last hours, else starts a new one
+// (10 known words, at least 5 – with fewer there is no test).
 const family = Astro.locals.family!;
+let kidId: string | null = null;
 try {
   const kid = await findKid(db(), family.id, Astro.params.kid!);
-  if (Astro.request.method === 'POST') {
-    // "Probetest" from an exam card: only that exam's words.
-    const exam = (await Astro.request.formData().catch(() => null))?.get('exam');
-    const test = await createTest(db(), kid, undefined, undefined, undefined, typeof exam === 'string' && exam ? exam : undefined);
-    return Astro.redirect(`/k/${kid.id}/test/${test.id}`, 303);
-  }
-  const open = await openTest(db(), kid);
-  return Astro.redirect(open ? `/k/${kid.id}/test/${open.id}` : `/k/${kid.id}`);
+  kidId = kid.id;
+  const form = Astro.request.method === 'POST' ? await Astro.request.formData().catch(() => null) : null;
+  const lang = Astro.url.searchParams.get('lang') || (typeof form?.get('lang') === 'string' ? (form.get('lang') as string) : '') || undefined;
+  const open = await openTest(db(), kid, undefined, lang);
+  const test = open ?? (await createTest(db(), kid, { lang }));
+  return Astro.redirect(`/k/${kid.id}/test/${test.id}`, 303);
 } catch (e) {
-  if (e instanceof UserError) return Astro.redirect('/');
+  if (e instanceof UserError) return Astro.redirect(kidId ? `/k/${kidId}` : '/');
   throw e;
 }
 ---

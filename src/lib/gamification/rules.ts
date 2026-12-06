@@ -1,3 +1,5 @@
+import { berlinDate } from '../srs/days';
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Gamification rules as pure functions: points, levels, daily goal and
@@ -124,9 +126,11 @@ export const dailyGoal = (done: number, goal: number, unit: DailyGoal['unit'] = 
 export const DEFAULT_WEEKLY_GOAL = 5;
 export const isValidWeeklyGoal = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 7;
 
-/** Day numbers are UTC days since the epoch (epoch ms / DAY), as in the
- * existing streak. Day 0 (1970-01-01) was a Thursday. */
-export const dayIndex = (t: number) => Math.floor(t / DAY_MS);
+/** Day numbers count German calendar days (Europe/Berlin) since the epoch:
+ * the day of t in Germany, as YYYY-MM-DD, over DAY. Day 0 (1970-01-01) was a
+ * Thursday. Streak, week and statistics all use the German day (audit §4.3). */
+export const dateIndex = (date: string) => Math.round(Date.parse(`${date}T00:00:00Z`) / DAY_MS);
+export const dayIndex = (t: number) => dateIndex(berlinDate(t));
 /** 0 = Monday … 6 = Sunday. */
 export const weekday = (day: number) => (((day + 3) % 7) + 7) % 7;
 /** Day number of the Monday of the week containing `day`. */

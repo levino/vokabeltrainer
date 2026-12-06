@@ -3,11 +3,10 @@ import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
 import ReportProblem from '../../../components/ReportProblem.astro';
 import { db, speechFor, speechQueue } from '../../../lib/config';
-import { buildPackage, examItemStates, findKid, findList, kidWordsWithoutDistractors, languageName, markDistractorsNeeded, setPracticeDirection, UserError } from '../../../lib/db';
+import { buildPackage, examItemStates, findKid, findList, kidWordsWithoutDistractors, languageName, markDistractorsNeeded, oralLang, testWrongWords, UserError } from '../../../lib/db';
 import { enqueueDistractors } from '../../../lib/tts-queue';
-import { choicesFor, DIRECTION_PARAM, type DirectionChoice, directionLabel, directionParam } from '../../../lib/directions';
 import { berlinDate, daysBetween } from '../../../lib/exam';
-import { MAX_ROUND_SIZE, PACKAGE_SIZES, parsePackageSize, ROUND_TIME_MS, roundCap } from '../../../lib/packages';
+import { PACKAGE_SIZES, parsePackageSize, ROUND_TIME_MS } from '../../../lib/packages';
 
 const family = Astro.locals.family!;
 let kid: Kid;
@@ -17,34 +16,41 @@ try {
   if (e instanceof UserError) return Astro.redirect('/');
   throw e;
 }
-// Package (see src/lib/packages.ts): ?n=10|15|20 (at most 20), optionally ?list=…, ?lang=…, ?tag=… or ?exam=….
-// ?modus=schriftlich|muendlich: practice style; ?richtung=gemischt|hin|zurueck: direction (saved for the kid).
+// A round (see src/lib/packages.ts): ?modus=mc|muendlich, ?n=10|15|20, optionally ?list=…, ?lang=… or ?tag=….
+// Always Deutsch → Fremdsprache. The written test has its own page (?modus=schriftlich leads there).
+// ?test=<id>: multiple choice of the words answered wrong in that test (practice, not a to-do round).
 const q = Astro.url.searchParams;
-const wanted = DIRECTION_PARAM[q.get('richtung') ?? ''] as DirectionChoice | undefined;
-if (wanted && wanted !== kid.practice_direction) kid = await setPracticeDirection(db(), kid, wanted);
-const size = parsePackageSize(q.get('n'));
-// Practice style, chosen per round: written (paper, self-check) or oral (say it, Azure checks).
 const modus = q.get('modus');
+if (modus === 'schriftlich') return Astro.redirect(`/k/${kid.id}/test${q.get('lang') ? `?${new URLSearchParams({ lang: q.get('lang')! })}` : ''}`);
+const size = parsePackageSize(q.get('n'));
 const speech = speechFor(Astro.url);
 const oralReady = !!speech.recognize;
-const style = modus === 'muendlich' && oralReady ? 'oral' : modus === 'schriftlich' || modus === 'muendlich' ? 'written' : null;
+const testId = q.get('test');
+const practice = testId ? await testWrongWords(db(), kid, testId).catch(() => null) : null;
+if (testId && !practice?.words.length) return Astro.redirect(`/k/${kid.id}`);
+const style: 'mc' | 'oral' | null = practice ? 'mc' : modus === 'mc' ? 'mc' : modus === 'muendlich' ? 'oral' : null;
 const listId = q.get('list') ? (await findList(db(), family.id, q.get('list')!).catch(() => null))?.id : undefined;
-const pkg = await buildPackage(db(), kid, {
-  size,
-  listId: q.get('exam') ? undefined : listId,
-  lang: listId ? undefined : q.get('lang') || undefined,
-  tag: q.get('tag') || undefined,
-  examId: q.get('exam') || undefined,
-  style,
-  more: q.get('mehr') === '1',
-}).catch((e) => {
-  if (e instanceof UserError) return null;
-  throw e;
-});
-if (!pkg) return Astro.redirect(`/k/${kid.id}`);
+const lang = listId ? undefined : q.get('lang') || practice?.test.items[0]?.lang || undefined;
+// Oral needs the recogniser for the language: otherwise a hint, the to-do stays open (never booked as anything else).
+const oralBlocked = style === 'oral' && (!oralReady || (!!lang && !oralLang(lang)));
+const pkg =
+  style === null || oralBlocked
+    ? null
+    : await buildPackage(db(), kid, {
+        mode: style,
+        size: practice ? null : size,
+        listId,
+        lang,
+        tag: q.get('tag') || undefined,
+        words: practice?.words,
+      }).catch((e) => {
+        if (e instanceof UserError) return null;
+        throw e;
+      });
+if (style !== null && !oralBlocked && !pkg) return Astro.redirect(`/k/${kid.id}`);
 // Multiple choice: words without stored distractors (this round first, then a backfill of the kid's
 // words) are made in the queue; until then other words of the list are the options.
-if (style !== null && speechQueue()) {
+if (pkg && speechQueue()) {
   try {
     const ids = [...pkg.mcMissing, ...(await kidWordsWithoutDistractors(db(), kid, 100))];
     await enqueueDistractors(speechQueue(), await markDistractorsNeeded(db(), ids));
@@ -52,20 +58,12 @@ if (style !== null && speechQueue()) {
     console.error('distractors: enqueue failed', e);
   }
 }
-const cards = pkg.cards;
-const foreignName = pkg.lang ? languageName(pkg.lang) : 'Fremdsprache';
-const title = pkg.exam
-  ? pkg.examKind === 'probe'
-    ? `Probetest auf Papier: ${pkg.exam.name}`
-    : pkg.examKind === 'warmup'
-      ? `Aufwärmen: ${pkg.exam.name}`
-      : `Für den Test üben: ${pkg.exam.name}`
-  : pkg.extraRound
-    ? `Extra-Runde ${foreignName}`
-    : foreignName;
-// "5 Testwörter + 5 aus deinem Wortschatz"
-const examMix = pkg.examKind === 'mix' ? `${pkg.examWords} ${pkg.examWords === 1 ? 'Testwort' : 'Testwörter'} + ${pkg.cards.filter((c) => !c.intro).length - pkg.examWords} aus deinem Wortschatz` : null;
-const exam = pkg.exam
+const cards = pkg?.cards ?? [];
+const foreignName = pkg?.lang ? languageName(pkg.lang) : lang ? languageName(lang) : 'Fremdsprache';
+const title = practice ? `Nochmal üben: ${foreignName}` : style === 'mc' ? `${foreignName}: neue Wörter` : style === 'oral' ? `${foreignName} mündlich` : foreignName;
+// "4 Testwörter in dieser Runde"
+const examMix = pkg?.exam && pkg.examWords > 0 ? `${pkg.examWords} ${pkg.examWords === 1 ? 'Wort' : 'Wörter'} für den Test „${pkg.exam.name}“` : null;
+const exam = pkg?.exam
   ? {
       id: pkg.exam.id,
       name: pkg.exam.name,
@@ -75,11 +73,11 @@ const exam = pkg.exam
     }
   : null;
 
-// "Weiter üben": another round in the same language and style, with other words (?mehr=1).
+// "Weiter üben": another round in the same language and mode, with other words.
 const moreUrl = (n: number) => {
-  const u = new URLSearchParams({ n: String(n), mehr: '1' });
-  if (pkg.lang) u.set('lang', pkg.lang);
-  if (modus) u.set('modus', modus);
+  const u = new URLSearchParams({ n: String(n) });
+  if (pkg?.lang) u.set('lang', pkg.lang);
+  if (style) u.set('modus', style === 'oral' ? 'muendlich' : 'mc');
   if (listId) u.set('list', listId);
   if (q.get('tag')) u.set('tag', q.get('tag')!);
   return `/k/${kid.id}/lernen?${u}`;
@@ -89,31 +87,25 @@ const withParams = (set: Record<string, string>) => {
   for (const [k, v] of Object.entries(set)) u.set(k, v);
   return `?${u}`;
 };
-// Direction choice (not for exam rounds: the exam decides).
-const choices = pkg.exam ? [] : choicesFor(new Set(pkg.allowed));
-const nativeName = cards[0] ? languageName(cards[0].direction === 'to_native' ? cards[0].answerLang : cards[0].promptLang) : 'Deutsch';
-// A round is a fixed number of answers (and at most ROUND_TIME_MS), not "until everything is right".
-// Practice test and warm-up: every test word once (up to the biggest round).
-const cap = pkg.examKind === 'probe' || pkg.examKind === 'warmup' ? Math.min(MAX_ROUND_SIZE, Math.max(1, cards.length)) : roundCap(size, kid.session_size);
-const tasks = Math.min(cards.length, cap);
+const tasks = pkg?.tasks ?? 0;
 const ROUND_MINUTES = Math.round(ROUND_TIME_MS / 60_000);
 const payload = {
   kidId: kid.id,
   kidName: kid.name,
-  style,
+  style: style ?? 'mc',
   cards,
   home: `/k/${kid.id}`,
   serverVoices: !!speech.synth,
-  oralUnavailable: modus === 'muendlich' && !oralReady,
+  practiceOnly: !!practice,
   // Reported to /api/rounds when the round is finished; the id makes retries harmless.
   round: {
     id: crypto.randomUUID(),
-    mode: pkg.exam ? 'exam' : pkg.extraRound ? 'extra' : 'learn',
+    mode: 'learn',
     listId: listId ?? null,
-    examId: pkg.exam?.id ?? null,
-    lang: pkg.lang,
+    examId: pkg?.exam?.id ?? null,
+    lang: pkg?.lang ?? null,
   },
-  roundSize: cap,
+  roundSize: tasks,
   explicit: size != null,
   exam,
 };
@@ -126,12 +118,15 @@ const payload = {
       <span id="counter" class="pill">0 / {tasks}</span>
     </header>
 
-    {style === null && cards.length > 0 && (
+    {style === null && (
       <section class="choose">
         <h1>Wie willst du üben?</h1>
         <div class="modes">
           <a class="mode-btn" href={withParams({ modus: 'schriftlich' })} data-modus="schriftlich">
-            <span class="icon">✏️</span><strong>Schriftlich</strong><span>Auf den Zettel schreiben, aufdecken, selbst prüfen</span>
+            <span class="icon">✏️</span><strong>Schriftlicher Test</strong><span>Zehn Wörter auf Papier, ein Foto – ich korrigiere</span>
+          </a>
+          <a class="mode-btn" href={withParams({ modus: 'mc' })} data-modus="mc">
+            <span class="icon">🧩</span><strong>Neue Wörter</strong><span>Kennenlernen und aus vier Antworten wählen</span>
           </a>
           {oralReady ? (
             <a class="mode-btn" href={withParams({ modus: 'muendlich' })} data-modus="muendlich">
@@ -146,28 +141,23 @@ const payload = {
       </section>
     )}
 
+    {oralBlocked && (
+      <section class="done">
+        <div class="trophy">🎤</div>
+        <h1>Mündlich geht hier gerade nicht</h1>
+        <p class="big">{!oralReady ? 'Das Prüfen der gesprochenen Antworten ist hier noch nicht eingerichtet.' : `Für ${foreignName} kann ich gesprochene Antworten noch nicht prüfen.`} Die Aufgabe bleibt offen.</p>
+        <a class="btn btn-big" href={`/k/${kid.id}`} data-back>Zurück</a>
+      </section>
+    )}
+
     {style !== null && cards.length > 0 && (
       <section id="intro" class="intro">
         <div class="intro-card">
-          <div class="intro-icon">{style === 'oral' ? '🎤' : '✏️'}</div>
+          <div class="intro-icon">{style === 'oral' ? '🎤' : '🧩'}</div>
           <h1>{title}</h1>
-          <p class="big">{tasks} {tasks === 1 ? 'Aufgabe' : 'Aufgaben'} · höchstens {ROUND_MINUTES} Minuten · {style === 'oral' ? 'mündlich' : 'schriftlich'}</p>
-          {choices.length > 1 && (
-            <div class="dirs" role="group" aria-label="Richtung">
-              {choices.map((c) => (
-                <a
-                  class={`chip dir${c === pkg.direction ? ' on' : ''}`}
-                  href={withParams({ richtung: directionParam(c) })}
-                  data-richtung={directionParam(c)}
-                  aria-current={c === pkg.direction ? 'true' : undefined}
-                  data-astro-history="replace"
-                >{directionLabel(c, nativeName, foreignName)}</a>
-              ))}
-            </div>
-          )}
-          {examMix && <p class="small muted">{examMix}. Die Testwörter werden gefragt wie im Test.</p>}
-          {pkg.examKind === 'probe' && <p class="small muted">Schreib alle Testwörter auf ein Blatt, wie morgen im Test. Danach deckst du auf und prüfst selbst.</p>}
-          {pkg.examKind === 'warmup' && <p class="small muted">Heute ist der Test. Diese Runde ist freiwillig – einmal alle Testwörter zum Aufwärmen.</p>}
+          <p class="big">{tasks} {tasks === 1 ? 'Aufgabe' : 'Aufgaben'} · höchstens {ROUND_MINUTES} Minuten · {style === 'oral' ? 'mündlich' : 'aus vier wählen'}</p>
+          {practice && <p class="small muted">Die Wörter aus deinem Test, die noch nicht saßen – nur zum Üben.</p>}
+          {examMix && <p class="small muted">{examMix}.</p>}
           {style === 'oral' && <p class="small muted">Das Mikrofon hört bei jedem Wort gleich zu. Sag die Lösung und tippe auf „Prüfen“.</p>}
         </div>
         <div class="actions">
@@ -215,10 +205,7 @@ const payload = {
 
       <div class="actions">
         <div id="ask" class="ask">
-          <p class="hint" id="hint">Schreib die Lösung auf deinen Zettel.</p>
-          <div class="row center" id="written-ask">
-            <button id="reveal" type="button" class="btn-big reveal">Aufdecken 👀</button>
-          </div>
+          <p class="hint" id="hint"></p>
           <div id="oral-ask" class="oral-ask" hidden>
             <div class="row center">
               <span id="rec-dot" class="rec-dot" aria-hidden="true"></span>
@@ -227,18 +214,11 @@ const payload = {
             <div class="row center">
               <button id="dunno" type="button" class="btn-ghost">🤷 Weiß ich nicht</button>
               <button id="record" type="button" class="btn-big record">✅ Prüfen</button>
-              <button id="self-check" type="button" class="btn-ghost" hidden>Selbst prüfen 👀</button>
+              <button id="skip" type="button" class="btn-ghost" hidden>Überspringen ⏭️</button>
             </div>
           </div>
           <p id="checking" class="hint checking" hidden>Ich höre mir das an … 👂</p>
           <div id="mc" class="mc" hidden></div>
-        </div>
-        <div id="written-grade" hidden>
-          <p class="hint strict" id="strict-hint" hidden>Nur richtig, wenn es genau so dasteht – mit Artikel und Akzenten.</p>
-          <div class="grades">
-            <button type="button" class="grade again" data-grade="again">❌<span>Falsch</span></button>
-            <button type="button" class="grade good" data-grade="good">✅<span>Richtig</span></button>
-          </div>
         </div>
         <div id="meet" class="meet" hidden>
           <p class="hint" id="meet-hint">Neues Wort! Hör es dir an und schreib es einmal ab.</p>
@@ -251,6 +231,25 @@ const payload = {
           <button type="button" id="override" class="btn-ghost"></button>
           <button type="button" id="next" class="btn-big next">Weiter ▶</button>
         </div>
+      </div>
+    </section>
+
+    <section id="mic-block" class="done" hidden>
+      <div class="trophy">🎤</div>
+      <h1>Das Mikrofon fehlt</h1>
+      <p id="mic-block-text" class="big"></p>
+      <details id="mic-help" class="mic-help" open>
+        <summary>So erlaubst du das Mikrofon</summary>
+        <ul>
+          <li><strong>iPad/iPhone (Safari):</strong> Tippe auf „aA“ links in der Adresszeile → Website-Einstellungen → Mikrofon → Erlauben. Oder: Einstellungen → Safari → Mikrofon.</li>
+          <li><strong>Android (Chrome):</strong> Tippe auf das Schloss links in der Adresszeile → Berechtigungen → Mikrofon → Zulassen.</li>
+          <li><strong>Computer:</strong> Klicke auf das Schloss bzw. das Mikrofon-Symbol in der Adresszeile und erlaube das Mikrofon.</li>
+        </ul>
+        <p class="small muted">Danach diese Seite neu laden.</p>
+      </details>
+      <div class="row center">
+        <a class="btn btn-ghost btn-big" href={`/k/${kid.id}`} data-back>Zurück</a>
+        <a class="btn btn-big" href={`${Astro.url.pathname}${Astro.url.search}`}>Nochmal versuchen</a>
       </div>
     </section>
 
@@ -282,10 +281,10 @@ const payload = {
       </details>
     </section>
 
-    <section id="empty" class="done" hidden={cards.length > 0}>
+    <section id="empty" class="done" hidden={cards.length > 0 || style === null || oralBlocked}>
       <div class="trophy">🎉</div>
-      <h1>Nichts zu tun!</h1>
-      <p class="big">Für heute ist alles gelernt.</p>
+      <h1>Hier gibt es gerade nichts</h1>
+      <p class="big">{style === 'mc' ? 'Alle Wörter kennst du schon – sie kommen im Test und mündlich dran.' : 'Noch keine Wörter, die du schon kannst. Lern erst die neuen Wörter kennen!'}</p>
       <a class="btn btn-big" href={`/k/${kid.id}`} data-back>Zurück</a>
     </section>
     <div id="offline" class="offline" hidden>Keine Verbindung – Antworten werden gespeichert und später übertragen.</div>
@@ -317,7 +316,6 @@ const payload = {
   .intro-card { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 0.6rem; }
   .intro-card h1 { margin: 0; }
   .intro-icon { font-size: 4rem; }
-  .dirs { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: center; }
   .chip { display: inline-flex; align-items: center; padding: 0.55rem 1rem; border: 2px solid var(--line); border-radius: 99px; font-weight: 700; text-decoration: none; color: var(--ink); background: white; min-height: 44px; }
   .chip.on { border-color: var(--c); background: color-mix(in srgb, var(--c) 18%, white); }
   .intro .actions { align-items: center; }
@@ -347,10 +345,8 @@ const payload = {
   .answer-box { display: flex; flex-direction: column; gap: 0.6rem; }
   .actions { flex: none; display: flex; flex-direction: column; gap: 0.5rem; align-items: stretch; }
   .ask { text-align: center; }
-  .hint.strict { font-size: 0.95rem; margin: 0 0 0.4rem; }
   .hint { text-align: center; color: var(--muted); font-size: 1.05rem; margin: 0.2rem 0 0.4rem; }
   .center { justify-content: center; text-align: center; }
-  .reveal { background: var(--c); min-width: min(14rem, 100%); font-size: 1.5rem; }
   .oral-ask { display: flex; flex-direction: column; align-items: stretch; gap: 0.5rem; }
   .record { background: var(--c); min-width: min(12rem, 60%); }
   .rec-dot { width: 14px; height: 14px; border-radius: 50%; background: var(--line); }
@@ -360,7 +356,9 @@ const payload = {
   .level span { display: block; height: 100%; width: 0; background: var(--good); transition: width 0.08s; }
   .checking { font-size: 1.2rem; font-weight: 650; }
   .verdict { text-align: center; font-size: 1.4rem; font-weight: 800; padding: 0.5rem; border-radius: 16px; color: white; flex: none; }
-  .verdict.good { background: var(--good); } .verdict.again { background: var(--again); }
+  .verdict.good { background: var(--good); } .verdict.again { background: var(--again); } .verdict.hard { background: var(--hard); }
+  .mic-help { text-align: left; max-width: 34rem; background: white; border: 2px solid var(--line); border-radius: 16px; padding: 0.7rem 1rem; }
+  .mic-help summary { font-weight: 700; cursor: pointer; }
   .oral-result { display: flex; flex-direction: column; gap: 0.5rem; }
   .heard { text-align: center; font-size: 1.1rem; margin: 0; }
   .pron { background: white; border: 2px solid var(--line); border-radius: 18px; padding: 0.6rem 0.9rem; }
@@ -370,10 +368,6 @@ const payload = {
   .pron-words { display: flex; flex-wrap: wrap; gap: 0.4rem; justify-content: center; margin-top: 0.5rem; font-size: 1.2rem; }
   .legend { text-align: center; margin: 0.4rem 0 0; }
   .comment { background: #eef2ff; border-radius: 16px; padding: 0.6rem 0.9rem; font-size: 1.1rem; margin: 0; text-align: center; }
-  .grades { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.7rem; }
-  .grade { flex-direction: column; min-height: clamp(72px, 14vh, 110px); font-size: 2rem; border-radius: 22px; color: white; }
-  .grade span { font-size: 1.05rem; }
-  .grade.again { background: var(--again); } .grade.good { background: var(--good); }
   /* One row: "War doch …" and "Weiter" side by side, so the feedback above keeps its room. */
   .oral-grade { display: flex; gap: 0.6rem; justify-content: center; align-items: stretch; flex-wrap: wrap; }
   .oral-grade #override { flex: none; padding-inline: 1rem; }

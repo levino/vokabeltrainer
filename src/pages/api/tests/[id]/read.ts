@@ -28,7 +28,7 @@ export const POST: APIRoute = async ({ request, params, locals, url }) => {
   if (!transcribe) return Response.json({ error: 'Das Lesen von Fotos ist gerade nicht eingerichtet.' }, { status: 503 });
   if (!(await claimTestRead(db(), test)))
     return Response.json(
-      { error: `Du hast schon ${MAX_TEST_READS} Fotos geschickt. Korrigiere den Test jetzt bitte selbst.`, final: true },
+      { error: `Du hast schon ${MAX_TEST_READS} Fotos geschickt. Mehr geht bei diesem Test nicht.`, final: true },
       { status: 429 },
     );
 

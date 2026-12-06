@@ -2,7 +2,7 @@ import type { SessionCard } from '../lib/db';
 import { type ExamItemState, examReadiness } from '../lib/exam';
 import { withAnswer } from '../lib/srs/days';
 import { languageName } from '../lib/langs';
-import { endRepeatCount, ROUND_TIME_MS } from '../lib/packages';
+import { endRepeatCount, MIN_ANSWERED_SHARE, ROUND_TIME_MS } from '../lib/packages';
 import type { PronLevel, SpokenVerdict, WordScore } from '../lib/speech';
 import { canSpeak, configureSpeech, speak, stopSpeaking } from './audio';
 import { reportRound } from './celebrate';
@@ -10,24 +10,26 @@ import { buzz } from './page';
 import { MicError, micOpen, micSupported, openMic, type Recording, releaseMic, startRecording } from './recorder';
 import { REPORT_CLOSED_EVENT, type ReportClosed } from './report';
 
-/** The kid's answer is binary: right (good) or wrong (again). Multiple
- * choice is graded "hard" when right (recognition only, src/lib/distractors.ts). */
+/** Every answer is checked by the app (plan section B): multiple choice, or
+ * spoken and checked by speech recognition – right (good), "fast richtig"
+ * (hard: a small slip, the correction is shown) or wrong (again). A right
+ * multiple-choice answer is graded "hard" (recognition only, distractors.ts). */
 type Grade = 'again' | 'hard' | 'good';
-type Style = 'written' | 'oral';
+type Style = 'mc' | 'oral';
 interface Payload {
   kidId: string;
   kidName: string;
-  /** Chosen practice style; null = the page shows the chooser (no script work). */
+  /** Mode of the round; null = the page shows the chooser (no script work). */
   style: Style | null;
   cards: SessionCard[];
   home: string;
   /** Azure TTS is set up; otherwise the browser's voice reads. */
   serverVoices: boolean;
-  /** "Mündlich" was asked for but speech recognition is not set up here. */
-  oralUnavailable: boolean;
+  /** Practice only (the wrong words after a written test): not reported as a round. */
+  practiceOnly: boolean;
   /** Reported to /api/rounds when the round is finished ("Heute zu tun"). */
   round: { id: string; mode: string; listId: string | null; examId: string | null; lang: string | null };
-  /** Answers in this round (right or wrong); see roundCap in src/lib/packages.ts. */
+  /** Tasks in this round (questions; a "Kennenlernen" card is no task). */
   roundSize: number;
   /** The kid chose the package size (then "Noch eine Runde" is offered). */
   explicit: boolean;
@@ -45,7 +47,7 @@ interface Answer {
   direction: string;
   grade: Grade;
   mode: 'learn' | 'practice';
-  style: Style | 'mc';
+  style: Style;
   at: number;
 }
 type SpokenResult = SpokenVerdict & { expected: string; lang: string };
@@ -166,6 +168,17 @@ export const start = (): (() => void) | void => {
   if (!data.style || !data.cards.length) return; // the mode chooser is plain links; nothing to learn: the empty screen
   configureSpeech({ serverVoices: data.serverVoices });
   const queue: QueueItem[] = data.cards.map((card) => ({ card, repeat: false }));
+  /** Time the page was visible since "Los geht's" (the time cap counts only that, audit §1.6). */
+  let visibleMs = 0;
+  let visibleSince: number | null = null;
+  const elapsed = () => visibleMs + (visibleSince != null ? Date.now() - visibleSince : 0);
+  const trackVisibility = () => {
+    if (document.visibilityState === 'visible') visibleSince ??= Date.now();
+    else if (visibleSince != null) {
+      visibleMs += Date.now() - visibleSince;
+      visibleSince = null;
+    }
+  };
   /** Cards answered wrong in the regular part, in answer order (for "Zum Schluss nochmal"). */
   const missed: SessionCard[] = [];
   /** First answer per card in this round (for the exam feedback). */
@@ -174,8 +187,7 @@ export const start = (): (() => void) | void => {
    * (right or wrong, at most roundSize) or ROUND_TIME_MS. Then the words
    * answered wrong come back once more at the end ("Zum Schluss nochmal",
    * see endRepeatCount); the rest is FSRS's job (src/lib/packages.ts). */
-  const total = Math.max(0, Math.min(data.roundSize || 10, queue.length));
-  queue.length = total;
+  const total = Math.max(0, Math.min(data.roundSize || 10, queue.filter((q) => !q.card.intro).length));
   let startedAt = Date.now();
   /** Answers in the regular part. */
   let attempts = 0;
@@ -186,8 +198,8 @@ export const start = (): (() => void) | void => {
   let praised = false;
   let current: QueueItem | null = null;
   let alive = true;
-  /** Oral mode for the rest of the round (switches off if the mic or the service fails). */
-  let oral = data.style === 'oral';
+  /** Oral round (spoken answers, checked by speech recognition). */
+  const oral = data.style === 'oral';
   /** This card is answered by speaking (its answer language can be recognised). */
   let cardOral = false;
   /** This card is multiple choice (a new word, src/lib/distractors.ts). */
@@ -226,8 +238,8 @@ export const start = (): (() => void) | void => {
       promptLang: c.promptLang,
       answer: c.answer,
       answerLang: c.answerLang,
-      style: cardOral ? 'oral' : 'written',
-      mode: current?.repeat || c.intro ? 'practice' : data.round.mode,
+      style: cardMc ? 'mc' : 'oral',
+      mode: current?.repeat || c.intro || c.practice ? 'practice' : data.round.mode,
       serverVoices: data.serverVoices,
       answerGiven: spoken?.heard ?? null,
       grade,
@@ -243,14 +255,28 @@ export const start = (): (() => void) | void => {
     $('notice').textContent = text ?? '';
     $('notice').hidden = !text;
   };
-  let sessionNotice: string | null = null;
-  if (data.oralUnavailable) sessionNotice = 'Mündlich üben ist hier noch nicht eingerichtet – heute schriftlich. ✏️';
-  if (oral && !micSupported()) {
-    oral = false;
-    sessionNotice = 'Dieses Gerät kann kein Mikrofon benutzen. Sag die Lösung laut und prüfe selbst. 👀';
-  }
-  /** Answers checked by speech recognition are oral; everything else written. */
-  const styleNow = (): Style | 'mc' => (cardMc ? 'mc' : cardOral ? 'oral' : 'written');
+  const sessionNotice: string | null = null;
+  /** No microphone: the oral round cannot be done here – a clear hint, the to-do stays open (plan section F). */
+  const blockMic = (reason: 'denied' | 'unsupported' | 'failed' | 'service') => {
+    cancelRecording();
+    releaseMic();
+    alive = false;
+    current = null;
+    cardEvent('shown');
+    for (const id of ['intro', 'stage', 'repeat-intro', 'done']) document.getElementById(id)?.setAttribute('hidden', '');
+    $('mic-block').hidden = false;
+    $('mic-block-text').textContent =
+      reason === 'service'
+        ? 'Das Prüfen der gesprochenen Antworten klappt gerade nicht. Versuch es später noch einmal – die Aufgabe bleibt offen.'
+        : reason === 'unsupported'
+          ? 'Dieses Gerät oder dieser Browser kann kein Mikrofon benutzen. Mündlich üben geht hier nicht – die Aufgabe bleibt offen.'
+          : reason === 'denied'
+            ? 'Ich darf das Mikrofon nicht benutzen. Erlaube es, dann geht es los – die Aufgabe bleibt so lange offen.'
+            : 'Das Mikrofon geht gerade nicht. Prüfe, ob es frei ist, und versuch es noch einmal – die Aufgabe bleibt offen.';
+    $('mic-help').hidden = reason === 'service';
+  };
+  /** Answers are multiple choice or spoken. */
+  const styleNow = (): Style => (cardMc ? 'mc' : 'oral');
 
   const foreignOf = (c: SessionCard) =>
     c.direction === 'to_native' ? { text: c.prompt, lang: c.promptLang } : { text: c.answer, lang: c.answerLang };
@@ -294,9 +320,9 @@ export const start = (): (() => void) | void => {
     busy = false;
     bestScore = null;
     praised = false;
-    // "Kennenlernen" cards are not asked: seen, heard, copied once.
+    // "Kennenlernen" cards are not asked: seen and heard once.
     cardMc = !!c.mc?.length && !c.intro;
-    cardOral = oral && canSpeak(c.answerLang) && !c.intro && !cardMc;
+    cardOral = oral && !c.intro && !cardMc;
     $('list-name').textContent = c.listName;
     $('new-badge').hidden = !c.isNew || current.repeat || !!c.intro;
     $('meet-badge').hidden = !c.intro;
@@ -313,24 +339,15 @@ export const start = (): (() => void) | void => {
     $('example').hidden = !c.example;
     $('notes').textContent = c.notes ?? '';
     $('notes').hidden = !c.notes;
-    notice(
-      sessionNotice ??
-        (oral && !cardOral ? `${languageName(c.answerLang)} kann ich nicht verstehen – sag es laut und prüfe selbst. 👀` : null),
-    );
-    $('hint').textContent = cardOral
-      ? `Sag die Lösung auf ${languageName(c.answerLang)} und tippe auf „Prüfen“.`
-      : oral
-        ? 'Sag die Lösung laut.'
-        : 'Schreib die Lösung auf deinen Zettel.';
-    $('written-ask').hidden = cardOral;
+    notice(sessionNotice);
+    $('hint').textContent = `Sag die Lösung auf ${languageName(c.answerLang)} und tippe auf „Prüfen“.`;
     $('oral-ask').hidden = !cardOral;
-    $('self-check').hidden = true;
+    $('skip').hidden = true;
     $('dunno').hidden = false;
     $('checking').hidden = true;
     $('hint').hidden = false;
     $('ask').hidden = false;
     $('answer-box').hidden = true;
-    $('written-grade').hidden = true;
     $('oral-grade').hidden = true;
     $('mc').hidden = true;
     $('mc-wrong').hidden = true;
@@ -340,6 +357,7 @@ export const start = (): (() => void) | void => {
     $('practice-result').hidden = true;
     $('pron').hidden = true;
     document.querySelector('.cardarea')?.scrollTo({ top: 0 });
+    $('extra-badge').hidden = !c.practice || current.repeat || !!c.intro;
     if (repeatPhase) {
       $('counter').textContent = `Nochmal: ${repeatPhase.done + 1}/${repeatPhase.total}`;
       $<HTMLSpanElement>('progress').style.width = '100%';
@@ -353,17 +371,7 @@ export const start = (): (() => void) | void => {
     pc.classList.add('enter');
     if (c.intro) return meet(c);
     if (cardMc) return askMc(c);
-    // Oral rounds: foreign → native is listening – the word is read out and
-    // shown only with the answer (if this device can read it out).
-    const listening = oral && c.direction === 'to_native' && canSpeak(c.promptLang);
-    if (listening) {
-      $('prompt').textContent = '👂';
-      $('hint').textContent = cardOral ? 'Hör gut zu und sag es auf Deutsch. Tippe dann auf „Prüfen“.' : 'Hör gut zu und sag es auf Deutsch.';
-    }
-    // New foreign words are read out once so the kid hears the pronunciation;
-    // the microphone starts listening after that.
-    const intro = (c.isNew || listening) && c.direction === 'to_native' ? speak(c.prompt, c.promptLang) : Promise.resolve();
-    if (cardOral) void intro.then(() => (current?.card === c ? listen(c) : undefined));
+    if (cardOral) void listen(c);
     cardEvent('shown');
   };
 
@@ -372,7 +380,7 @@ export const start = (): (() => void) | void => {
     $('ask').hidden = true;
     $('answer-box').hidden = false;
     $('meet').hidden = false;
-    $('meet-hint').textContent = oral ? 'Neues Wort! Hör gut zu und sprich es einmal nach.' : 'Neues Wort! Hör es dir an und schreib es einmal ab.';
+    $('meet-hint').textContent = 'Neues Wort! Hör gut zu und sprich es einmal nach.';
     $('hear-right').hidden = true;
     $('practice').hidden = true;
     void speak(c.prompt, c.promptLang);
@@ -382,13 +390,12 @@ export const start = (): (() => void) | void => {
    * "Richtig!", next card by itself (graded "hard"); wrong: red, the right one
    * green, the answer shown, "Weiter" (graded "again"). */
   const askMc = (c: SessionCard) => {
-    $('written-ask').hidden = true;
     $('oral-ask').hidden = true;
     $('hint').textContent = 'Tippe auf die richtige Antwort.';
     const box = $('mc');
     box.replaceChildren();
-    // Oral rounds: the options can be read out (without choosing them).
-    const readable = oral && canSpeak(c.answerLang);
+    // The options can be read out (without choosing them).
+    const readable = canSpeak(c.answerLang);
     (c.mc ?? []).forEach((text, i) => {
       const row = el('div', 'opt');
       const b = el('button', 'choice', text);
@@ -439,34 +446,30 @@ export const start = (): (() => void) | void => {
     cardEvent('revealed');
   };
 
-  /** Next after "Kennenlernen": one task, nothing is graded or sent. */
+  /** Next after "Kennenlernen": no task, nothing is graded or sent. */
   const meetDone = () => {
     if (!current?.card.intro || $('meet').hidden) return;
     stopSpeaking();
-    attempts++;
-    const timeUp = Date.now() - startedAt > ROUND_TIME_MS;
+    const timeUp = elapsed() > ROUND_TIME_MS;
     if (timeUp || !queue.length) {
       if (startRepeat(timeUp)) return;
     }
     show();
   };
 
-  /** Shows the answer. `spoken`: the oral result view (verdict, Weiter) instead of ❌/✅. */
-  const reveal = (spoken = false) => {
+  /** Shows the answer with the oral result view (verdict, Weiter). */
+  const reveal = () => {
     if (!current) return;
     cancelRecording();
     $('ask').hidden = true;
     $('answer-box').hidden = false;
-    $('written-grade').hidden = spoken;
-    $('oral-grade').hidden = !spoken;
-    $('oral-result').hidden = !spoken;
-    // Written rounds: the strict rule for self-checking.
-    $('strict-hint').hidden = spoken || data.style !== 'written';
+    $('oral-grade').hidden = false;
+    $('oral-result').hidden = false;
     const c = current.card;
     $('prompt').textContent = c.prompt;
     const f = foreignOf(c);
     $('hear-right').hidden = !canSpeak(f.lang);
-    $('practice').hidden = !(oral && canSpeak(f.lang));
+    $('practice').hidden = !canSpeak(f.lang);
     $('practice').textContent = '🗣️ Nochmal sprechen';
     cardEvent('revealed');
   };
@@ -480,9 +483,9 @@ export const start = (): (() => void) | void => {
       vocabId: c.vocabId,
       direction: c.direction,
       grade: g,
-      // The end repeat and receptive introductions are practice (only the first
-      // answer of a card in a round counts – due or not, see recordReview).
-      mode: current.repeat || c.intro ? 'practice' : 'learn',
+      // The end repeat, introductions and practice cards are practice (only the
+      // first answer of a card in a round counts – due or not, see recordReview).
+      mode: current.repeat || c.intro || c.practice ? 'practice' : 'learn',
       style: styleNow(),
       at: Date.now(),
     });
@@ -505,8 +508,8 @@ export const start = (): (() => void) | void => {
     if (g === 'again') {
       if (!c.intro && !missed.some((m) => `${m.vocabId}|${m.direction}` === key)) missed.push(c);
     } else firstTryGood++;
-    // Soft time cap: the card just answered was the last regular one.
-    const timeUp = Date.now() - startedAt > ROUND_TIME_MS;
+    // Soft time cap (visible time): the card just answered was the last regular one.
+    const timeUp = elapsed() > ROUND_TIME_MS;
     if (timeUp || !queue.length) {
       if (startRepeat(timeUp)) return;
     }
@@ -536,28 +539,34 @@ export const start = (): (() => void) | void => {
     const words = (n: number) => (n === 1 ? '1 Wort' : `${n} Wörter`);
     const hard = missed.length;
     const fixed = repeatPhase?.fixed ?? 0;
-    $('done-title').textContent = hard > attempts / 2 ? `Geschafft, ${data.kidName}! 💪` : `Super gemacht, ${data.kidName}!`;
-    $('done-text').textContent =
-      `${attempts} ${attempts === 1 ? 'Aufgabe' : 'Aufgaben'} geübt, ${words(firstTryGood)} gleich gewusst.` +
-      (fixed ? ` ${words(fixed)} beim zweiten Versuch richtig. 🎉` : '') +
-      (!hard ? ' Stark!' : fixed < hard ? ` Die schwierigen Wörter kommen bald wieder – so lernst du sie Schritt für Schritt.` : '');
+    // A round counts with at least half of its tasks answered (audit §1.6).
+    const enough = attempts >= Math.ceil(total * MIN_ANSWERED_SHARE);
+    $('done-title').textContent = !enough ? `Schon vorbei, ${data.kidName}?` : hard > attempts / 2 ? `Geschafft, ${data.kidName}! 💪` : `Super gemacht, ${data.kidName}!`;
+    $('done-text').textContent = !enough
+      ? `Du hast ${attempts} von ${total} Aufgaben gemacht. Die Runde zählt ab der Hälfte – die Aufgabe bleibt noch offen.`
+      : `${attempts} ${attempts === 1 ? 'Aufgabe' : 'Aufgaben'} geübt, ${words(firstTryGood)} gleich gewusst.` +
+        (fixed ? ` ${words(fixed)} beim zweiten Versuch richtig. 🎉` : '') +
+        (!hard ? ' Stark!' : fixed < hard ? ` Die schwierigen Wörter kommen bald wieder – so lernst du sie Schritt für Schritt.` : '');
     buzz([15, 60, 15]);
-    void reportRound({
-      kidId: data.kidId,
-      home: data.home,
-      mode: data.round.mode,
-      roundId: data.round.id,
-      listId: data.round.listId,
-      examId: data.round.examId,
-      lang: data.round.lang,
-      // An oral round that fell back to written counts as written.
-      style: oral ? 'oral' : 'written',
-      // Different cards answered (the end repeat shows the same cards again).
-      cards: attempts,
-      firstTryGood,
-      startedAt,
-      mount: $('done'),
-    });
+    trackVisibility();
+    if (enough && !data.practiceOnly)
+      void reportRound({
+        kidId: data.kidId,
+        home: data.home,
+        mode: data.round.mode,
+        roundId: data.round.id,
+        listId: data.round.listId,
+        examId: data.round.examId,
+        lang: data.round.lang,
+        style: data.style,
+        // Different cards answered (the end repeat shows the same cards again; introductions are no tasks).
+        cards: attempts,
+        tasks: total,
+        firstTryGood,
+        startedAt,
+        durationMs: elapsed(),
+        mount: $('done'),
+      });
     if (data.exam) {
       // Readiness with this round's first answers, by days like on the server
       // (a right answer on the day a word is met does not make it "sicher").
@@ -598,22 +607,8 @@ export const start = (): (() => void) | void => {
     setListening(false);
   }
 
-  /** No microphone: the rest of the round is checked by the kid herself. */
-  const micFailed = (e: unknown) => {
-    oral = false;
-    releaseMic();
-    sessionNotice =
-      e instanceof MicError && e.reason === 'denied'
-        ? 'Ich darf das Mikrofon nicht benutzen. Erlaube es in den Einstellungen des Browsers – bis dahin: sag es laut und prüfe selbst. 👀'
-        : 'Das Mikrofon geht gerade nicht. Sag die Lösung laut und prüfe selbst. 👀';
-    notice(sessionNotice);
-    if (!current || $('ask').hidden) return;
-    cardOral = false;
-    $('oral-ask').hidden = true;
-    $('written-ask').hidden = false;
-    $('hint').hidden = false;
-    $('hint').textContent = 'Sag die Lösung laut.';
-  };
+  /** No microphone: the oral round stops with a hint how to allow it; nothing is booked. */
+  const micFailed = (e: unknown) => blockMic(e instanceof MicError && e.reason === 'denied' ? 'denied' : 'failed');
 
   /** Starts listening for the current card (the stream stays open for the round). */
   async function listen(card: SessionCard) {
@@ -629,15 +624,25 @@ export const start = (): (() => void) | void => {
     }
   }
 
-  /** Recognition failed: listen again, or check yourself. */
+  /** Recognition failed: listen again (or "Weiß ich nicht" / skip the word). */
   const notUnderstood = (card: SessionCard, msg: string) => {
     $('checking').hidden = true;
     $('oral-ask').hidden = false;
     $('hint').hidden = false;
     $('hint').textContent = `${msg} Sag es noch mal und tippe auf „Prüfen“. 🎤`;
-    $('self-check').hidden = false;
+    $('skip').hidden = false;
     busy = false;
     void listen(card);
+  };
+  /** "Überspringen": the word is not checked and not counted (the service had trouble). */
+  const skip = () => {
+    if (!current || current.card.intro || busy) return;
+    cancelRecording();
+    stopSpeaking();
+    if (repeatPhase) repeatPhase.done++;
+    const timeUp = elapsed() > ROUND_TIME_MS;
+    if (!repeatPhase && (timeUp || !queue.length) && startRepeat(timeUp)) return;
+    show();
   };
 
   /** "Prüfen": stop listening, check the clip. */
@@ -662,26 +667,30 @@ export const start = (): (() => void) | void => {
     $('checking').hidden = true;
     if (!r.ok) {
       if (r.reason === 'nothing') return notUnderstood(card, 'Ich habe nichts verstanden.');
-      // The service is down or not set up: check yourself (for the rest of the round if not set up).
-      if (r.status === 503) {
-        oral = false;
-        releaseMic();
-      }
-      notice(`${r.error} Prüf selbst. 👀`);
-      return reveal(false);
+      // The service is not set up: no oral round here (the to-do stays open).
+      if (r.status === 503) return blockMic('service');
+      // A hiccup: say it again, or skip the word (not counted).
+      return notUnderstood(card, r.error);
     }
     showSpoken(card, r.result);
   };
 
-  const setVerdict = (g: Grade) => {
+  const setVerdict = (g: Grade, note?: string | null) => {
     decided = g;
     const v = $('verdict');
     v.hidden = false;
-    v.className = `verdict ${g}`;
-    const fixedNow = g === 'good' && !!current?.repeat;
-    v.textContent = fixedNow ? '✅ Jetzt sitzt es! 🎉' : g === 'good' ? '✅ Richtig!' : '❌ Nicht ganz.';
+    v.className = `verdict ${g === 'hard' ? 'hard' : g}`;
+    const fixedNow = g !== 'again' && !!current?.repeat;
+    v.textContent = fixedNow
+      ? '✅ Jetzt sitzt es! 🎉'
+      : g === 'good'
+        ? '✅ Richtig!'
+        : g === 'hard'
+          ? `🤏 Fast richtig!${note ? ` ${note}` : ''}`
+          : `❌ Nicht ganz.${note ? ` ${note}` : ''}`;
     praised = fixedNow;
-    $('override').textContent = g === 'good' ? 'War doch falsch' : 'War doch richtig ✅';
+    // The recogniser can mishear: the kid may correct it (Quizlet's "override").
+    $('override').textContent = g === 'again' ? 'War doch richtig ✅' : 'War doch falsch';
     cardEvent('answered');
   };
 
@@ -748,9 +757,9 @@ export const start = (): (() => void) | void => {
 
   function showSpoken(card: SessionCard, r: SpokenResult) {
     spoken = r;
-    if (r.correct && (r.level === 'green' || r.level === null)) return autoNext(card);
-    reveal(true);
-    setVerdict(r.correct ? 'good' : 'again');
+    if (r.correct && r.exact && (r.level === 'green' || r.level === null)) return autoNext(card);
+    reveal();
+    setVerdict(!r.correct ? 'again' : r.exact ? 'good' : 'hard', r.note);
     $('override').hidden = false;
     $('heard').textContent = `Ich habe „${r.heard}“ verstanden.`;
     renderPronunciation(r);
@@ -763,7 +772,7 @@ export const start = (): (() => void) | void => {
   /** "Weiß ich nicht": show the answer, counts as not known. */
   const dunno = () => {
     if (!current) return;
-    reveal(true);
+    reveal();
     decided = 'again';
     const v = $('verdict');
     v.hidden = false;
@@ -839,12 +848,15 @@ export const start = (): (() => void) | void => {
     $('intro').hidden = true;
     $('stage').hidden = false;
     startedAt = Date.now();
-    if (oral)
+    trackVisibility();
+    if (oral) {
+      if (!micSupported()) return blockMic('unsupported');
       try {
         await openMic();
       } catch (e) {
-        micFailed(e);
+        return micFailed(e);
       }
+    }
     if (alive) show();
   };
 
@@ -856,36 +868,20 @@ export const start = (): (() => void) | void => {
   const offs = [
     on('start', 'click', () => void begin()),
     on('repeat-go', 'click', continueRepeat),
-    on('reveal', 'click', () => {
-      reveal(false);
-      const c = current?.card;
-      if (c?.direction === 'to_foreign') void speak(c.answer, c.answerLang);
-    }),
-    on('self-check', 'click', () => {
-      cancelRecording();
-      reveal(false);
-    }),
+    on('skip', 'click', skip),
     on('record', 'click', () => void check()),
     on('dunno', 'click', dunno),
     on('practice', 'click', () => void practice()),
     on('speak-prompt', 'click', () => current && void speak(current.card.prompt, current.card.promptLang)),
     on('speak-answer', 'click', () => current && void speak(current.card.answer, current.card.answerLang)),
     on('hear-right', 'click', () => current && void speak(foreignOf(current.card).text, foreignOf(current.card).lang)),
-    on('override', 'click', () => decided && setVerdict(decided === 'good' ? 'again' : 'good')),
+    on('override', 'click', () => decided && setVerdict(decided === 'again' ? 'good' : 'again')),
     on('next', 'click', () => decided && grade(decided)),
     on('meet-next', 'click', meetDone),
     on('mc-next', 'click', () => {
       if (current?.card.mc) grade('again');
     }),
   ];
-  document.querySelectorAll<HTMLButtonElement>('.grade').forEach((b) => {
-    const fn = () => {
-      buzz(8);
-      grade(b.dataset.grade as Grade);
-    };
-    b.addEventListener('click', fn);
-    offs.push(() => b.removeEventListener('click', fn));
-  });
   // Ready: "Los geht's" can be tapped (disabled until the script runs).
   document.getElementById('start')?.removeAttribute('disabled');
   const onKey = (e: KeyboardEvent) => {
@@ -919,14 +915,9 @@ export const start = (): (() => void) | void => {
       return;
     }
     const asking = !$('ask').hidden;
-    if (asking && !$('written-ask').hidden && (e.key === ' ' || e.key === 'Enter')) {
-      e.preventDefault();
-      $('reveal').click();
-    } else if (asking && !$('oral-ask').hidden && e.key === 'Enter') {
+    if (asking && !$('oral-ask').hidden && e.key === 'Enter') {
       e.preventDefault();
       void check();
-    } else if (!asking && !$('written-grade').hidden && ['1', '2'].includes(e.key)) {
-      grade(e.key === '1' ? 'again' : 'good');
     } else if (!asking && !$('oral-grade').hidden && e.key === 'Enter') {
       e.preventDefault();
       if (decided) grade(decided);
@@ -942,6 +933,7 @@ export const start = (): (() => void) | void => {
     $('hint').textContent = 'Tippe auf „Zuhören“, dann sag die Lösung. 🎤';
   };
   const onVisible = () => {
+    if (visibleSince != null || visibleMs > 0) trackVisibility();
     if (document.visibilityState !== 'visible' || !cardOral || !current || $('ask').hidden || busy) return;
     waitForTap();
   };

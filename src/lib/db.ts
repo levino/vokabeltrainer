@@ -1,19 +1,20 @@
 import { newId } from './crypto';
 import { type DistractorGenerator, type DistractorSet, cleanDistractors, fallbackDistractors, MC_TO_GRADUATE, mcOptions } from './distractors';
-import { berlinDate, daysBetween, examDueAt, examIntroPace, type ExamItemState, examReadiness, examRoundKind, examWordsPerRound, isIsoDate, NO_NEW_BEFORE_EXAM_DAYS, type Readiness } from './exam';
-import { type DirectionChoice, effectiveChoice, mixDirections, productiveShare, receptiveSlots, withIntros } from './directions';
+import { berlinDate, daysBetween, examCoverage, examDueAt, type ExamItemState, examReadiness, isIsoDate, NO_NEW_BEFORE_EXAM_DAYS, type Readiness } from './exam';
+import { ASKED, mixDirections, withIntros } from './directions';
 import { languageName } from './langs';
-import { judgeAnswer } from './match';
-import { DEFAULT_ROUND_SIZE, type ExamCandidate, fillPackage, MAX_ROUND_SIZE, newWordBudget, NEW_WORDS_PER_ROUND, type PackageSize, TODO_ROUNDS_PER_DAY, pickExamWords, type RestCandidate, roundCap, roundRobin, seededRand } from './packages';
-import { buildDayPlan, type DayPlan, PLAN_VERSION, type PlanExamInput, type PlanLangInput, planSig } from './daily-plan';
-import { doneKey, type TodoLangInput } from './plan';
+import { judgeAnswer, type Verdict } from './match';
+import { DEFAULT_ROUND_SIZE, MAX_ROUND_SIZE, newWordBudget, NEW_WORDS_PER_ROUND, type PackageSize, TODO_ROUNDS_PER_DAY, pickKnownRound, pickMcRound, roundCap, roundCounts, roundRobin, seededRand, type WordCandidate } from './packages';
+import { buildDayPlan, type DayPlan, extendPlan, PLAN_VERSION, type PlanExamInput, type PlanLangInput, type PlanWord, requiredKeys } from './daily-plan';
+import { doneKey, sortTodos, TEST_MIN, TEST_WORDS, type TodoItem, type TodoLangInput } from './plan';
+import { voiceFor } from './voices';
 import {
   ALGORITHM,
   berlinDayStart,
   DAY,
+  dayGrade,
   dayLevel,
   type Grade,
-  GRADES,
   type Level,
   masteryOf,
   NO_PROGRESS,
@@ -49,8 +50,8 @@ export interface Kid {
   color: string;
   daily_new_limit: number;
   session_size: number;
-  /** Direction the kid wants to practise (start page); absent = mixed. */
-  practice_direction?: DirectionChoice;
+  /** Unused (there is no direction choice any more); kept for older data. */
+  practice_direction?: string | null;
 }
 export interface List {
   id: string;
@@ -347,11 +348,6 @@ export const updateKid = async (db: D1Database, kid: Kid, patch: KidInput) => {
 export const deleteKid = (db: D1Database, kid: Kid) => db.prepare('DELETE FROM kids WHERE id = ?').bind(kid.id).run();
 
 /** The kid's practice direction choice (start page): mixed | to_foreign | to_native. */
-export const setPracticeDirection = async (db: D1Database, kid: Kid, choice: DirectionChoice) => {
-  await db.prepare('UPDATE kids SET practice_direction = ? WHERE id = ?').bind(choice, kid.id).run();
-  return { ...kid, practice_direction: choice };
-};
-
 // ─────────────────────────────────── lists ──────────────────────────────────
 
 export { LANGUAGES, languageName } from './langs';
@@ -686,25 +682,32 @@ export const deleteVocab = async (db: D1Database, familyId: string, ids: string[
 
 // ──────────────────────────────── assignments ───────────────────────────────
 
-export const assignList = (db: D1Database, kid: Kid, list: List, direction: ListDirection = 'both') => {
-  if (!isListDirection(direction)) throw new UserError('Richtung muss to_native, to_foreign oder both sein.');
-  return db
+/** Assigns a list to a kid (or re-activates it). There is no direction any
+ * more (only native → foreign); the parameter is accepted and ignored for
+ * older callers. Extends today's plan (a new language or new words). */
+export const assignList = async (db: D1Database, kid: Kid, list: List, _direction?: ListDirection, t = now()) => {
+  const r = await db
     .prepare(
-      `INSERT INTO kid_lists (kid_id, list_id, direction, active, created_at) VALUES (?, ?, ?, 1, ?)
-       ON CONFLICT(kid_id, list_id) DO UPDATE SET direction = excluded.direction, active = 1`,
+      `INSERT INTO kid_lists (kid_id, list_id, direction, active, created_at) VALUES (?, ?, 'to_foreign', 1, ?)
+       ON CONFLICT(kid_id, list_id) DO UPDATE SET active = 1`,
     )
-    .bind(kid.id, list.id, direction, now())
+    .bind(kid.id, list.id, t)
     .run();
+  await extendTodaysPlan(db, kid, t);
+  return r;
 };
 
 export const unassignList = (db: D1Database, kid: Kid, list: List) =>
   db.prepare('DELETE FROM kid_lists WHERE kid_id = ? AND list_id = ?').bind(kid.id, list.id).run();
 
-export const setAssignmentActive = (db: D1Database, kid: Kid, list: List, active: boolean) =>
-  db
+export const setAssignmentActive = async (db: D1Database, kid: Kid, list: List, active: boolean, t = now()) => {
+  const r = await db
     .prepare('UPDATE kid_lists SET active = ? WHERE kid_id = ? AND list_id = ?')
     .bind(active ? 1 : 0, kid.id, list.id)
     .run();
+  if (active) await extendTodaysPlan(db, kid, t);
+  return r;
+};
 
 export const kidAssignments = async (db: D1Database, kidId: string) =>
   (
@@ -764,11 +767,6 @@ interface StateRow {
   last_good_day: string | null;
 }
 
-const GRADE_ORDER: readonly string[] = ['again', 'hard', 'good'];
-/** The weakest of some latest answers (again < hard < good); null = none. */
-const weakestGrade = (gs: (string | null)[]): Grade | null =>
-  (gs.filter((g): g is Grade => !!g).sort((a, b) => GRADE_ORDER.indexOf(a) - GRADE_ORDER.indexOf(b))[0] ?? null);
-
 /** The level of a stored card (dayLevel: by days with right answers). */
 const levelOfRow = (s: Pick<StateRow, 'last_grade' | 'good_days'> | null | undefined): Level =>
   s ? dayLevel({ last: (s.last_grade as Grade | null) ?? 'again', goodDays: s.good_days }) : 'new';
@@ -793,6 +791,9 @@ export interface SessionCard {
   intro?: boolean;
   /** Multiple choice (distractors.ts): the options, the answer among them. */
   mc?: string[];
+  /** Asked as practice (a known word in a multiple-choice round, the words of a
+   * finished written test): logged, does not touch the schedule. */
+  practice?: boolean;
 }
 
 const toCard = (r: CardRow, direction: Direction, isNew: boolean): SessionCard =>
@@ -824,7 +825,8 @@ const toCard = (r: CardRow, direction: Direction, isNew: boolean): SessionCard =
         isNew,
       };
 
-const directionsOf = (d: ListDirection): Direction[] => (d === 'both' ? ['to_native', 'to_foreign'] : [d]);
+/** Only native → foreign is asked (plan section A); stored list directions are ignored. */
+const directionsOf = (_d: ListDirection): Direction[] => [ASKED];
 
 /** The kid's card states. Words of an upcoming exam get the compressed
  * exam interval applied to due_at (see examDueAt in exam.ts). */
@@ -839,13 +841,14 @@ const loadStates = async (db: D1Database, kid: Kid, t: number) => {
       .all<StateRow>(),
     db
       .prepare(
-        `SELECT ev.vocab_id, ev.direction, MIN(e.date) AS date FROM exam_vocab ev JOIN exams e ON e.id = ev.exam_id
-         WHERE ${examForKidSql('e', '?1')} AND e.date >= ?2 GROUP BY ev.vocab_id, ev.direction`,
+        `SELECT ev.vocab_id, MIN(e.date) AS date FROM exam_vocab ev JOIN exams e ON e.id = ev.exam_id
+         WHERE ${examForKidSql('e', '?1')} AND e.date >= ?2 GROUP BY ev.vocab_id`,
       )
       .bind(kid.id, berlinDate(t))
-      .all<{ vocab_id: string; direction: Direction; date: string }>(),
+      .all<{ vocab_id: string; date: string }>(),
   ]);
-  const examDate = new Map(examWords.results.map((w) => [`${w.vocab_id}|${w.direction}`, w.date]));
+  // A test asks native → foreign (whatever older tests stored as direction).
+  const examDate = new Map(examWords.results.map((w) => [`${w.vocab_id}|${ASKED}`, w.date]));
   const byKey = new Map(
     states.results.map((s) => {
       const key = `${s.vocab_id}|${s.direction}`;
@@ -874,280 +877,195 @@ const loadKidCards = async (db: D1Database, kid: Kid, opts: { listId?: string; a
 };
 
 /** The words of an exam (whether or not their list is assigned), one row per
- * asked direction (list_direction = that direction). */
+ * word, asked native → foreign (older tests may have stored other directions). */
 const loadExamRows = async (db: D1Database, examId: string) =>
   (
     await db
       .prepare(
-        `SELECT v.id AS vocab_id, v.list_id, l.name AS list_name, v.foreign_text, v.native_text, v.example, v.notes,
-                l.foreign_lang, l.native_lang, ev.direction AS list_direction, v.position, l.created_at AS list_created
+        `SELECT DISTINCT v.id AS vocab_id, v.list_id, l.name AS list_name, v.foreign_text, v.native_text, v.example, v.notes,
+                l.foreign_lang, l.native_lang, 'to_foreign' AS list_direction, v.position, l.created_at AS list_created
          FROM exam_vocab ev JOIN vocab v ON v.id = ev.vocab_id JOIN lists l ON l.id = v.list_id
-         WHERE ev.exam_id = ? ORDER BY l.created_at, v.position, ev.direction DESC`,
+         WHERE ev.exam_id = ? ORDER BY l.created_at, v.position`,
       )
       .bind(examId)
       .all<CardRow & { list_direction: Direction }>()
   ).results;
 
-const loadExamCards = async (db: D1Database, kid: Kid, examId: string, t: number) => ({
-  rows: await loadExamRows(db, examId),
-  stateOf: await loadStates(db, kid, t),
-});
-
 /** Start of the kid's day (Germany). */
 const startOfToday = berlinDayStart;
 
+/** The three modes (plan section B). */
+export type RoundMode = 'mc' | 'oral' | 'written';
+
 export interface PackageOptions {
-  /** Explicitly chosen package size; null/undefined = the normal round (session size, no extras). */
+  /** Multiple choice ("neue Wörter") or oral; the written test is built by createTest. */
+  mode: Exclude<RoundMode, 'written'>;
+  /** Explicitly chosen package size; null/undefined = the kid's round size. */
   size?: PackageSize | null;
   /** Only this list (also when paused). */
   listId?: string;
-  /** Only lists of this foreign language. Without list/lang/exam the round
-   * takes one language (the one with the most due cards): one language per round. */
+  /** Only lists of this foreign language (without list/lang: the first language with known/new words). */
   lang?: string;
   /** Only words with this tag. */
   tag?: string;
-  /** A test is coming: its words get their share of the round (Testmischung,
-   * see examWordsPerRound), the rest is the normal vocabulary of its
-   * language; the day before (written) and on the test day all test words. */
-  examId?: string;
-  /** The kid's direction choice (default: the kid's saved choice, else mixed). */
-  direction?: DirectionChoice | null;
-  /** Practice style of the round: the productive share of "Gemischt" depends on it. */
-  style?: 'oral' | 'written' | null;
-  /** The kid asked for more ("Weiter üben", language shortcut): more new words per round. */
-  more?: boolean;
+  /** Multiple choice of exactly these words, as practice (after a written test). */
+  words?: string[];
 }
 
-/** Words (not cards) of one language the kid met for the first time today –
- * the new-word budget is per language. Words of the kid's tests (today or
- * later) do not count: introducing test words never uses up the budget of
- * the normal vocabulary. */
-const introducedOn = async (db: D1Database, kid: Kid, lang: string | null, t: number) =>
-  (
-    await db
-      .prepare(
-        `SELECT COUNT(*) AS n FROM (
-           SELECT cs.vocab_id FROM card_state cs JOIN vocab v ON v.id = cs.vocab_id JOIN lists l ON l.id = v.list_id
-           WHERE cs.kid_id = ?1 AND cs.direction NOT LIKE 'conj:%' AND (?3 IS NULL OR l.foreign_lang = ?3)
-             AND cs.vocab_id NOT IN (SELECT ev.vocab_id FROM exam_vocab ev JOIN exams e ON e.id = ev.exam_id WHERE ${examForKidSql('e', '?1')} AND e.date >= ?4)
-           GROUP BY cs.vocab_id HAVING MIN(cs.first_seen_at) >= ?2)`,
-      )
-      .bind(kid.id, startOfToday(t), lang, berlinDate(t))
-      .first<{ n: number }>()
-  )?.n ?? 0;
+/** An upcoming test of the kid with its words (one language or several). */
+interface UpcomingExam {
+  exam: Exam;
+  daysLeft: number;
+  rows: (CardRow & { list_direction: Direction })[];
+}
 
-const plusDays = (date: string, days: number) => new Date(Date.parse(`${date}T12:00:00Z`) + days * DAY).toISOString().slice(0, 10);
-
-/** Is a test of this language coming within NO_NEW_BEFORE_EXAM_DAYS (or today)? */
-const examSoonIn = async (db: D1Database, kid: Kid, lang: string, t: number) => {
+const upcomingExams = async (db: D1Database, kid: Kid, t: number): Promise<UpcomingExam[]> => {
   const today = berlinDate(t);
-  return !!(await db
-    .prepare(
-      `SELECT 1 FROM exams e JOIN exam_vocab ev ON ev.exam_id = e.id JOIN vocab v ON v.id = ev.vocab_id JOIN lists l ON l.id = v.list_id
-       WHERE ${examForKidSql('e', '?1')} AND e.date >= ?2 AND e.date <= ?3 AND l.foreign_lang = ?4 LIMIT 1`,
-    )
-    .bind(kid.id, today, plusDays(today, NO_NEW_BEFORE_EXAM_DAYS), lang)
-    .first());
+  const exams = (
+    await db.prepare(`SELECT * FROM exams e WHERE ${examForKidSql('e', '?1')} AND e.date >= ?2 ORDER BY e.date`).bind(kid.id, today).all<Exam>()
+  ).results;
+  return Promise.all(exams.map(async (exam) => ({ exam, daysLeft: daysBetween(today, exam.date), rows: await loadExamRows(db, exam.id) })));
 };
 
-/** Spreads `a` evenly into `b` (the test words into the rest of the round). */
-const interleave = <T>(a: T[], b: T[]): T[] => {
-  const out: T[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < a.length || j < b.length) {
-    if (i < a.length && (j >= b.length || i / a.length <= j / b.length)) out.push(a[i++]);
-    else out.push(b[j++]);
-  }
+/**
+ * Words past the multiple-choice phase ("known", asked freely): a free-recall
+ * answer native → foreign (written, oral, photo – also older answers), or the
+ * last MC_TO_GRADUATE multiple-choice answers in a row right. Repeats and
+ * practice answers do not count.
+ */
+export const knownWords = async (db: D1Database, kidId: string, ids: string[]) => {
+  const json = JSON.stringify([...new Set(ids)]);
+  if (!ids.length) return new Set<string>();
+  const [free, mc] = await Promise.all([
+    db
+      .prepare(
+        `SELECT DISTINCT vocab_id FROM reviews WHERE kid_id = ? AND direction = 'to_foreign' AND mode != 'practice'
+         AND COALESCE(style, 'written') != 'mc' AND vocab_id IN (SELECT value FROM json_each(?))`,
+      )
+      .bind(kidId, json)
+      .all<{ vocab_id: string }>(),
+    db
+      .prepare(
+        `SELECT vocab_id, grade FROM reviews WHERE kid_id = ? AND direction = 'to_foreign' AND mode != 'practice' AND style = 'mc'
+         AND vocab_id IN (SELECT value FROM json_each(?)) ORDER BY reviewed_at, id`,
+      )
+      .bind(kidId, json)
+      .all<{ vocab_id: string; grade: string }>(),
+  ]);
+  const out = new Set(free.results.map((r) => r.vocab_id));
+  const streak = new Map<string, number>();
+  for (const r of mc.results) streak.set(r.vocab_id, r.grade === 'again' ? 0 : (streak.get(r.vocab_id) ?? 0) + 1);
+  for (const [id, n] of streak) if (n >= MC_TO_GRADUATE) out.add(id);
   return out;
 };
 
 /**
- * Builds a learning package for a kid (rules in packages.ts): first the
- * test words' share if a test is coming, then every due card (most overdue
- * first), new words (round-robin over the lists) within the new-word budget,
- * and – for an explicitly chosen size – a weighted random pick of the other
- * words to fill it up. Never more cards than
- * the round has tasks. Directions (rules in directions.ts): "Gemischt" is
- * 100 % native → foreign in written rounds and 70 % in oral rounds, enforced
- * when the cards are selected; a new word gets an ungraded "Kennenlernen"
- * card first and its productive question a few cards later.
+ * The candidates of a round: the kid's words of one language (plus the words
+ * of its upcoming tests, assigned or not), one native → foreign card each,
+ * with what the selection rules need (packages.ts).
  */
-export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOptions = {}, t = now()) => {
-  const size = opts.size ?? null;
-  const style = opts.style ?? null;
-  const stateOf = await loadStates(db, kid, t);
-  let exam: Exam | null = null;
-  let examRows: (CardRow & { list_direction: Direction })[] = [];
-  let examDaysLeft: number | null = null;
-  let examKind: ReturnType<typeof examRoundKind> | null = null;
-  let rows: CardRow[];
-  if (opts.examId) {
-    exam = await getExamOfKid(db, kid, opts.examId);
-    examRows = await loadExamRows(db, exam.id);
-    examDaysLeft = daysBetween(berlinDate(t), exam.date);
-    examKind = examRoundKind(examDaysLeft, style);
-    if (opts.lang && examRows.some((r) => r.foreign_lang === opts.lang)) examRows = examRows.filter((r) => r.foreign_lang === opts.lang);
-    const examIds = new Set(examRows.map((r) => r.vocab_id));
-    rows =
-      examKind === 'mix'
-        ? (await loadKidCards(db, kid, { activeOnly: true, t })).rows.filter((r) => !examIds.has(r.vocab_id))
-        : [];
-  } else {
-    ({ rows } = await loadKidCards(db, kid, { listId: opts.listId, activeOnly: !opts.listId, t }));
-    const tagged = opts.tag
-      ? new Set(
-          (await db.prepare('SELECT vocab_id FROM vocab_tags WHERE tag_key = ?').bind(tagKey(opts.tag)).all<{ vocab_id: string }>()).results.map(
-            (r) => r.vocab_id,
-          ),
-        )
-      : null;
-    rows = rows.filter((r) => (!opts.lang || r.foreign_lang === opts.lang) && (!tagged || tagged.has(r.vocab_id)));
-  }
-  // One language per round: the test's language, else the language with the most due cards (then the first assigned).
-  const langs = [...new Set([...examRows, ...rows].map((r) => r.foreign_lang))];
-  const dueIn = (lang: string) =>
-    rows
-      .filter((r) => r.foreign_lang === lang)
-      .reduce((n, r) => n + directionsOf(r.list_direction).filter((d) => (stateOf(r.vocab_id, d)?.due_at ?? Infinity) <= t).length, 0);
-  const firstAssigned = (lang: string) => Math.min(...rows.filter((r) => r.foreign_lang === lang).map((r) => r.assigned_at ?? 0));
-  const lang = examRows.length
-    ? examRows[0].foreign_lang
-    : langs.length > 1
-      ? [...langs].sort((a, b) => dueIn(b) - dueIn(a) || firstAssigned(a) - firstAssigned(b))[0]
-      : (langs[0] ?? null);
-  if (lang) {
-    rows = rows.filter((r) => r.foreign_lang === lang);
-    examRows = examRows.filter((r) => r.foreign_lang === lang);
-  }
-
-  const allowed = new Set([...rows, ...examRows].flatMap((r) => directionsOf(r.list_direction)));
-  const choice: DirectionChoice = exam ? 'mixed' : effectiveChoice(opts.direction ?? kid.practice_direction ?? 'mixed', allowed);
-  const share =
-    choice === 'to_foreign' || !allowed.has('to_native') ? 1 : choice === 'to_native' || !allowed.has('to_foreign') ? 0 : productiveShare(style);
-  const n = roundCap(size, kid.session_size);
-  /** Seen in any direction (else a new word starts with "Kennenlernen"). */
-  const seen = (vocabId: string) => !!(stateOf(vocabId, 'to_foreign') || stateOf(vocabId, 'to_native'));
-  const cost = (c: SessionCard) => (c.direction === 'to_foreign' && c.isNew && !seen(c.vocabId) ? 2 : 1);
-  /** Latest time the word was on screen, any direction (also in-round repeats). */
-  const lastSeen = (vocabId: string) =>
-    Math.max(0, ...(['to_foreign', 'to_native'] as const).map((d) => stateOf(vocabId, d)).map((x) => x?.last_seen_at ?? x?.last_reviewed_at ?? 0)) || null;
-
-  // ── the test's words: one card per word, due → new → longest unpractised ──
-  let examCards: SessionCard[] = [];
-  let examTasks = 0;
-  if (exam) {
-    const byWord = new Map<string, (CardRow & { list_direction: Direction })[]>();
-    for (const r of examRows) byWord.set(r.vocab_id, [...(byWord.get(r.vocab_id) ?? []), r]);
-    const cands: ExamCandidate<SessionCard>[] = [...byWord.values()].map((rs) => {
-      const dirs = rs.map((r) => r.list_direction);
-      const st = (d: Direction) => stateOf(rs[0].vocab_id, d);
-      const due = dirs.filter((d) => (st(d)?.due_at ?? Infinity) <= t).sort((a, b) => st(a)!.due_at - st(b)!.due_at);
-      const last = (d: Direction) => st(d)?.last_seen_at ?? st(d)?.last_reviewed_at ?? -1;
-      // Written: productive whenever the test asks it; otherwise the due direction, else the one practised longest ago.
-      const d =
-        style !== 'oral' && dirs.includes('to_foreign')
-          ? 'to_foreign'
-          : (due[0] ?? (dirs.includes('to_foreign') && !st('to_foreign') ? 'to_foreign' : [...dirs].sort((a, b) => last(a) - last(b))[0]));
-      const s = st(d);
-      const card = toCard(rs.find((r) => r.list_direction === d)!, d, !s);
-      const states = dirs.map(st).filter((x): x is StateRow => !!x);
-      return {
-        card,
-        due: !!s && s.due_at <= t,
-        dueAt: s?.due_at ?? Infinity,
-        isNew: !s,
-        lastSeenAt: lastSeen(rs[0].vocab_id),
-        lastGrade: weakestGrade(states.map((x) => x.last_grade)),
-        mastery: Math.min(1, ...states.map((x) => masteryOf(x))),
-        cost: cost(card),
-      };
-    });
-    // Front-loading (daily-plan.ts): today's plan says which test words are introduced today.
-    const planned = examKind === 'mix' ? (await ensureDailyPlan(db, kid, t)).plan.langs.find((l) => l.exam?.id === exam!.id)?.exam?.introduce : undefined;
-    const stillNew = new Set(cands.filter((c) => c.isNew).map((c) => c.card.vocabId));
-    const minNew = planned ? planned.filter((id) => stillNew.has(id)).length : examIntroPace(stillNew.size, examDaysLeft!);
-    const pick = { now: t, todayStart: startOfToday(t), rng: seededRand(`exam|${kid.id}|${t}`) };
-    const picked =
-      examKind === 'mix'
-        ? pickExamWords(cands, Math.max(examWordsPerRound(examDaysLeft!, n), minNew), n, minNew, pick)
-        : pickExamWords(cands, Infinity, MAX_ROUND_SIZE, 0, pick);
-    examCards = picked.map((p) => (!p.due && !p.isNew ? { ...p.card, extra: true } : p.card));
-    examTasks = picked.reduce((sum, p) => sum + p.cost, 0);
-  }
-
-  // ── the normal vocabulary ("Fundus") ──
-  const due: { card: SessionCard; dueAt: number }[] = [];
-  const fresh: SessionCard[] = [];
-  const freshKnown: SessionCard[] = [];
-  const rest: RestCandidate<SessionCard>[] = [];
-  for (const r of rows) {
-    const dirs = directionsOf(r.list_direction).filter((d) => choice === 'mixed' || d === choice);
-    if (!seen(r.vocab_id)) {
-      // A new word: one card (productive if possible; the "Kennenlernen" card comes with it).
-      const d = dirs.includes('to_foreign') && share > 0 ? 'to_foreign' : dirs[0];
-      if (d) fresh.push(toCard(r, d, true));
-      continue;
-    }
-    for (const d of dirs) {
-      const s = stateOf(r.vocab_id, d);
-      if (!s) freshKnown.push(toCard(r, d, true));
-      else if (s.due_at <= t) due.push({ card: toCard(r, d, false), dueAt: s.due_at });
-      else rest.push({ card: toCard(r, d, false), lastGrade: s.last_grade as Grade | null, lastSeenAt: lastSeen(r.vocab_id), mastery: masteryOf(s) });
-    }
-  }
-  due.sort((a, b) => a.dueAt - b.dueAt);
-  // New words round-robin from the lists (newest assigned list first, see loadKidCards).
-  const freshInTurn = roundRobin(fresh, (c) => c.listId);
-  const fundTasks = exam ? (examKind === 'mix' ? Math.max(0, n - examTasks) : 0) : n;
-  const introducedToday = await introducedOn(db, kid, lang, t);
-  const examSoon = lang ? await examSoonIn(db, kid, lang, t) : false;
-  const filled = fillPackage({
-    due: due.map((d) => d.card),
-    fresh: freshInTurn,
-    freshKnown,
-    rest,
-    n: fundTasks,
-    extras: size != null,
-    share,
-    newBudget: newWordBudget({ examSoon, more: opts.more }),
-    newCost: cost,
-    // The receptive share holds for the whole round, test words included.
-    receptiveCap: receptiveSlots(exam ? n : fundTasks, share) - examCards.filter((c) => c.direction === 'to_native').length,
-    overflowNew: !examSoon,
-    todayStart: startOfToday(t),
-    now: t,
-    rng: seededRand(`round|${kid.id}|${t}`),
+export const loadWordCandidates = async (
+  db: D1Database,
+  kid: Kid,
+  opts: { listId?: string; lang?: string; tag?: string } = {},
+  t = now(),
+) => {
+  let { rows } = await loadKidCards(db, kid, { listId: opts.listId, activeOnly: !opts.listId, t });
+  const [stateOf, exams, tagged] = await Promise.all([
+    loadStates(db, kid, t),
+    upcomingExams(db, kid, t),
+    opts.tag
+      ? db
+          .prepare('SELECT vocab_id FROM vocab_tags WHERE tag_key = ?')
+          .bind(tagKey(opts.tag))
+          .all<{ vocab_id: string }>()
+          .then((r) => new Set(r.results.map((x) => x.vocab_id)))
+      : Promise.resolve(null),
+  ]);
+  if (tagged) rows = rows.filter((r) => tagged.has(r.vocab_id));
+  const examRows = opts.listId || opts.tag ? [] : exams.flatMap((e) => e.rows);
+  // One language per round: the asked one, else the first assigned (or the soonest test's).
+  const langs = [...new Set([...rows, ...examRows].map((r) => r.foreign_lang))];
+  const lang = opts.lang && langs.includes(opts.lang) ? opts.lang : opts.lang && !opts.listId ? null : (langs[0] ?? null);
+  const byWord = new Map<string, CardRow>();
+  for (const r of [...rows, ...examRows]) if (r.foreign_lang === lang && !byWord.has(r.vocab_id)) byWord.set(r.vocab_id, r);
+  const ids = [...byWord.keys()];
+  const known = await knownWords(db, kid.id, ids);
+  const examDays = new Map<string, number>();
+  for (const e of exams) for (const r of e.rows) if (!examDays.has(r.vocab_id)) examDays.set(r.vocab_id, e.daysLeft);
+  const seen = (id: string) => !!(stateOf(id, 'to_foreign') || stateOf(id, 'to_native'));
+  const cands: WordCandidate<SessionCard>[] = [...byWord.values()].map((r) => {
+    const s = stateOf(r.vocab_id, ASKED);
+    const isNew = !seen(r.vocab_id);
+    return {
+      card: toCard(r, ASKED, !s),
+      vocabId: r.vocab_id,
+      listId: r.list_id,
+      isNew,
+      known: known.has(r.vocab_id),
+      due: !!s && s.due_at <= t,
+      dueAt: s?.due_at ?? Infinity,
+      lastGrade: (s?.last_grade as Grade | null) ?? null,
+      lastSeenAt: s?.last_seen_at ?? s?.last_reviewed_at ?? null,
+      mastery: s ? masteryOf(s) : 0,
+      examDays: examDays.get(r.vocab_id) ?? null,
+      secure: levelOfRow(s) === 'secure',
+    };
   });
-  const fund = filled.cards.map(({ card, kind }) => (kind === 'extra' ? { ...card, extra: true } : card));
-  const rowOf = new Map([...rows, ...examRows].map((r) => [r.vocab_id, r]));
-  let cards = withIntros(interleave(examCards, fund), seen, (c) => toCard(rowOf.get(c.vocabId)!, 'to_native', true));
-  cards = mixDirections(cards, share);
-  // Multiple choice for words not yet answered right twice in a row in MC (not in the practice test on paper).
-  const mc = examKind === 'probe' ? { cards, missing: [] as string[] } : await withMultipleChoice(db, kid, cards, t);
-  cards = mc.cards;
+  // New words round-robin from the lists (newest assigned list first, see loadKidCards).
+  const order = new Map(roundRobin([...byWord.values()], (r) => r.list_id).map((r, i) => [r.vocab_id, i]));
+  cands.sort((a, b) => order.get(a.vocabId)! - order.get(b.vocabId)!);
+  return { lang, langs, cands, byWord, exams: exams.filter((e) => e.rows.some((r) => r.foreign_lang === lang)), seen };
+};
+
+/**
+ * Builds a round (rules in packages.ts): multiple choice (new words and words
+ * still in the MC phase, with a "Kennenlernen" card for new words) or oral
+ * (known words, native → foreign). Words of upcoming tests of the language
+ * take their share; never more cards than the round has tasks.
+ */
+export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOptions, t = now()) => {
+  const ctx = await loadWordCandidates(db, kid, { listId: opts.listId, lang: opts.lang, tag: opts.tag }, t);
+  const n = roundCap(opts.size ?? null, kid.session_size);
+  const pick = { now: t, todayStart: startOfToday(t), rng: seededRand(`round|${kid.id}|${t}`) };
+  let cards: SessionCard[];
+  let mcMissing: string[] = [];
+  if (opts.mode === 'mc') {
+    let picks: { cand: WordCandidate<SessionCard>; practice: boolean }[];
+    if (opts.words) {
+      const want = new Set(opts.words);
+      picks = ctx.cands.filter((c) => want.has(c.vocabId)).map((cand) => ({ cand, practice: true }));
+    } else {
+      const plan = ctx.lang ? (await ensureDailyPlan(db, kid, t)).plan : null;
+      const introduce = plan?.langs.find((l) => l.lang === ctx.lang)?.exams.flatMap((e) => e.introduce.map((w) => w.id)) ?? [];
+      const examSoon = ctx.exams.some((e) => e.daysLeft <= NO_NEW_BEFORE_EXAM_DAYS);
+      picks = pickMcRound(ctx.cands, n, { ...pick, introduce, newBudget: newWordBudget({ examSoon }), overflowNew: !examSoon });
+    }
+    const chosen = picks.map((p) => (p.practice ? { ...p.cand.card, practice: true } : p.cand.card));
+    const withIntro = withIntros(chosen, ctx.seen, (c) => toCard(ctx.byWord.get(c.vocabId)!, 'to_native', true));
+    const mc = await withMultipleChoice(db, withIntro, t, [...ctx.byWord.values()]);
+    mcMissing = mc.missing;
+    // A word without enough options cannot be asked here (no self-check): left out, with its introduction.
+    const asked = new Set(mc.cards.filter((c) => !c.intro && c.mc).map((c) => c.vocabId));
+    cards = mixDirections(mc.cards.filter((c) => asked.has(c.vocabId)));
+  } else {
+    cards = pickKnownRound(ctx.cands, n, pick).map((c) => c.card);
+  }
+  const examIds = new Set(ctx.exams.flatMap((e) => e.rows.map((r) => r.vocab_id)));
+  const next = ctx.exams[0] ?? null;
   return {
     cards,
-    dueTotal: due.length,
-    newAvailable: fresh.length,
-    newToday: introducedToday,
-    extraRound: !exam && filled.extraRound,
-    exam,
-    /** Test rounds: "mix" (test words + normal vocabulary), "probe" (practice test the day before: all test words) or "warmup" (test day). */
-    examKind,
-    examDaysLeft,
+    /** Tasks: the questions (a "Kennenlernen" card is no task). */
+    tasks: cards.filter((c) => !c.intro).length,
+    lang: ctx.lang,
+    langs: ctx.langs,
+    /** The nearest upcoming test of the language (feedback after the round). */
+    exam: next?.exam ?? null,
+    examDaysLeft: next?.daysLeft ?? null,
     /** Test words in this round. */
-    examWords: examCards.length,
-    /** The language of this round (null = no words), and all languages in scope. */
-    lang,
-    langs,
-    /** Directions the lists of this round allow, and the choice that applies. */
-    allowed: [...allowed],
-    direction: choice,
-    /** Productive share that applied. */
-    share,
+    examWords: cards.filter((c) => !c.intro && examIds.has(c.vocabId)).length,
     /** Words of MC cards without stored distractors yet (the page enqueues them). */
-    mcMissing: mc.missing,
+    mcMissing,
   };
 };
 
@@ -1186,67 +1104,30 @@ const validDistractors = (row: DistractorRow | undefined, v: { foreign_text: str
   return { toForeign: cleanDistractors(parse(row.to_foreign), v.foreign_text), toNative: cleanDistractors(parse(row.to_native), v.native_text) };
 };
 
-/**
- * MC state per card (word × direction): a never-asked card is multiple
- * choice; it stays MC until its last MC_TO_GRADUATE MC answers in a row were
- * right; any free-recall answer (written, oral, photo – also older answers)
- * means free recall. In-round repeats (practice) do not count.
- */
-export const mcCards = async (db: D1Database, kidId: string, keys: { vocabId: string; direction: Direction }[]) => {
-  const ids = [...new Set(keys.map((k) => k.vocabId))];
-  const rows = ids.length
-    ? (
-        await db
-          .prepare(
-            `SELECT vocab_id, direction, grade, style FROM reviews WHERE kid_id = ? AND mode != 'practice'
-             AND vocab_id IN (SELECT value FROM json_each(?)) ORDER BY reviewed_at, id`,
-          )
-          .bind(kidId, JSON.stringify(ids))
-          .all<{ vocab_id: string; direction: string; grade: string; style: string | null }>()
-      ).results
-    : [];
-  const out = new Set<string>();
-  for (const k of keys) {
-    const rs = rows.filter((r) => r.vocab_id === k.vocabId && r.direction === k.direction);
-    if (rs.some((r) => r.style !== 'mc')) continue;
-    let streak = 0;
-    for (const r of rs) streak = r.grade === 'again' ? 0 : streak + 1;
-    if (streak < MC_TO_GRADUATE) out.add(`${k.vocabId}|${k.direction}`);
-  }
-  return out;
-};
-
-/** Adds the MC options to the cards that are still multiple choice. */
-const withMultipleChoice = async (db: D1Database, kid: Kid, cards: SessionCard[], t: number) => {
+/** Adds the multiple-choice options to every question of a multiple-choice
+ * round. Options: stored distractors (Claude or parents), else other words of
+ * the same list, else of the language (`pool`). */
+const withMultipleChoice = async (db: D1Database, cards: SessionCard[], t: number, pool: CardRow[]) => {
   const asked = cards.filter((c) => !c.intro);
-  const isMc = await mcCards(db, kid.id, asked);
-  const mcList = asked.filter((c) => isMc.has(`${c.vocabId}|${c.direction}`));
-  if (!mcList.length) return { cards, missing: [] as string[] };
-  const listIds = [...new Set(mcList.map((c) => c.listId))];
-  const [pool, stored] = await Promise.all([
-    db
-      .prepare('SELECT id, list_id, foreign_text, native_text FROM vocab WHERE list_id IN (SELECT value FROM json_each(?))')
-      .bind(JSON.stringify(listIds))
-      .all<{ id: string; list_id: string; foreign_text: string; native_text: string }>()
-      .then((r) => r.results),
-    distractorRows(
-      db,
-      mcList.map((c) => c.vocabId),
-    ),
-  ]);
+  if (!asked.length) return { cards, missing: [] as string[] };
+  const stored = await distractorRows(
+    db,
+    asked.map((c) => c.vocabId),
+  );
   const missing = new Set<string>();
   const day = berlinDate(t);
   const out = cards.map((c) => {
-    if (c.intro || !isMc.has(`${c.vocabId}|${c.direction}`)) return c;
-    const word = pool.find((v) => v.id === c.vocabId);
+    if (c.intro) return c;
+    const word = pool.find((v) => v.vocab_id === c.vocabId);
     if (!word) return c;
     const valid = validDistractors(stored.get(c.vocabId), word);
     if (!valid) missing.add(c.vocabId);
     const side = c.direction === 'to_foreign' ? 'foreign' : 'native';
+    const sameList = pool.filter((v) => v.list_id === c.listId);
     const options = mcOptions(
       c.answer,
       (c.direction === 'to_foreign' ? valid?.toForeign : valid?.toNative) ?? [],
-      fallbackDistractors(word, pool.filter((v) => v.list_id === c.listId), side),
+      [...fallbackDistractors(word, sameList, side), ...fallbackDistractors(word, pool, side)],
       seededRand(`${c.vocabId}|${c.direction}|${day}`),
     );
     return options ? { ...c, mc: options } : c;
@@ -1341,16 +1222,17 @@ export const makeDistractors = async (db: D1Database, generate: DistractorGenera
   return 'made';
 };
 
-/** Today's normal round (size = the kid's session size, no extras). */
-export const buildSession = (db: D1Database, kid: Kid, t = now(), opts: PackageOptions = {}) => buildPackage(db, kid, opts, t);
+/** A round of the kid's round size (default: oral). */
+export const buildSession = (db: D1Database, kid: Kid, t = now(), opts: PackageOptions = { mode: 'oral' }) => buildPackage(db, kid, opts, t);
 
 /** reviews.mode, kept for the history: "learn" (a graded answer of a
  * round), "test" (a photographed written test), "practice" (an in-round
  * repeat or a "Kennenlernen" card), "extra" (older data and older clients:
  * a graded answer to a card that was not due – now the same as "learn"). */
 export type ReviewMode = 'learn' | 'practice' | 'test' | 'extra';
-/** How an answer was given (reviews.style): on paper and self-checked,
- * spoken and checked by speech recognition, or in a photographed test. */
+/** How an answer was given (reviews.style): multiple choice, spoken and
+ * checked by speech recognition, or in a photographed test – all checked by
+ * the app. "written" (on paper, self-checked) is from older rounds only. */
 export type PracticeStyle = 'written' | 'oral' | 'photo' | 'mc';
 export const PRACTICE_STYLES: readonly PracticeStyle[] = ['written', 'oral', 'photo', 'mc'];
 
@@ -1391,11 +1273,13 @@ export const recordReview = async (
       .bind(kid.id, v.id, input.direction)
       .first<{ algorithm: string; state: string; first_seen_at: number; last_grade: Grade | null; good_days: number; last_good_day: string | null }>();
     const next = reviewCard(stored, input.grade, t, stored?.first_seen_at ?? null);
+    // "Fast richtig" of free recall counts as right for the days and levels (FSRS still gets "Hard").
+    const counted = dayGrade(input.grade, style);
     const days = withAnswer(
       stored
         ? { last: stored.last_grade, introDay: berlinDate(stored.first_seen_at), goodDays: stored.good_days, lastGoodDay: stored.last_good_day }
         : NO_PROGRESS,
-      input.grade,
+      counted,
       t,
     );
     dueAt = next.dueAt;
@@ -1412,7 +1296,7 @@ export const recordReview = async (
              last_seen_at = MAX(COALESCE(card_state.last_seen_at, 0), excluded.last_seen_at),
              good_days = excluded.good_days, last_good_day = excluded.last_good_day`,
         )
-        .bind(kid.id, v.id, input.direction, ALGORITHM, next.state, next.dueAt, input.grade === 'again' ? 1 : 0, input.grade, t, days.goodDays, days.lastGoodDay),
+        .bind(kid.id, v.id, input.direction, ALGORITHM, next.state, next.dueAt, input.grade === 'again' ? 1 : 0, counted, t, days.goodDays, days.lastGoodDay),
     );
   }
   await db.batch(stmts);
@@ -1504,16 +1388,26 @@ export const kidProgress = async (db: D1Database, kid: Kid, t = now()) => {
       due,
     };
   });
-  const days = (
+  // Per German calendar day (hours are whole in every time zone offset of Germany).
+  const hours = (
     await db
       .prepare(
-        `SELECT CAST(reviewed_at / ?2 AS INTEGER) AS day, COUNT(*) AS n,
+        `SELECT CAST(reviewed_at / 3600000 AS INTEGER) AS h, COUNT(*) AS n,
                 SUM(CASE WHEN grade = 'good' THEN 1 ELSE 0 END) AS good
-         FROM reviews WHERE kid_id = ?1 AND reviewed_at >= ?3 GROUP BY day ORDER BY day DESC`,
+         FROM reviews WHERE kid_id = ?1 AND reviewed_at >= ?2 GROUP BY h`,
       )
-      .bind(kid.id, DAY, t - 60 * DAY)
-      .all<{ day: number; n: number; good: number }>()
+      .bind(kid.id, t - 60 * DAY)
+      .all<{ h: number; n: number; good: number }>()
   ).results;
+  const perDay = new Map<string, { day: string; n: number; good: number }>();
+  for (const r of hours) {
+    const day = berlinDate(r.h * 3_600_000 + 1_800_000);
+    const d = perDay.get(day) ?? { day, n: 0, good: 0 };
+    d.n += r.n;
+    d.good += r.good;
+    perDay.set(day, d);
+  }
+  const days = [...perDay.values()].sort((a, b) => b.day.localeCompare(a.day));
   // The streak ("Serie") is not here: it lives in gamification (streakOf / kidStreak).
   // "Heute": graded answers of the German day (no in-round repeats).
   const today = await db
@@ -1544,10 +1438,13 @@ export const kidProgress = async (db: D1Database, kid: Kid, t = now()) => {
 
 // ──────────────────────────────── written tests ───────────────────────────────
 
-/** "Test schreiben": the kid writes the answers to ~8 prompts on paper and
- * photographs the sheet; Claude transcribes it (src/lib/transcribe.ts), the
- * app grades it, the kid may overrule each grade, then it is saved. */
-export const TEST_SIZE = 8;
+/** The written test ("schriftlicher Test", plan section B): up to TEST_WORDS
+ * words the kid should know (past the multiple-choice phase, due first, test
+ * words of the next days first), all on one screen. The kid writes the
+ * answers on paper and takes one photo; Claude transcribes it
+ * (src/lib/transcribe.ts), the app checks every answer (match.ts): richtig,
+ * fast richtig (correction shown, FSRS "Hard") or falsch (FSRS "Again"). */
+export const TEST_SIZE = TEST_WORDS;
 
 export interface TestItem {
   n: number;
@@ -1563,17 +1460,21 @@ export interface ReadAnswer {
   number: number;
   text: string;
   legible: boolean;
+  /** The text is a correctly spelled real word of the language (transcribe.ts). */
+  realWord?: boolean;
 }
 export interface TestResult {
   n: number;
-  /** What was read on the photo; null when the kid corrected the test herself. */
+  /** What was read on the photo; null when nothing was read (older self-corrected tests). */
   read: string | null;
   legible: boolean | null;
-  /** The app's grade for `read` (good or again; old tests may hold "hard"); null without photo. */
+  /** The app's grade for `read`: good (richtig), hard (fast richtig), again (falsch). */
   auto: Grade | null;
-  /** `read` matched exactly; false = counted right despite a small slip (the UI shows the spelling). */
+  /** `read` matched exactly; false = "fast richtig" (the UI shows the spelling). */
   exact?: boolean;
-  /** Final grade (the kid may overrule `auto`, since reading can go wrong). */
+  /** Why fast richtig / falsch ("Der Artikel ist „la“."). */
+  note?: string | null;
+  /** Final grade (the kid may correct a misreading). */
   grade: Grade;
 }
 export type TestSource = 'photo' | 'self';
@@ -1588,79 +1489,24 @@ export interface Test {
   total: number;
   created_at: number;
   finished_at: number | null;
-  /** Set for a "Probetest" on the words of an exam. */
+  /** Older "Probetest" tests on the words of an exam. */
   exam_id: string | null;
 }
 type TestRow = Omit<Test, 'items' | 'results'> & { items: string; results: string | null };
 const toTest = (r: TestRow): Test => ({ ...r, items: JSON.parse(r.items), results: r.results ? JSON.parse(r.results) : null });
 
-export const GRADE_WORD: Record<Grade, string> = { good: 'richtig', hard: 'fast', again: 'falsch' };
+export const GRADE_WORD: Record<Grade, string> = { good: 'richtig', hard: 'fast richtig', again: 'falsch' };
 
-/** Picks up to `size` words from the kid's active lists for a written test,
- * preferring words the kid has already seen (random among them), then any.
- * One item per word; for lists learned in both directions one direction is
- * chosen – a direction the kid has already seen if possible. */
-export const createTest = async (
-  db: D1Database,
-  kid: Kid,
-  t = now(),
-  rand = Math.random,
-  size = TEST_SIZE,
-  /** "Probetest": only the words of this exam (in the exam's directions). */
-  examId?: string,
-) => {
-  let rows: CardRow[];
-  let stateOf: Awaited<ReturnType<typeof loadStates>>;
-  let directionsFor = (r: CardRow) => directionsOf(r.list_direction);
-  if (examId) {
-    const exam = await getExamOfKid(db, kid, examId);
-    const loaded = await loadExamCards(db, kid, exam.id, t);
-    const dirs = new Map<string, Direction[]>();
-    for (const r of loaded.rows) dirs.set(r.vocab_id, [...(dirs.get(r.vocab_id) ?? []), r.list_direction]);
-    rows = loaded.rows.filter((r, i) => loaded.rows.findIndex((x) => x.vocab_id === r.vocab_id) === i);
-    stateOf = loaded.stateOf;
-    directionsFor = (r) => dirs.get(r.vocab_id)!;
-  } else ({ rows, stateOf } = await loadKidCards(db, kid, { activeOnly: true, t }));
-  const pick = <T>(a: T[]) => a[Math.floor(rand() * a.length)];
-  const shuffle = <T>(a: T[]) => {
-    for (let i = a.length - 1; i > 0; i--) {
-      const j = Math.floor(rand() * (i + 1));
-      [a[i], a[j]] = [a[j], a[i]];
-    }
-    return a;
-  };
-  const seen: { r: CardRow; d: Direction }[] = [];
-  const unseen: { r: CardRow; d: Direction }[] = [];
-  for (const r of rows) {
-    const dirs = directionsFor(r);
-    const seenDirs = dirs.filter((d) => stateOf(r.vocab_id, d));
-    if (seenDirs.length) seen.push({ r, d: pick(seenDirs) });
-    // A new word is easier from the foreign side (that is also how learning introduces it).
-    else unseen.push({ r, d: dirs[0] });
-  }
-  const chosen = shuffle([...shuffle(seen), ...shuffle(unseen)].slice(0, size));
-  if (!chosen.length) throw new UserError('Dir wurden noch keine Vokabeln zugewiesen. Frag Mama oder Papa!');
-  const items: TestItem[] = chosen.map(({ r, d }, i) => {
-    const c = toCard(r, d, false);
-    return { n: i + 1, vocab_id: r.vocab_id, direction: d, prompt: c.prompt, expected: c.answer, lang: c.answerLang };
-  });
-  const test: Test = {
-    id: newId(),
-    kid_id: kid.id,
-    items,
-    results: null,
-    source: null,
-    reads: 0,
-    score: null,
-    total: items.length,
-    created_at: t,
-    finished_at: null,
-    exam_id: examId ?? null,
-  };
-  await db
-    .prepare('INSERT INTO tests (id, kid_id, items, total, created_at, exam_id) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind(test.id, kid.id, JSON.stringify(items), test.total, t, test.exam_id)
-    .run();
+/** Starts a written test in one language (`lang`; default: the first with known words). */
+export const createTest = async (db: D1Database, kid: Kid, opts: { lang?: string; n?: number } = {}, t = now()) => {
+  const ctx = await loadWordCandidates(db, kid, { lang: opts.lang }, t);
+  const n = Math.max(TEST_MIN, Math.min(MAX_ROUND_SIZE, opts.n ?? TEST_WORDS));
+  const picked = pickKnownRound(ctx.cands, n, { now: t, todayStart: startOfToday(t), rng: seededRand(`test|${kid.id}|${t}`) });
+  if (picked.length < TEST_MIN)
+    throw new UserError(`Für einen Test brauchst du mindestens ${TEST_MIN} Wörter, die du schon kannst. Übe erst die neuen Wörter!`);
+  const items: TestItem[] = picked.map(({ card: c }, i) => ({ n: i + 1, vocab_id: c.vocabId, direction: c.direction, prompt: c.prompt, expected: c.answer, lang: c.answerLang }));
+  const test: Test = { id: newId(), kid_id: kid.id, items, results: null, source: null, reads: 0, score: null, total: items.length, created_at: t, finished_at: null, exam_id: null };
+  await db.prepare('INSERT INTO tests (id, kid_id, items, total, created_at, exam_id) VALUES (?, ?, ?, ?, ?, NULL)').bind(test.id, kid.id, JSON.stringify(items), test.total, t).run();
   return test;
 };
 
@@ -1673,28 +1519,41 @@ export const getTest = async (db: D1Database, familyId: string, id: string) => {
   return toTest(row);
 };
 
-/** The kid's latest unfinished test from the last few hours, if any (so a
- * reload or a second tap does not throw away the sheet already written). */
-export const openTest = async (db: D1Database, kid: Kid, t = now()) => {
-  const row = await db
-    .prepare('SELECT * FROM tests WHERE kid_id = ? AND finished_at IS NULL AND created_at > ? ORDER BY created_at DESC LIMIT 1')
-    .bind(kid.id, t - 3 * 60 * 60 * 1000)
-    .first<TestRow>();
-  return row ? toTest(row) : null;
+/** The kid's latest unfinished test from the last few hours (optionally in
+ * one language), so a reload or a second tap does not throw away the sheet
+ * already written. */
+export const openTest = async (db: D1Database, kid: Kid, t = now(), lang?: string) => {
+  const rows = (
+    await db
+      .prepare('SELECT * FROM tests WHERE kid_id = ? AND finished_at IS NULL AND created_at > ? ORDER BY created_at DESC LIMIT 5')
+      .bind(kid.id, t - 3 * 60 * 60 * 1000)
+      .all<TestRow>()
+  ).results.map(toTest);
+  return rows.find((r) => !lang || r.items[0]?.lang === lang) ?? null;
 };
 
-/** Compares what was read with the expected answers – the same fuzzy match
- * as for spoken answers: articles, accents and a small typo are forgiven
- * (right, with the correct spelling shown), anything else is wrong. Missing
- * or unreadable answers count as wrong; the kid can overrule that. */
-export const gradeAnswers = (items: TestItem[], answers: ReadAnswer[]): TestResult[] =>
-  items.map((it) => {
+const VERDICT_GRADE: Record<Verdict, Grade> = { exact: 'good', close: 'hard', wrong: 'again' };
+
+/** Checks what was read against the expected answers (match.ts): richtig,
+ * fast richtig (a typo or accents; not when the reading is another real word
+ * – the reader says so, and other words of the test count as real words) or
+ * falsch. Missing or unreadable answers are wrong. */
+export const gradeAnswers = (items: TestItem[], answers: ReadAnswer[], otherWords: readonly string[] = []): TestResult[] => {
+  const words = new Set([...items.map((it) => it.expected), ...otherWords].map((w) => w.trim().toLowerCase()));
+  return items.map((it) => {
     const a = answers.find((x) => x.number === it.n);
     const text = a?.text.trim() ?? '';
-    const j = a?.legible && text ? judgeAnswer([text], it.expected) : { correct: false, exact: false };
-    const auto: Grade = j.correct ? 'good' : 'again';
-    return { n: it.n, read: text, legible: a ? a.legible : false, auto, exact: j.exact, grade: auto };
+    const j =
+      a?.legible && text
+        ? judgeAnswer([text], it.expected, {
+            lang: it.lang,
+            realWord: (r) => !!a.realWord || (words.has(r.trim().toLowerCase()) && r.trim().toLowerCase() !== it.expected.trim().toLowerCase()),
+          })
+        : null;
+    const auto: Grade = j ? VERDICT_GRADE[j.verdict] : 'again';
+    return { n: it.n, read: text, legible: a ? a.legible : false, auto, exact: j?.exact ?? false, note: j?.note ?? null, grade: auto };
   });
+};
 
 export const MAX_TEST_READS = 5;
 
@@ -1716,48 +1575,68 @@ export const saveTestReading = async (db: D1Database, test: Test, results: TestR
     .run();
 };
 
-/** Saves the final grades (one per item, in order) and feeds every answer
- * into the kid's schedule as a review with mode "test". Finishing twice is
- * harmless: the second call changes nothing. */
-export const finishTest = async (
-  db: D1Database,
-  kid: Kid,
-  test: Test,
-  input: { grades: Grade[]; source: TestSource },
-  t = now(),
-) => {
+/**
+ * Saves the app's grades of the read sheet and feeds every answer into the schedule as a review with mode
+ * "test" (fast richtig = "Hard"). The test is the written round of "Heute zu
+ * tun" in its language when at least half of the answers were written
+ * (roundCounts). Finishing twice is harmless: the second call changes nothing.
+ */
+export const finishTest = async (db: D1Database, kid: Kid, test: Test, _input: { grades?: Grade[]; source?: TestSource } = {}, t = now()) => {
   if (test.kid_id !== kid.id) throw new UserError('Dieser Test gehört einem anderen Kind.');
-  if (input.grades.length !== test.items.length || !input.grades.every((g) => GRADES.includes(g)))
-    throw new UserError('Bitte jede Antwort bewerten.');
-  const read = input.source === 'photo' && test.source === 'photo' ? (test.results ?? []) : [];
-  const results: TestResult[] = test.items.map((it, i) => {
+  if (test.source !== 'photo' || !test.results) throw new UserError('Mach erst ein Foto von deinem Zettel.');
+  const read = test.results;
+  // The app's grades of the read sheet count (no self-correction: a misreading is photographed again).
+  const results: TestResult[] = test.items.map((it) => {
     const r = read.find((x) => x.n === it.n);
-    return { n: it.n, read: r?.read ?? null, legible: r?.legible ?? null, auto: r?.auto ?? null, exact: r?.exact, grade: input.grades[i] };
+    return { n: it.n, read: r?.read ?? null, legible: r?.legible ?? null, auto: r?.auto ?? null, exact: r?.exact, note: r?.note ?? null, grade: r?.auto ?? 'again' };
   });
-  const score = results.filter((r) => r.grade === 'good').length;
+  const grades = results.map((r) => r.grade);
+  const score = results.filter((r) => r.grade !== 'again').length;
   const claimed = await db
-    .prepare('UPDATE tests SET results = ?, source = ?, score = ?, finished_at = ? WHERE id = ? AND finished_at IS NULL')
-    .bind(JSON.stringify(results), input.source, score, t, test.id)
+    .prepare("UPDATE tests SET results = ?, source = 'photo', score = ?, finished_at = ? WHERE id = ? AND finished_at IS NULL")
+    .bind(JSON.stringify(results), score, t, test.id)
     .run();
   if (!claimed.meta.changes) {
     const done = await getTestOfKid(db, kid, test.id);
-    return { score: done.score ?? 0, total: done.total, alreadyFinished: true };
+    return { score: done.score ?? 0, total: done.total, alreadyFinished: true, counted: false };
   }
   for (const [i, it] of test.items.entries()) {
     try {
-      await recordReview(db, kid, { vocabId: it.vocab_id, direction: it.direction, grade: input.grades[i], mode: 'test' }, t);
+      await recordReview(db, kid, { vocabId: it.vocab_id, direction: it.direction, grade: grades[i], mode: 'test', style: 'photo' }, t);
     } catch (e) {
       // The word was deleted meanwhile: the test result stays, the review is dropped.
       if (!(e instanceof UserError)) throw e;
     }
   }
-  return { score, total: test.total, alreadyFinished: false };
+  // The written round of the day: at least half of the answers written down.
+  const answered = results.filter((r) => r.read && r.read.trim()).length;
+  const lang = test.items[0]?.lang ?? null;
+  const counted = !!lang && roundCounts(answered, test.items.length);
+  if (counted) {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO rounds (id, kid_id, mode, cards, first_try_good, started_at, finished_at, list_id, exam_id, lang, style)
+         VALUES (?, ?, 'test', ?, ?, ?, ?, NULL, NULL, ?, 'written')`,
+      )
+      .bind(`test-${test.id}`, kid.id, test.items.length, score, test.created_at, t, lang)
+      .run();
+    await markRoundInPlan(db, kid, doneKey(lang!, 'written'), t);
+  }
+  return { score, total: test.total, alreadyFinished: false, counted, wrong: test.items.filter((_, i) => grades[i] === 'again').map((it) => it.vocab_id) };
 };
 
 const getTestOfKid = async (db: D1Database, kid: Kid, id: string) => {
   const row = await db.prepare('SELECT * FROM tests WHERE id = ? AND kid_id = ?').bind(id, kid.id).first<TestRow>();
   if (!row) throw new UserError('Diesen Test gibt es nicht.');
   return toTest(row);
+};
+
+/** Words answered wrong in a finished test of the kid (the practice round after it). */
+export const testWrongWords = async (db: D1Database, kid: Kid, id: string) => {
+  const test = await getTestOfKid(db, kid, id);
+  if (!test.finished_at || !test.results) return { test, words: [] as string[] };
+  const wrong = new Set(test.results.filter((r) => r.grade === 'again').map((r) => r.n));
+  return { test, words: test.items.filter((it) => wrong.has(it.n)).map((it) => it.vocab_id) };
 };
 
 /** Finished tests, newest first (parent area and MCP). */
@@ -1814,8 +1693,8 @@ export const isExamHidden = async (db: D1Database, kidId: string, examId: string
 /** Which words: a whole list, or – combinable – the words with any of some
  * tags plus explicit words (id, foreign or native text), minus words with an
  * excluded tag; a range of positions (1 = first word as list_vocab shows it)
- * narrows the list first. direction defaults to to_foreign (Deutsch →
- * Fremdsprache, as most school tests ask). */
+ * narrows the list first. Always asked Deutsch → Fremdsprache (`direction`
+ * is ignored, kept for older callers). */
 export interface ExamSelection {
   list: string;
   from?: number;
@@ -1893,17 +1772,13 @@ const resolveExamWords = async (db: D1Database, familyId: string, kid: Kid | nul
         .bind(kid.id, list.id)
         .first<{ direction: ListDirection }>()
     : null;
-  const direction = sel.direction ?? 'to_foreign';
-  if (!isListDirection(direction)) throw new UserError('Richtung muss to_native, to_foreign oder both sein.');
+  // A test asks native → foreign (plan section A); a given direction is ignored.
+  const direction: ListDirection = 'to_foreign';
   return { list, vocab: chosen, direction, assigned: !!assigned };
 };
 
-const examVocabStmts = (db: D1Database, examId: string, sel: { vocab: Vocab[]; direction: ListDirection }) =>
-  sel.vocab.flatMap((v) =>
-    directionsOf(sel.direction).map((d) =>
-      db.prepare('INSERT OR IGNORE INTO exam_vocab (exam_id, vocab_id, direction) VALUES (?, ?, ?)').bind(examId, v.id, d),
-    ),
-  );
+const examVocabStmts = (db: D1Database, examId: string, sel: { vocab: Vocab[] }) =>
+  sel.vocab.map((v) => db.prepare('INSERT OR IGNORE INTO exam_vocab (exam_id, vocab_id, direction) VALUES (?, ?, ?)').bind(examId, v.id, ASKED));
 
 const batchChunks = async (db: D1Database, stmts: D1PreparedStatement[]) => {
   for (let i = 0; i < stmts.length; i += 100) await db.batch(stmts.slice(i, i + 100));
@@ -1947,6 +1822,8 @@ export const createExam = async (
     .bind(exam.id, exam.family_id, exam.class_id, exam.kid_id, exam.name, exam.date, exam.created_at)
     .run();
   await batchChunks(db, examVocabStmts(db, exam.id, sel));
+  // Today's plan gets the test (and its language, if new) – nothing is removed.
+  if (kid && !classId) await extendTodaysPlan(db, kid, t);
   return { exam, ...sel };
 };
 
@@ -1990,23 +1867,20 @@ const examCutoff = (date: string) => Date.parse(`${date}T12:00:00Z`);
 export const examItemStates = async (db: D1Database, exam: Exam, kidId: string, t = now()): Promise<ExamItemState[]> => {
   const upcoming = exam.date >= berlinDate(t);
   const [items, answers] = await Promise.all([
-    db.prepare('SELECT vocab_id, direction FROM exam_vocab WHERE exam_id = ?').bind(exam.id).all<{ vocab_id: string; direction: string }>(),
+    db.prepare('SELECT DISTINCT vocab_id FROM exam_vocab WHERE exam_id = ?').bind(exam.id).all<{ vocab_id: string }>(),
     db
       .prepare(
-        `SELECT r.vocab_id, r.direction, r.grade, r.reviewed_at FROM reviews r
-         WHERE r.kid_id = ?1 AND r.mode != 'practice' AND r.reviewed_at <= ?2
-           AND EXISTS (SELECT 1 FROM exam_vocab ev WHERE ev.exam_id = ?3 AND ev.vocab_id = r.vocab_id AND ev.direction = r.direction)
+        `SELECT r.vocab_id, r.grade, r.style, r.reviewed_at FROM reviews r
+         WHERE r.kid_id = ?1 AND r.mode != 'practice' AND r.direction = 'to_foreign' AND r.reviewed_at <= ?2
+           AND EXISTS (SELECT 1 FROM exam_vocab ev WHERE ev.exam_id = ?3 AND ev.vocab_id = r.vocab_id)
          ORDER BY r.reviewed_at, r.id`,
       )
       .bind(kidId, upcoming ? t : Math.min(t, examCutoff(exam.date)), exam.id)
-      .all<{ vocab_id: string; direction: string; grade: Grade; reviewed_at: number }>(),
+      .all<{ vocab_id: string; grade: Grade; style: string | null; reviewed_at: number }>(),
   ]);
-  const byCard = new Map<string, { grade: Grade; at: number }[]>();
-  for (const a of answers.results) {
-    const key = `${a.vocab_id}|${a.direction}`;
-    byCard.set(key, [...(byCard.get(key) ?? []), { grade: a.grade, at: a.reviewed_at }]);
-  }
-  return items.results.map((r) => ({ vocabId: r.vocab_id, direction: r.direction, ...progressOf(byCard.get(`${r.vocab_id}|${r.direction}`) ?? []) }));
+  const byWord = new Map<string, { grade: Grade; at: number }[]>();
+  for (const a of answers.results) byWord.set(a.vocab_id, [...(byWord.get(a.vocab_id) ?? []), { grade: dayGrade(a.grade, a.style), at: a.reviewed_at }]);
+  return items.results.map((r) => ({ vocabId: r.vocab_id, direction: ASKED, ...progressOf(byWord.get(r.vocab_id) ?? []) }));
 };
 
 export interface ExamInfo {
@@ -2014,11 +1888,13 @@ export interface ExamInfo {
   /** Days until the exam (0 = today, negative = over). */
   daysLeft: number;
   lists: { id: string; name: string; foreign_lang: string }[];
-  /** Directions asked in the test. */
+  /** Directions asked in the test (always native → foreign now). */
   directions: Direction[];
   readiness: Readiness;
   /** Hidden by the parents for this kid (only with includeHidden). */
   hidden: boolean;
+  /** Can the words never practised be introduced in time (at most 10 a day)? For the parents' warning. */
+  coverage: ReturnType<typeof examCoverage>;
 }
 
 /** The kid's exams (own and class tests; upcoming only unless includePast), with the kid's readiness.
@@ -2056,9 +1932,10 @@ export const kidExams = async (
         exam,
         daysLeft,
         lists: lists.results,
-        directions: [...new Set(items.map((i) => i.direction as Direction))],
+        directions: [ASKED],
         readiness: examReadiness(items, exam.date, daysLeft >= 0 ? daysLeft : null),
         hidden: !!hidden,
+        coverage: examCoverage(items.filter((i) => !i.last).length, daysLeft),
       };
     }),
   );
@@ -2093,8 +1970,9 @@ export const examWords = async (db: D1Database, examId: string) =>
 
 
 // ─────────────────────────── rounds and today's to-dos ───────────────────────────
-// Rounds are stored by the gamification store (recordRound, POST /api/rounds),
-// one table for points and for "Heute zu tun".
+// Rounds are stored by the gamification store (recordRound, POST /api/rounds)
+// and by finishTest, one table for points and for "Heute zu tun"; each
+// finished round is also recorded into the day's plan (daily_plans.done).
 
 export interface RoundRow {
   id: string;
@@ -2126,10 +2004,12 @@ export const roundsToday = async (db: D1Database, kidId: string, t = now()) => {
   return { total: rounds.length, done: roundDoneKeys(rounds), rounds };
 };
 
-/** The languages the kid learns (active lists with words), in assignment order, with their numbers. */
-export const kidLanguages = async (db: D1Database, kid: Kid, t = now()): Promise<TodoLangInput[]> => {
-  const [assignments, { rows, stateOf }, last] = await Promise.all([
-    kidAssignments(db, kid.id),
+/** Languages the speech recogniser knows (oral rounds). */
+export const oralLang = (lang: string) => !!voiceFor(lang);
+
+/** The languages the kid learns (active lists with words), newest assignment first, with their numbers. */
+export const kidLanguages = async (db: D1Database, kid: Kid, t = now()): Promise<(TodoLangInput & { fresh: PlanWord[] })[]> => {
+  const [{ rows, stateOf }, last, exams] = await Promise.all([
     loadKidCards(db, kid, { activeOnly: true, t }),
     db
       .prepare(
@@ -2138,84 +2018,132 @@ export const kidLanguages = async (db: D1Database, kid: Kid, t = now()): Promise
       )
       .bind(kid.id)
       .all<{ lang: string; at: number }>(),
+    upcomingExams(db, kid, t),
   ]);
   const lastAt = new Map(last.results.map((r) => [r.lang, r.at]));
-  const byLang = new Map<string, TodoLangInput>();
-  for (const a of assignments.filter((x) => x.active)) {
-    const lang = rows.find((r) => r.list_id === a.list_id)?.foreign_lang;
-    if (!lang) continue;
-    const l = byLang.get(lang) ?? { lang, name: languageName(lang), cards: 0, due: 0, fresh: 0, lastPracticedAt: lastAt.get(lang) ?? null };
-    for (const r of rows.filter((x) => x.list_id === a.list_id))
-      for (const d of directionsOf(a.direction)) {
-        const s = stateOf(r.vocab_id, d);
-        l.cards++;
-        if (!s) l.fresh++;
-        else if (s.due_at <= t) l.due++;
-      }
-    byLang.set(lang, l);
+  const examWordIds = new Set(exams.flatMap((e) => e.rows.map((r) => r.vocab_id)));
+  const allRows = [...rows, ...exams.flatMap((e) => e.rows)];
+  const known = await knownWords(db, kid.id, allRows.map((r) => r.vocab_id));
+  const seen = (id: string) => !!(stateOf(id, 'to_foreign') || stateOf(id, 'to_native'));
+  const byLang = new Map<string, TodoLangInput & { fresh: PlanWord[]; ids: Set<string> }>();
+  for (const r of roundRobin(rows, (x) => x.list_id)) {
+    const l = byLang.get(r.foreign_lang) ?? { lang: r.foreign_lang, name: languageName(r.foreign_lang), words: 0, known: 0, due: 0, mcOpen: 0, lastPracticedAt: lastAt.get(r.foreign_lang) ?? null, fresh: [], ids: new Set<string>() };
+    byLang.set(r.foreign_lang, l);
+    if (l.ids.has(r.vocab_id)) continue;
+    l.ids.add(r.vocab_id);
+    l.words++;
+    const s = stateOf(r.vocab_id, ASKED);
+    if (known.has(r.vocab_id)) {
+      l.known++;
+      if (s && s.due_at <= t) l.due++;
+    } else l.mcOpen++;
+    if (!seen(r.vocab_id) && !examWordIds.has(r.vocab_id)) l.fresh.push({ id: r.vocab_id, foreign: r.foreign_text, native: r.native_text });
   }
-  return [...byLang.values()];
+  // Words of upcoming tests count too (also when their list is not assigned).
+  for (const e of exams)
+    for (const r of e.rows) {
+      const l = byLang.get(r.foreign_lang);
+      if (!l || l.ids.has(r.vocab_id)) continue;
+      l.ids.add(r.vocab_id);
+      if (known.has(r.vocab_id)) l.known++;
+      else l.mcOpen++;
+    }
+  return [...byLang.values()].map(({ ids: _ids, ...l }) => l);
 };
 
 /** Inputs of the day plan: languages with their new words, upcoming tests with their words not introduced yet. */
 const planInputs = async (db: D1Database, kid: Kid, t: number) => {
-  const [langs, exams, { rows, stateOf }] = await Promise.all([kidLanguages(db, kid, t), kidExams(db, kid, { t }), loadKidCards(db, kid, { activeOnly: true, t })]);
-  const seen = (id: string) => !!(stateOf(id, 'to_foreign') || stateOf(id, 'to_native'));
-  const examInputs: PlanExamInput[] = await Promise.all(
-    exams.map(async (e) => {
-      const ids = new Set<string>();
-      const unintroduced: { lang: string; vocabId: string }[] = [];
-      for (const r of await loadExamRows(db, e.exam.id))
-        if (!ids.has(r.vocab_id)) {
-          ids.add(r.vocab_id);
-          if (!seen(r.vocab_id)) unintroduced.push({ lang: r.foreign_lang, vocabId: r.vocab_id });
-        }
-      return { id: e.exam.id, name: e.exam.name, date: e.exam.date, daysLeft: e.daysLeft, langs: [...new Set(e.lists.map((l) => l.foreign_lang))], unintroduced };
-    }),
-  );
-  const examWordIds = new Set(examInputs.flatMap((e) => e.unintroduced.map((u) => u.vocabId)));
-  const planLangs: PlanLangInput[] = langs.map((l) => ({
-    ...l,
-    // Same order as the rounds take them: round-robin over the lists, newest assigned first.
-    freshWords: [
-      ...new Set(
-        roundRobin(
-          rows.filter((r) => r.foreign_lang === l.lang && !seen(r.vocab_id) && !examWordIds.has(r.vocab_id)),
-          (r) => r.list_id,
-        ).map((r) => r.vocab_id),
-      ),
-    ],
+  const [langs, exams, states] = await Promise.all([kidLanguages(db, kid, t), upcomingExams(db, kid, t), loadStates(db, kid, t)]);
+  const seen = (id: string) => !!(states(id, 'to_foreign') || states(id, 'to_native'));
+  const examInputs: PlanExamInput[] = exams.map((e) => ({
+    id: e.exam.id,
+    name: e.exam.name,
+    date: e.exam.date,
+    daysLeft: e.daysLeft,
+    langs: [...new Set(e.rows.map((r) => r.foreign_lang))],
+    unintroduced: e.rows.filter((r) => !seen(r.vocab_id)).map((r) => ({ lang: r.foreign_lang, word: { id: r.vocab_id, foreign: r.foreign_text, native: r.native_text } })),
   }));
-  return { langs, exams, planLangs, examInputs };
+  // A language only a test brings in (its list is not assigned): its test words.
+  for (const e of examInputs)
+    for (const lang of e.langs)
+      if (!langs.some((l) => l.lang === lang)) {
+        const ids = [...new Set(exams.flatMap((x) => x.rows).filter((r) => r.foreign_lang === lang).map((r) => r.vocab_id))];
+        const known = await knownWords(db, kid.id, ids);
+        langs.push({ lang, name: languageName(lang), words: 0, known: known.size, due: 0, mcOpen: ids.length - known.size, lastPracticedAt: null, fresh: [] });
+      }
+  const planLangs: PlanLangInput[] = langs.map(({ fresh, ...l }) => ({ ...l, freshWords: fresh }));
+  return { planLangs, examInputs };
 };
 
+type PlanRow = { plan: string; done: string | null };
+const parsePlan = (row: PlanRow | null): DayPlan | null => {
+  try {
+    const p = row ? (JSON.parse(row.plan) as DayPlan) : null;
+    return p && p.version === PLAN_VERSION ? p : null;
+  } catch {
+    return null;
+  }
+};
+
+const storePlan = (db: D1Database, kid: Kid, plan: DayPlan, t: number) =>
+  db
+    .prepare(
+      `INSERT INTO daily_plans (kid_id, date, plan, created_at, required, done) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE((SELECT done FROM daily_plans WHERE kid_id = ?1 AND date = ?2), '[]'))
+       ON CONFLICT(kid_id, date) DO UPDATE SET plan = excluded.plan, required = excluded.required`,
+    )
+    .bind(kid.id, plan.date, JSON.stringify(plan), t, JSON.stringify(requiredKeys(plan)))
+    .run();
+
 /**
- * Today's plan (daily-plan.ts): read from daily_plans; built and stored if
- * missing, from an older version or stale (lists, languages or tests changed).
- * Idempotent: the cron trigger and the app use the same function.
+ * The kid's plan of the German day of t (daily-plan.ts): read from
+ * daily_plans; if there is none (cron missed the kid, new kid) or only an
+ * older version, it is built now and stored. Once stored it stays: lists or
+ * tests changed during the day only extend it (extendTodaysPlan).
  */
 export const ensureDailyPlan = async (db: D1Database, kid: Kid, t = now()) => {
   const date = berlinDate(t);
-  const inputs = await planInputs(db, kid, t);
-  const sig = planSig(inputs.planLangs, inputs.examInputs);
-  const row = await db.prepare('SELECT plan FROM daily_plans WHERE kid_id = ? AND date = ?').bind(kid.id, date).first<{ plan: string }>();
-  let plan: DayPlan | null = null;
+  const row = await db.prepare('SELECT plan, done FROM daily_plans WHERE kid_id = ? AND date = ?').bind(kid.id, date).first<PlanRow>();
+  let plan = parsePlan(row);
+  if (!plan) {
+    const inputs = await planInputs(db, kid, t);
+    plan = buildDayPlan({ date, t, langs: inputs.planLangs, exams: inputs.examInputs, oralLang });
+    await storePlan(db, kid, plan, t);
+  }
+  let done: string[] = [];
   try {
-    plan = row ? (JSON.parse(row.plan) as DayPlan) : null;
+    done = JSON.parse(row?.done ?? '[]');
   } catch {
-    plan = null;
+    done = [];
   }
-  if (!plan || plan.version !== PLAN_VERSION || plan.sig !== sig) {
-    plan = buildDayPlan({ date, t, sessionSize: kid.session_size, langs: inputs.planLangs, exams: inputs.examInputs });
-    await db
-      .prepare(
-        `INSERT INTO daily_plans (kid_id, date, plan, created_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT(kid_id, date) DO UPDATE SET plan = excluded.plan, created_at = excluded.created_at`,
-      )
-      .bind(kid.id, date, JSON.stringify(plan), t)
-      .run();
+  return { plan, done: new Set(done) };
+};
+
+/** Hook: a list, a language or a test was added during the day – today's
+ * plan gets the new to-dos (nothing is removed; other days stay untouched). */
+export const extendTodaysPlan = async (db: D1Database, kid: Kid, t = now()) => {
+  try {
+    const date = berlinDate(t);
+    const row = await db.prepare('SELECT plan, done FROM daily_plans WHERE kid_id = ? AND date = ?').bind(kid.id, date).first<PlanRow>();
+    const inputs = await planInputs(db, kid, t);
+    const fresh = buildDayPlan({ date, t, langs: inputs.planLangs, exams: inputs.examInputs, oralLang });
+    const stored = parsePlan(row);
+    await storePlan(db, kid, stored ? extendPlan(stored, fresh) : fresh, t);
+  } catch (e) {
+    // The assignment itself must not fail because of the plan.
+    console.error('extending the day plan failed', kid.id, e);
   }
-  return { plan, ...inputs };
+};
+
+/** A finished round is recorded into the plan of its day (created if missing). */
+export const markRoundInPlan = async (db: D1Database, kid: Kid, key: string, at: number) => {
+  await ensureDailyPlan(db, kid, at);
+  await db
+    .prepare(
+      `UPDATE daily_plans SET done = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(COALESCE(done, '[]')) UNION SELECT ?3))
+       WHERE kid_id = ?1 AND date = ?2`,
+    )
+    .bind(kid.id, berlinDate(at), key)
+    .run();
 };
 
 /** Cron trigger (src/worker.ts): plans the day of every kid. Returns how many. */
@@ -2234,14 +2162,13 @@ export const planAllKids = async (db: D1Database, t = now()) => {
 
 /** "Heute zu tun" from today's plan, plus the upcoming exams. `oral`: speech recognition is available. */
 export const kidTodos = async (db: D1Database, kid: Kid, t = now(), opts: { oral?: boolean } = {}) => {
-  const [{ plan, exams, langs }, today] = await Promise.all([ensureDailyPlan(db, kid, t), roundsToday(db, kid.id, t)]);
-  const items = plan.todos
-    .filter((i) => opts.oral !== false || i.style === 'written')
-    .map((i) => ({ ...i, done: today.done.has(i.key) || i.examKind === 'warmup' }))
-    .map((it, i) => ({ it, i }))
-    .sort((a, b) => Number(a.it.done) - Number(b.it.done) || a.i - b.i)
-    .map((x) => x.it);
-  return { items, allDone: items.length > 0 && items.every((i) => i.done), exams, langs, plan, roundsToday: today.total };
+  const [{ plan, done: planDone }, today, exams] = await Promise.all([ensureDailyPlan(db, kid, t), roundsToday(db, kid.id, t), kidExams(db, kid, { t })]);
+  const done = new Set([...planDone, ...today.done]);
+  const items: TodoItem[] = sortTodos(
+    plan.todos.filter((i) => opts.oral !== false || i.style !== 'oral').map((i) => ({ ...i, done: done.has(i.key) })),
+  );
+  const required = items.filter((i) => !i.optional);
+  return { items, allDone: required.length > 0 && required.every((i) => i.done), exams, plan, roundsToday: today.total };
 };
 
 /** The last `days` German calendar days (today first): rounds and answers per day, for parents and MCP. */

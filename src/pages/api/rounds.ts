@@ -38,6 +38,8 @@ export const POST: APIRoute = async ({ request, url, locals }) => {
         cards: b.cards,
         firstTryGood: b.firstTryGood,
         startedAt: b.startedAt,
+        durationMs: typeof b.durationMs === 'number' ? b.durationMs : null,
+        tasks: typeof b.tasks === 'number' ? b.tasks : null,
         listId: str(b.listId),
         examId: str(b.examId),
         lang: str(b.lang),
