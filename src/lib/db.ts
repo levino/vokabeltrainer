@@ -982,6 +982,8 @@ export const loadWordCandidates = async (
           .then((r) => new Set(r.results.map((x) => x.vocab_id)))
       : Promise.resolve(null),
   ]);
+  // Multiple-choice options may come from all words of the language (also outside the tag).
+  const allRows = rows;
   if (tagged) rows = rows.filter((r) => tagged.has(r.vocab_id));
   const examRows = opts.listId || opts.tag ? [] : exams.flatMap((e) => e.rows);
   // One language per round: the asked one, else the first assigned (or the soonest test's).
@@ -1015,7 +1017,8 @@ export const loadWordCandidates = async (
   // New words round-robin from the lists (newest assigned list first, see loadKidCards).
   const order = new Map(roundRobin([...byWord.values()], (r) => r.list_id).map((r, i) => [r.vocab_id, i]));
   cands.sort((a, b) => order.get(a.vocabId)! - order.get(b.vocabId)!);
-  return { lang, langs, cands, byWord, exams: exams.filter((e) => e.rows.some((r) => r.foreign_lang === lang)), seen };
+  const pool = [...byWord.values(), ...allRows.filter((r) => r.foreign_lang === lang && !byWord.has(r.vocab_id))];
+  return { lang, langs, cands, byWord, pool, exams: exams.filter((e) => e.rows.some((r) => r.foreign_lang === lang)), seen };
 };
 
 /**
@@ -1039,11 +1042,11 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
       const plan = ctx.lang ? (await ensureDailyPlan(db, kid, t)).plan : null;
       const introduce = plan?.langs.find((l) => l.lang === ctx.lang)?.exams.flatMap((e) => e.introduce.map((w) => w.id)) ?? [];
       const examSoon = ctx.exams.some((e) => e.daysLeft <= NO_NEW_BEFORE_EXAM_DAYS);
-      picks = pickMcRound(ctx.cands, n, { ...pick, introduce, newBudget: newWordBudget({ examSoon }), overflowNew: !examSoon });
+      picks = pickMcRound(ctx.cands, n, { ...pick, introduce, newBudget: newWordBudget({ examSoon }) });
     }
     const chosen = picks.map((p) => (p.practice ? { ...p.cand.card, practice: true } : p.cand.card));
     const withIntro = withIntros(chosen, ctx.seen, (c) => toCard(ctx.byWord.get(c.vocabId)!, 'to_native', true));
-    const mc = await withMultipleChoice(db, withIntro, t, [...ctx.byWord.values()]);
+    const mc = await withMultipleChoice(db, withIntro, t, ctx.pool);
     mcMissing = mc.missing;
     // A word without enough options cannot be asked here (no self-check): left out, with its introduction.
     const asked = new Set(mc.cards.filter((c) => !c.intro && c.mc).map((c) => c.vocabId));

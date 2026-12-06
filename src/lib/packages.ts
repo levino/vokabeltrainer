@@ -1,4 +1,4 @@
-import { examWordsPerRound } from './exam';
+import { examWordsPerRound, MAX_NEW_PER_ROUND } from './exam';
 import type { Grade } from './srs/types';
 
 /**
@@ -233,7 +233,8 @@ export const pickMcRound = <C>(
   add(fresh.filter((c) => c.examDays == null), o.newBudget);
   const inMc = cands.filter((c) => !c.isNew && !c.known);
   add([...byPriority(inMc.filter((c) => c.examDays != null), o), ...byPriority(inMc.filter((c) => c.examDays == null), o)], n);
-  add(fresh.filter((c) => c.examDays != null), n);
+  // More new test words, at most MAX_NEW_PER_ROUND new test words in a round.
+  add(fresh.filter((c) => c.examDays != null), Math.max(0, MAX_NEW_PER_ROUND - planned.length));
   if (o.overflowNew) add(fresh, n);
   add(byPriority(cands.filter((c) => c.known), o), n, true);
   return out;

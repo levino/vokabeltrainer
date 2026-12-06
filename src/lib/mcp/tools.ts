@@ -578,7 +578,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       const { classId, kid } = r;
       const past = r.exam.date < berlinToday() ? ' Achtung: das Datum liegt in der Vergangenheit.' : '';
       const who = classId ? 'die Klasse (alle Kinder, die die Liste üben)' : kid!.name;
-      const hint = !classId && !r.assigned ? ` Hinweis: ${kid!.name} lernt „${r.list.name}“ sonst nicht – die Wörter kommen nur über „Für den Test üben“ dran.` : '';
+      const hint = !classId && !r.assigned ? ` Hinweis: ${kid!.name} lernt „${r.list.name}“ sonst nicht – die Testwörter kommen trotzdem in den Runden von „Heute zu tun“ dran.` : '';
       return `Vokabeltest „${r.exam.name}“ für ${who} am ${dateLabel(r.exam.date)} eingetragen (id ${r.exam.id}): ${r.vocab.length} Wörter aus „${r.list.name}“.${hint}${past}`;
     },
   );

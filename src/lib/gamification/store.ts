@@ -153,9 +153,9 @@ const MAX_ROUND_DURATION = 2 * HOUR;
  * (audit §4.2: an offline round counts for the day it was played), if
  * plausible – else now. */
 export const roundFinishedAt = (startedAt: number, durationMs: number | null | undefined, t: number) => {
-  if (!Number.isFinite(startedAt) || startedAt > t || startedAt < t - MAX_ROUND_AGE) return t;
-  const d = Number.isFinite(durationMs) ? Math.max(0, Math.min(MAX_ROUND_DURATION, durationMs!)) : 0;
-  return Math.min(t, startedAt + d);
+  // No duration (older clients): the time of the report, as before.
+  if (!Number.isFinite(startedAt) || startedAt > t || startedAt < t - MAX_ROUND_AGE || !Number.isFinite(durationMs)) return t;
+  return Math.min(t, startedAt + Math.max(0, Math.min(MAX_ROUND_DURATION, durationMs!)));
 };
 
 /** Books a finished learning round and its bonus points, and records it in the day's plan. */

@@ -114,7 +114,8 @@ export interface JudgeOptions {
 }
 
 const RANK: Record<Verdict, number> = { wrong: 0, close: 1, exact: 2 };
-const better = (a: Judgement, b: Judgement) => (RANK[b.verdict] > RANK[a.verdict] ? b : a);
+/** The better verdict; at the same level the one that says why. */
+const better = (a: Judgement, b: Judgement) => (RANK[b.verdict] > RANK[a.verdict] || (RANK[b.verdict] === RANK[a.verdict] && !a.note && b.note) ? b : a);
 const result = (verdict: Verdict, note?: string): Judgement => ({ correct: verdict !== 'wrong', exact: verdict === 'exact', verdict, note });
 const WRONG = result('wrong');
 

@@ -291,7 +291,7 @@ const handlers: Record<string, Handler> = {
       ok: true,
       redirect: `${MANAGE}#tests`,
       flash: `Vokabeltest „${r.exam.name}“ eingetragen: ${plural(r.vocab.length, 'Wort', 'Wörter')} aus „${r.list.name}“.${
-        r.kid && !r.assigned ? ` Hinweis: ${r.kid.name} übt „${r.list.name}“ sonst nicht – die Wörter kommen nur über „Für den Test üben“ dran.` : ''
+        r.kid && !r.assigned ? ` Hinweis: ${r.kid.name} übt „${r.list.name}“ sonst nicht – die Testwörter kommen trotzdem in den Runden von „Heute zu tun“ dran.` : ''
       }`,
     };
   },
