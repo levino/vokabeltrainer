@@ -2,7 +2,7 @@
 /** Kid home widget: level, points, daily-goal ring, newest badge and a link
  * to "Meine Abzeichen". Self-contained (loads its own data), inserted with
  * one line on src/pages/k/[kid]/index.astro. */
-import { db } from '../lib/config';
+import { db, speechFor } from '../lib/config';
 import { kidGamification } from '../lib/gamification';
 import WeekDots from './WeekDots.astro';
 
@@ -10,12 +10,12 @@ interface Props {
   kid: { id: string; color: string };
 }
 const { kid } = Astro.props;
-const g = await kidGamification(db(), kid, { evaluate: true });
+const g = await kidGamification(db(), kid, { evaluate: true, oral: !!speechFor(Astro.url).recognize });
 const R = 44;
 const C = 2 * Math.PI * R;
 ---
 <section class="kidstats card" style={`--c:${kid.color}`} aria-label="Punkte und Abzeichen">
-  <div class="goal" title={`Tagesziel: ${g.daily.done} von ${g.daily.goal} Karten`}>
+  <div class="goal" title={`Tagesziel: ${g.daily.done} von ${g.daily.goal} ${g.daily.unit}`}>
     <svg viewBox="0 0 100 100" width="104" height="104" role="img" aria-label={`Tagesziel ${Math.min(g.daily.done, g.daily.goal)} von ${g.daily.goal}`}>
       <circle cx="50" cy="50" r={R} class="track" />
       <circle cx="50" cy="50" r={R} class="fill" stroke-dasharray={`${C * g.daily.progress} ${C}`} transform="rotate(-90 50 50)" />

@@ -4,7 +4,7 @@
 const path = Astro.url.pathname;
 const install = path === '/' || /^\/k\/[^/]+\/?$/.test(path) || path.startsWith('/eltern');
 ---
-<div id="pwa-update" class="pwa-update" role="status" hidden>
+<div id="pwa-update" class="pwa-update" role="status" hidden transition:persist="pwa-update">
   <span>✨ Neue Version</span>
   <button id="pwa-update-btn" type="button">neu laden</button>
 </div>

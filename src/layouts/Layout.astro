@@ -1,4 +1,5 @@
 ---
+import { ClientRouter } from 'astro:transitions';
 import '../styles/global.css';
 import Pwa from '../components/Pwa.astro';
 
@@ -15,7 +16,7 @@ const parentArea = Astro.url.pathname.startsWith('/eltern');
 <html lang="de">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#fdf8f0" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#fdf8f0" media="(prefers-color-scheme: dark)" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -28,11 +29,15 @@ const parentArea = Astro.url.pathname.startsWith('/eltern');
     <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192" />
     <link rel="apple-touch-icon" href="/icon-180.png" sizes="180x180" />
     <title>{title} · Vokabeltrainer</title>
+    {/* Client-side navigation with view transitions. fallback="swap": browsers
+        without the View Transitions API (older iPads) just swap the page,
+        no JS-simulated animation. */}
+    <ClientRouter fallback="swap" />
   </head>
   <body>
     {!bare && (
-      <header class="topbar">
-        {back ? <a href={back.href}>← {back.label}</a> : <a class="brand" href="/">📚 Vokabeltrainer</a>}
+      <header class="topbar" transition:name="topbar" transition:animate="none">
+        {back ? <a href={back.href} data-back>← {back.label}</a> : <a class="brand" href="/">📚 Vokabeltrainer</a>}
         {Astro.locals.user && (
           parentArea
             ? <a href="/" class="small">Zur Kinderansicht</a>
@@ -40,7 +45,9 @@ const parentArea = Astro.url.pathname.startsWith('/eltern');
         )}
       </header>
     )}
-    <slot />
+    <div class="vt-page" transition:animate="slide">
+      <slot />
+    </div>
     <Pwa />
   </body>
 </html>

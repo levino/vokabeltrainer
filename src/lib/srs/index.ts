@@ -1,30 +1,28 @@
-import { fsrs } from './fsrs';
-import { leitner } from './leitner';
-import { sm2 } from './sm2';
-import type { AlgorithmName, Scheduler } from './types';
+import { fsrs, type FsrsState, levelOf } from './fsrs';
+import type { Grade } from './types';
 
 export * from './types';
+export { FSRS_DESCRIPTION, FSRS_LABEL, type FsrsState, LEVEL_LABEL, LEVELS, type Level, levelOf, recallAt, retrievability } from './fsrs';
 
-export const schedulers: Record<AlgorithmName, Scheduler<any>> = { leitner, sm2, fsrs };
+/** Everything is scheduled with FSRS. card_state.algorithm is always 'fsrs';
+ * a stored state of anything else (older data) starts fresh. */
+export const ALGORITHM = 'fsrs';
 
-export const isAlgorithm = (s: unknown): s is AlgorithmName =>
-  typeof s === 'string' && s in schedulers;
+const parse = (stored: { algorithm: string; state: string } | null | undefined): FsrsState | null =>
+  stored && stored.algorithm === ALGORITHM ? (JSON.parse(stored.state) as FsrsState) : null;
 
-/** Review a card whose stored state may come from another algorithm (the
- * parent switched the kid's method): such cards start fresh in the new one. */
-export const reviewCard = (
-  algorithm: AlgorithmName,
-  stored: { algorithm: string; state: string } | null,
-  grade: import('./types').Grade,
-  now: number,
-) => {
-  const s = schedulers[algorithm];
-  const prev = stored && stored.algorithm === algorithm ? JSON.parse(stored.state) : s.init(now);
-  const { state, dueAt } = s.review(prev, grade, now);
-  return { state: JSON.stringify(state), dueAt, mastery: s.mastery(state) };
+export const reviewCard = (stored: { algorithm: string; state: string } | null, grade: Grade, now: number) => {
+  const { state, dueAt } = fsrs.review(parse(stored) ?? fsrs.init(now), grade, now);
+  return { state: JSON.stringify(state), dueAt, mastery: fsrs.mastery(state) };
 };
 
 export const masteryOf = (stored: { algorithm: string; state: string }): number => {
-  const s = schedulers[stored.algorithm as AlgorithmName];
-  return s ? s.mastery(JSON.parse(stored.state)) : 0;
+  const s = parse(stored);
+  return s ? fsrs.mastery(s) : 0;
 };
+
+/** The kid-facing level of a stored card (see levelOf); null = never asked. */
+export const levelOfStored = (stored: { algorithm: string; state: string } | null | undefined, now: number) =>
+  levelOf(parse(stored), now);
+
+export const stateOfStored = parse;

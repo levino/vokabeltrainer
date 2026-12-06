@@ -2,6 +2,7 @@ import type { APIRoute } from 'astro';
 import { safeNext, setSession } from '../../lib/auth/session';
 import { db, devLoginEnabled, sessionSecret } from '../../lib/config';
 import { upsertUserFromOidc } from '../../lib/db';
+import { afterLogin } from '../../lib/auth/invite-cookie';
 
 /** Local development and preview deployments only (see devLoginEnabled): log
  * in as a fixed test parent without Zitadel. On previews, `dev-parent` is the
@@ -14,5 +15,5 @@ export const GET: APIRoute = async ({ url, cookies, redirect }) => {
     name: 'Test Elternteil',
   });
   await setSession(cookies, url, await sessionSecret(), user.id);
-  return redirect(safeNext(url.searchParams.get('next')), 302);
+  return redirect(afterLogin(cookies, safeNext(url.searchParams.get('next'))), 302);
 };

@@ -96,7 +96,7 @@ describe('Azure response parsing', () => {
     expect(decoded).toEqual({
       ReferenceText: 'la forêt',
       GradingSystem: 'HundredMark',
-      Granularity: 'Word',
+      Granularity: 'Phoneme',
       Dimension: 'Comprehensive',
       EnableMiscue: 'True',
     });

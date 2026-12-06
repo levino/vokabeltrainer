@@ -4,6 +4,7 @@ import { OIDC_STATE_COOKIE, readSession, safeNext, setSession } from '../../lib/
 import { allowedEmails, db, oidcConfig, sessionSecret } from '../../lib/config';
 import { verifyJwt } from '../../lib/crypto';
 import { upsertUserFromOidc } from '../../lib/db';
+import { afterLogin } from '../../lib/auth/invite-cookie';
 
 
 const fail = (msg: string, status = 400) =>
@@ -45,5 +46,5 @@ export const GET: APIRoute = async ({ url, cookies, redirect }) => {
     name: info.name ?? info.given_name ?? null,
   });
   await setSession(cookies, url, await sessionSecret(), user.id);
-  return redirect(safeNext(String(st.next)), 302);
+  return redirect(afterLogin(cookies, safeNext(String(st.next))), 302);
 };

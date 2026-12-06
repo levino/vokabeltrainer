@@ -18,9 +18,10 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; min-height: 100dvh; }
+body { margin: 0; min-height: 100vh; }
+@supports (min-height: 100dvh) { body { min-height: 100dvh; } }
 a { color: var(--accent); }
-main { max-width: 960px; margin: 0 auto; padding: 1.25rem 1rem 4rem; }
+main { max-width: 960px; margin: 0 auto; padding: 1.25rem max(1rem, env(safe-area-inset-right, 0px)) calc(4rem + env(safe-area-inset-bottom, 0px)) max(1rem, env(safe-area-inset-left, 0px)); }
 h1 { font-size: clamp(1.6rem, 4vw, 2.3rem); margin: 0.5rem 0 1rem; }
 h2 { font-size: 1.3rem; margin: 2rem 0 0.75rem; }
 .muted { color: var(--muted); }
@@ -54,9 +55,24 @@ button, .btn {
   gap: 0.5rem;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   transition: transform 0.06s ease, filter 0.15s;
 }
-button:active, .btn:active { transform: scale(0.97); }
+/* Press feedback like a native button. */
+button:active, .btn:active { transform: scale(0.97); filter: brightness(0.94); }
+a, label, summary { -webkit-tap-highlight-color: transparent; }
+
+/* Page transitions (ClientRouter): slide forward/back (Astro's slide on
+ * .vt-page), cross-fade for the rest. No motion when the kid's device asks
+ * for less. */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) { animation: none !important; }
+  button, .btn { transition: none; }
+}
 button:disabled { opacity: 0.5; cursor: default; }
 .btn-ghost { background: transparent; color: var(--ink); border: 2px solid var(--line); }
 .btn-danger { background: var(--again); }
@@ -88,6 +104,6 @@ th { font-size: 0.85rem; color: var(--muted); font-weight: 600; }
 .bar > span { display: block; height: 100%; }
 .pill { display: inline-block; padding: 0.15rem 0.6rem; border-radius: 99px; background: #efe9de; font-size: 0.85rem; font-weight: 600; }
 
-.topbar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.7rem 1rem; max-width: 960px; margin: 0 auto; }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: max(0.7rem, env(safe-area-inset-top, 0px)) max(1rem, env(safe-area-inset-right, 0px)) 0.7rem max(1rem, env(safe-area-inset-left, 0px)); max-width: 960px; margin: 0 auto; }
 .topbar a { text-decoration: none; color: var(--ink); font-weight: 700; }
 .brand { font-size: 1.15rem; }

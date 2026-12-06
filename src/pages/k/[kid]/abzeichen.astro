@@ -1,7 +1,7 @@
 ---
 import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
-import { db } from '../../../lib/config';
+import { db, speechFor } from '../../../lib/config';
 import { findKid, UserError } from '../../../lib/db';
 import { kidGamification, LEVELS } from '../../../lib/gamification';
 import WeekDots from '../../../components/WeekDots.astro';
@@ -14,7 +14,7 @@ try {
   if (e instanceof UserError) return Astro.redirect('/');
   throw e;
 }
-const g = await kidGamification(db(), kid, { evaluate: true });
+const g = await kidGamification(db(), kid, { evaluate: true, oral: !!speechFor(Astro.url).recognize });
 const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeZone: 'Europe/Berlin' });
 const unlocked = g.badges.filter((b) => b.unlockedAt);
 const locked = g.badges.filter((b) => !b.unlockedAt);

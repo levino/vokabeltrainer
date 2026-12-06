@@ -79,7 +79,62 @@ describe('mcp protocol', () => {
     expect((await call('assign_list', { kid: 'mia', list: 'English Unit 3', direction: 'to_native' })).text).toContain('Mia lernt');
     const overview = await call('overview');
     expect(overview.text).toContain('lernt „English Unit 3“ (Fremdsprache → Deutsch)');
-    expect((await call('kid_progress', { kid: 'Mia' })).text).toContain('0/2 Karten gesehen');
+    expect((await call('kid_progress', { kid: 'Mia' })).text).toContain('2 Karten: 0 sicher, 0 fast sicher, 0 am Lernen, 2 neu');
+  });
+
+  it('tags words and manages exams', async () => {
+    expect((await call('create_list', { name: 'Englisch 5a', foreign_lang: 'en' })).isError).toBe(false);
+    await call('add_vocab', {
+      list: 'Englisch 5a',
+      items: [
+        { foreign: 'school', native: 'die Schule', tags: ['Seite 5'] },
+        { foreign: 'teacher', native: 'der Lehrer', tags: ['Seite 5'] },
+        { foreign: 'pencil', native: 'der Bleistift', tags: ['Seite 6'] },
+        { foreign: 'break', native: 'die Pause' },
+      ],
+    });
+    expect((await call('tag_vocab', { list: 'Englisch 5a', words: ['break', 'der Bleistift'], add: ['schwierig'] })).text).toBe(
+      '2 Wörter in „Englisch 5a“: + schwierig.',
+    );
+    expect((await call('tag_vocab', { list: 'Englisch 5a', from_position: 4, to_position: 4, add: ['Seite 6'] })).isError).toBe(false);
+    expect((await call('list_tags', { list: 'Englisch 5a' })).text).toBe('Tags in „Englisch 5a“:\n- Seite 5: 2 Wörter\n- Seite 6: 2 Wörter\n- schwierig: 2 Wörter');
+    const page6 = await call('list_vocab', { list: 'Englisch 5a', tag: 'seite 6' });
+    expect(page6.text).toContain('„Englisch 5a“, Tag „seite 6“ (2 von 4 Wörtern):');
+    expect(page6.text).toContain('3. pencil = der Bleistift · Tags: Seite 6, schwierig');
+
+    const created = await call('create_exam', {
+      kid: 'Mia',
+      name: 'Test Seite 5',
+      date: '2099-03-06',
+      list: 'Englisch 5a',
+      tags: ['Seite 5'],
+      words: ['pencil'],
+      direction: 'to_foreign',
+    });
+    expect(created.isError).toBe(false);
+    expect(created.text).toContain('3 Wörter aus „Englisch 5a“ (Deutsch → Fremdsprache)');
+    expect(created.text).toContain('Mia lernt „Englisch 5a“ sonst nicht');
+    expect((await call('create_exam', { kid: 'Mia', name: 'X', date: 'nächsten Freitag', list: 'Englisch 5a' })).isError).toBe(true);
+
+    const listed = await call('list_exams', { kid: 'Mia', show_words: true });
+    expect(listed.text).toContain('„Test Seite 5“');
+    expect(listed.text).toContain('3 Wörter aus „Englisch 5a“ · 0 sicher, 0 fast sicher, 0 am Lernen, 3 neu');
+    expect(listed.text).toContain('pencil = der Bleistift');
+    expect((await call('overview')).text).toContain('Vokabeltest „Test Seite 5“');
+    expect((await call('kid_progress', { kid: 'Mia' })).text).toContain('Vokabeltests:\n- „Test Seite 5“');
+
+    expect((await call('update_exam', { exam: 'test seite 5', date: '2099-03-07', list: 'Englisch 5a', tags: ['Seite 6'], add: true })).text).toBe(
+      'Gespeichert: „Test Seite 5“ am Samstag, 7.3.2099 · 4 Wörter.',
+    );
+    expect((await call('delete_exam', { exam: 'Test Seite 5' })).text).toContain('Vorschau');
+    expect((await call('delete_exam', { exam: 'Test Seite 5', confirm: true })).text).toBe('Vokabeltest „Test Seite 5“ wurde gelöscht.');
+    expect((await call('list_exams', {})).text).toContain('Keine Vokabeltests');
+  });
+
+  it('has no method choice any more (FSRS only)', async () => {
+    const { tools } = (await rpc('tools/list')) as { tools: { name: string; inputSchema: { properties: Record<string, unknown> } }[] };
+    expect(Object.keys(tools.find((t) => t.name === 'create_kid')!.inputSchema.properties)).not.toContain('algorithm');
+    expect(tools.map((t) => t.name)).toEqual(expect.arrayContaining(['create_exam', 'update_exam', 'delete_exam', 'list_exams', 'tag_vocab', 'list_tags']));
   });
 
   it('previews before deleting', async () => {

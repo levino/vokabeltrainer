@@ -25,7 +25,7 @@ export const handleMcp = async (
   const family = user ? await familyOf(db, user.id) : null;
   if (!user || !family) return new Response('Unknown user', { status: 403 });
   const reportAdmin = isReportAdmin(user, opts.reportAdminEmails ?? []);
-  const server = buildServer({ db, user, family, speechQueue, reportAdmin });
+  const server = buildServer({ db, user, family, speechQueue, reportAdmin, origin: new URL(request.url).origin });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   return transport.handleRequest(request);

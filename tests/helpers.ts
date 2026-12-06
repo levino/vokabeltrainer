@@ -3,7 +3,7 @@ import { getPlatformProxy } from 'wrangler';
 
 /** Splits a migration into statements; a CREATE TRIGGER … BEGIN … END block
  * (with semicolons inside) stays one statement. */
-const statements = (sql: string) => {
+export const statements = (sql: string) => {
   const out: string[] = [];
   let buf = '';
   for (const part of sql.split(';')) {

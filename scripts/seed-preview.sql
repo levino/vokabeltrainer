@@ -14,9 +14,9 @@ INSERT OR IGNORE INTO families (id, name, created_at) VALUES
 INSERT OR IGNORE INTO family_members (family_id, user_id, created_at) VALUES
   ('demo-family', 'demo-parent', 0);
 
-INSERT OR IGNORE INTO kids (id, family_id, name, emoji, color, algorithm, daily_new_limit, session_size, created_at) VALUES
-  ('demo-kid-mia', 'demo-family', 'Mia', '🦊', '#f59e0b', 'leitner', 10, 20, CAST(strftime('%s','now') AS INTEGER) * 1000),
-  ('demo-kid-ben', 'demo-family', 'Ben', '🐼', '#10b981', 'leitner', 8, 15, CAST(strftime('%s','now') AS INTEGER) * 1000 + 1);
+INSERT OR IGNORE INTO kids (id, family_id, name, emoji, color, daily_new_limit, session_size, created_at) VALUES
+  ('demo-kid-mia', 'demo-family', 'Mia', '🦊', '#f59e0b', 10, 20, CAST(strftime('%s','now') AS INTEGER) * 1000),
+  ('demo-kid-ben', 'demo-family', 'Ben', '🐼', '#10b981', 8, 15, CAST(strftime('%s','now') AS INTEGER) * 1000 + 1);
 
 INSERT OR IGNORE INTO lists (id, family_id, name, foreign_lang, native_lang, created_at) VALUES
   ('demo-list-en1', 'demo-family', 'Englisch – Unit 1', 'en', 'de', CAST(strftime('%s','now') AS INTEGER) * 1000),
@@ -54,15 +54,20 @@ INSERT OR IGNORE INTO kid_lists (kid_id, list_id, direction, active, created_at)
   ('demo-kid-mia', 'demo-list-en1', 'both', 1, 0),
   ('demo-kid-ben', 'demo-list-fr1', 'to_native', 1, 0);
 
--- Some learning progress, relative to the time of the first seed. Mia has seen
--- the first 8 English words (boxes 1–4, some due today), Ben the first 5
--- French words.
+-- Some learning progress (FSRS states), relative to the time of the first
+-- seed. Mia has seen the first 8 English words (some due today), Ben the
+-- first 5 French words. The 4th column is a rough level: stability 2.3 / 5 /
+-- 12 / 35 days (am Lernen … sicher).
 INSERT OR IGNORE INTO card_state
   (kid_id, vocab_id, direction, algorithm, state, due_at, reps, lapses, last_grade, last_reviewed_at, first_seen_at)
-SELECT s.column1, s.column2, s.column3, 'leitner', '{"box":' || s.column4 || '}',
+SELECT s.column1, s.column2, s.column3, 'fsrs',
+       '{"due":"' || strftime('%Y-%m-%dT%H:%M:%SZ', (t.now / 1000) + s.column5 * 86400, 'unixepoch') ||
+       '","stability":' || (CASE s.column4 WHEN 1 THEN 2.3065 WHEN 2 THEN 5 WHEN 3 THEN 12 ELSE 35 END) ||
+       ',"difficulty":5,"scheduled_days":' || s.column5 || ',"reps":' || s.column6 || ',"lapses":' || s.column7 ||
+       ',"learning_steps":0,"state":2,"last_review":"' || strftime('%Y-%m-%dT%H:%M:%SZ', (t.now / 1000) - 86400, 'unixepoch') || '"}',
        t.now + s.column5 * 86400000, s.column6, s.column7, s.column8, t.now - 86400000, t.now - s.column9 * 86400000
 FROM (SELECT CAST(strftime('%s','now') AS INTEGER) * 1000 AS now) t,
--- (kid, word, direction, box, due in days, reps, lapses, last grade, first seen days ago)
+-- (kid, word, direction, level, due in days, reps, lapses, last grade, first seen days ago)
 (VALUES
   ('demo-kid-mia', 'demo-en-01', 'to_native', 4, 5, 4, 0, 'good', 9),
   ('demo-kid-mia', 'demo-en-02', 'to_native', 3, 2, 3, 0, 'good', 9),
@@ -84,12 +89,27 @@ FROM (SELECT CAST(strftime('%s','now') AS INTEGER) * 1000 AS now) t,
 ) s;
 
 -- Review history (only once: reviews have no natural key).
-INSERT INTO reviews (kid_id, vocab_id, direction, grade, mode, reviewed_at)
+INSERT INTO reviews (kid_id, vocab_id, direction, grade, mode, style, reviewed_at)
 SELECT c.kid_id, c.vocab_id, c.direction,
        CASE WHEN n.i = c.reps THEN COALESCE(c.last_grade, 'good') WHEN (n.i + length(c.vocab_id)) % 4 = 0 THEN 'again' ELSE 'good' END,
-       'learn',
+       'learn', CASE WHEN n.i % 2 = 0 THEN 'oral' ELSE 'written' END,
        c.first_seen_at + (n.i - 1) * 86400000 + 17 * 3600000
 FROM card_state c
 JOIN (SELECT column1 AS i FROM (VALUES (1), (2), (3), (4))) n ON n.i <= c.reps
 WHERE c.kid_id IN ('demo-kid-mia', 'demo-kid-ben')
   AND NOT EXISTS (SELECT 1 FROM reviews WHERE kid_id IN ('demo-kid-mia', 'demo-kid-ben'));
+
+-- Mia has a vocabulary test in 5 days on the first 10 English words, asked
+-- German → English: "Heute zu tun" marks English with the countdown and the
+-- round focuses on these words (in that direction).
+INSERT OR IGNORE INTO exams (id, family_id, class_id, kid_id, name, date, created_at)
+VALUES ('demo-exam-en1', 'demo-family', NULL, 'demo-kid-mia', 'Vokabeltest Unit 1',
+        date('now', '+5 days'), CAST(strftime('%s','now') AS INTEGER) * 1000);
+INSERT OR IGNORE INTO exam_vocab (exam_id, vocab_id, direction)
+SELECT 'demo-exam-en1', id, 'to_foreign' FROM vocab WHERE list_id = 'demo-list-en1' AND position <= 10;
+
+-- Yesterday's rounds (one written, one spoken), so the week view shows
+-- a complete day for Mia.
+INSERT OR IGNORE INTO rounds (id, kid_id, mode, cards, first_try_good, started_at, finished_at, list_id, exam_id, lang, style)
+SELECT 'demo-round-' || r.column1, 'demo-kid-mia', 'learn', 12, r.column2, t.now - 86400000 - 600000, t.now - 86400000, 'demo-list-en1', NULL, 'en', r.column1
+FROM (SELECT CAST(strftime('%s','now') AS INTEGER) * 1000 AS now) t, (VALUES ('written', 10), ('oral', 9)) r;

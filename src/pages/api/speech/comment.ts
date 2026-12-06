@@ -19,6 +19,10 @@ const pronunciationOf = (p: unknown): Pronunciation | null => {
       word: str(w?.word, 60),
       accuracy: clamp(w?.accuracy),
       error: str(w?.error, 20) || 'None',
+      phonemes: (Array.isArray(w?.phonemes) ? (w.phonemes as Record<string, unknown>[]).slice(0, 30) : []).map((x) => ({
+        phoneme: str(x?.phoneme, 8),
+        accuracy: clamp(x?.accuracy),
+      })),
     })),
   };
 };

@@ -5,8 +5,6 @@ import type { Celebration } from '../lib/gamification/store';
  * the daily goal or a perfect round – a celebration with CSS confetti
  * (none with prefers-reduced-motion). No libraries. */
 
-/** The round starts when the learning page (and with it this module) loads. */
-const startedAt = Date.now();
 const ROUNDS = 'vt-rounds';
 const OUTBOX = 'vt-outbox';
 
@@ -17,6 +15,11 @@ interface RoundReport {
   cards: number;
   firstTryGood: number;
   startedAt: number;
+  /** What the round was about ("Heute zu tun": language × style). */
+  listId?: string | null;
+  examId?: string | null;
+  lang?: string | null;
+  style?: string | null;
 }
 
 const loadPending = (): RoundReport[] => {
@@ -69,16 +72,28 @@ export const reportRound = async (opts: {
   mode: string;
   cards: number;
   firstTryGood: number;
+  /** When the round started (points since then are summed up). */
+  startedAt: number;
+  /** Given by the page, so a reload after the round never counts twice. */
+  roundId?: string;
+  listId?: string | null;
+  examId?: string | null;
+  lang?: string | null;
+  style?: string | null;
   /** Where the points summary goes (the "Geschafft!" section). */
   mount?: HTMLElement | null;
 }) => {
   const report: RoundReport = {
     kidId: opts.kidId,
-    roundId: newId(),
+    roundId: opts.roundId ?? newId(),
     mode: opts.mode,
     cards: opts.cards,
     firstTryGood: opts.firstTryGood,
-    startedAt,
+    startedAt: opts.startedAt,
+    listId: opts.listId ?? null,
+    examId: opts.examId ?? null,
+    lang: opts.lang ?? null,
+    style: opts.style ?? null,
   };
   savePending([...loadPending(), report]);
   await outboxDrained();
@@ -187,7 +202,7 @@ export const celebrate = (c: Celebration, home: string, mount?: HTMLElement | nu
   card.appendChild(title);
   card.appendChild(el('div', 'vt-cel-pts', `${pointsText(c.gained)} ⭐`));
   if (c.levelUp) card.appendChild(el('p', 'vt-cel-line', `${c.level.emoji} Du bist jetzt Level ${c.level.level}: ${c.level.name}!`));
-  if (c.daily.justReached) card.appendChild(el('p', 'vt-cel-line', `🎯 Tagesziel geschafft: ${c.daily.done} von ${c.daily.goal} Karten!`));
+  if (c.daily.justReached) card.appendChild(el('p', 'vt-cel-line', c.daily.unit === 'Aufgaben' ? '🎯 Alles von „Heute zu tun“ geschafft!' : `🎯 Tagesziel geschafft: ${c.daily.done} von ${c.daily.goal} Karten!`));
   if (c.perfect) card.appendChild(el('p', 'vt-cel-line', '💯 Alles gleich richtig – perfekt!'));
   if (n) {
     const ul = el('ul');

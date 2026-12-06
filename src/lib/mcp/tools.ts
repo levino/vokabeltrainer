@@ -4,9 +4,12 @@ import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/
 import { z } from 'zod';
 import * as data from '../db';
 import { type Family, type Kid, languageName, type User, UserError } from '../db';
-import { ALGORITHMS, schedulers } from '../srs';
-import { enqueueSpeech, type JobQueue, vocabJobs } from '../tts-queue';
+import { berlinDate, countdown, shortDate, weekdayOf } from '../exam';
 import { gamificationLines, getGoals, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from '../gamification';
+import { LEVEL_LABEL } from '../srs';
+import { enqueueSpeech, type JobQueue, vocabJobs } from '../tts-queue';
+import { classLabel, classListImpact, myClasses, classLists } from '../classes';
+import { registerClassTools } from './class-tools';
 import { formatReport, listReports, type ReportScope, resolveReport } from '../reports';
 
 /** Context every tool runs in: the authenticated parent and their family. */
@@ -16,12 +19,15 @@ export interface ToolContext {
   family: Family;
   /** Pre-generates the read-aloud clips of new or changed words (absent on previews and in tests). */
   speechQueue?: JobQueue | null;
+  /** Origin of the request, for links (invite URLs). */
+  origin?: string;
   /** User is in REPORT_ADMIN_EMAILS: may see and resolve the problem reports of all families. */
   reportAdmin?: boolean;
 }
 
-export const INSTRUCTIONS = `Vokabeltrainer für Kinder. Eltern pflegen hier Vokabellisten und weisen sie ihren Kindern zu; die Kinder lernen am Tablet – schriftlich (Wort sehen, auf Papier schreiben, aufdecken, richtig/falsch) oder mündlich (Lösung sagen, die App prüft Antwort und Aussprache).
-Typischer Ablauf: overview → create_list → add_vocab (z. B. aus einem Foto der Schulbuchseite) → assign_list.
+export const INSTRUCTIONS = `Vokabeltrainer für Kinder. Eltern pflegen hier Vokabellisten und weisen sie ihren Kindern zu; die Kinder lernen am Tablet – schriftlich (Wort sehen, auf Papier schreiben, aufdecken, richtig/falsch) oder mündlich (Lösung sagen, die App prüft Antwort und Aussprache). Jeden Tag steht pro Sprache je eine mündliche und eine schriftliche Runde auf „Heute zu tun“.
+Typischer Ablauf: overview → create_list → add_vocab (z. B. aus einem Foto der Schulbuchseite) → assign_list. Steht ein Vokabeltest an: create_exam (Datum, Liste, ggf. Wortbereich).
+Klassen: Familien einer Schulklasse teilen sich Listen (create_class, create_invite, share_list). Ist die Familie in einer Klasse, landen neue Listen und Vokabeltests standardmäßig dort; Lernstand und Testergebnisse bleiben immer pro Kind privat.
 Nichts erfinden: Wörter nur aus Unterlagen des Menschen übernehmen; bei Unklarheit nachfragen. Löschen nur nach ausdrücklicher Zustimmung (erst Vorschau, dann confirm=true).`;
 
 const DIRECTION_LABEL: Record<data.ListDirection, string> = {
@@ -30,36 +36,51 @@ const DIRECTION_LABEL: Record<data.ListDirection, string> = {
   both: 'beide Richtungen',
 };
 const kidLine = (k: Kid) =>
-  `${k.emoji} ${k.name} (id ${k.id}) · Methode: ${schedulers[k.algorithm].label} · ${k.daily_new_limit} neue/Tag · ${k.session_size} Karten/Runde`;
+  `${k.emoji} ${k.name} (id ${k.id}) · ${k.daily_new_limit} neue/Tag · ${k.session_size} Karten/Runde`;
+
+const berlinToday = () => berlinDate(Date.now());
+const dateLabel = (date: string) => `${weekdayOf(date)}, ${shortDate(date)}${date.slice(0, 4)}`;
+/** One line per exam: date, words, readiness (at the exam date for past exams). */
+const examLine = (e: data.ExamInfo) => {
+  const r = e.readiness;
+  const when = e.daysLeft >= 0 ? `${countdown(e.exam.date, e.daysLeft)}` : 'vorbei';
+  return `„${e.exam.name}“ (id ${e.exam.id})${e.exam.class_id ? " (Klassentest)" : ""} am ${dateLabel(e.exam.date)} – ${when} · ${r.total} Wörter aus ${e.lists.map((l) => `„${l.name}“`).join(', ') || '–'} · ${r.secure} sicher, ${r.almost} fast sicher, ${r.shaky} am Lernen, ${r.unseen} neu · ${r.message}`;
+};
 
 /** A required, non-blank string (blank strings are rejected like missing ones). */
 const required = (desc: string) => z.string().refine((s) => s.trim() !== '', 'darf nicht leer sein').describe(desc);
 const optStr = (desc?: string) => (desc ? z.string().describe(desc) : z.string()).optional();
 const optInt = (desc?: string) => (desc ? z.number().int().describe(desc) : z.number().int()).optional();
 
-const algorithm = z.enum(ALGORITHMS as [data.Kid['algorithm'], ...data.Kid['algorithm'][]]);
 const kidRef = required('Name oder ID des Kindes');
 const listRef = required('Name oder ID der Vokabelliste');
 const direction = z
   .enum(data.LIST_DIRECTIONS as [data.ListDirection, ...data.ListDirection[]])
   .describe('Abfragerichtung: to_native = Fremdwort zeigen, deutsche Bedeutung nennen; to_foreign = umgekehrt; both = beides (Standard).');
+const optBool = (desc: string) => z.boolean().describe(desc).optional();
 const vocabItem = z.object({
   foreign: z.string().describe('Wort/Ausdruck in der Fremdsprache, z. B. "the dog" oder "avoir faim"'),
   native: z.string().describe('Übersetzung in der Muttersprache, z. B. "der Hund"'),
   example: optStr('Optional: Beispielsatz in der Fremdsprache'),
   notes: optStr('Optional: Hinweis, z. B. "unregelmäßig: went, gone"'),
+  tags: z
+    .array(z.string())
+    .optional()
+    .describe('Optional: Tags, z. B. ["Seite 5"] oder ["Unit 1 · 8", "schwierig"] – damit lassen sich Teile einer großen Liste für Tests auswählen'),
 });
+const tagsText = (tags: string[]) => (tags.length ? ` · Tags: ${tags.join(', ')}` : '');
 
-interface ToolConfig<S extends ZodRawShapeCompat> {
+export interface ToolConfig<S extends ZodRawShapeCompat> {
   title: string;
   description: string;
   inputSchema: S;
   annotations?: ToolAnnotations;
 }
 
-/** Registers all parent-facing tools on the given server. */
-export const registerTools = (server: McpServer, { db, user, family, speechQueue, reportAdmin = false }: ToolContext) => {
-  const tool = <S extends ZodRawShapeCompat>(name: string, config: ToolConfig<S>, run: (args: ShapeOutput<S>) => Promise<string>) => {
+/** Returns a function that registers one tool; UserErrors become tool errors. */
+export const toolRegistrar =
+  (server: McpServer) =>
+  <S extends ZodRawShapeCompat>(name: string, config: ToolConfig<S>, run: (args: ShapeOutput<S>) => Promise<string>) => {
     const handler = async (args: ShapeOutput<S>): Promise<CallToolResult> => {
       try {
         return { content: [{ type: 'text', text: await run(args) }] };
@@ -72,13 +93,19 @@ export const registerTools = (server: McpServer, { db, user, family, speechQueue
     // The SDK's conditional callback type cannot be resolved for a generic shape.
     server.registerTool(name, config as ToolConfig<ZodRawShapeCompat>, handler as ToolCallback<ZodRawShapeCompat>);
   };
+export type RegisterTool = ReturnType<typeof toolRegistrar>;
+
+/** Registers all parent-facing tools on the given server. */
+export const registerTools = (server: McpServer, ctx: ToolContext) => {
+  const { db, user, family, speechQueue, reportAdmin = false } = ctx;
+  const tool = toolRegistrar(server);
 
   tool(
     'overview',
     {
       title: 'Überblick',
       description:
-        'Zeigt die Familie mit allen Kindern, Vokabellisten und wer welche Liste lernt. Zuerst aufrufen, um Namen und IDs zu kennen.',
+        'Zeigt die Familie mit allen Kindern, Vokabellisten, Klassen (mit deren Listen) und wer welche Liste lernt. Zuerst aufrufen, um Namen und IDs zu kennen.',
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
@@ -89,10 +116,25 @@ export const registerTools = (server: McpServer, { db, user, family, speechQueue
         lines.push(`- ${kidLine(k)}`);
         for (const a of await data.kidAssignments(db, k.id))
           lines.push(`    lernt „${a.name}“ (${DIRECTION_LABEL[a.direction]})${a.active ? '' : ' – pausiert'}`);
+        for (const e of await data.kidExams(db, k)) lines.push(`    Vokabeltest ${examLine(e)}`);
       }
       lines.push('', `Vokabellisten (${lists.length}):`);
       for (const l of lists)
         lines.push(`- „${l.name}“ (id ${l.id}) · ${languageName(l.foreign_lang)} → ${languageName(l.native_lang)} · ${l.word_count} Wörter`);
+      const classes = await myClasses(db, family.id);
+      if (classes.length) {
+        lines.push('', `Klassen (${classes.length}):`);
+        for (const c of classes) {
+          lines.push(
+            `- ${classLabel(c)} (id ${c.id}) · ihr seid ${c.role === 'admin' ? 'Admin' : 'Mitglied'} · ${c.family_count} Familien, ${c.kid_count} Kinder` +
+              (c.my_kids.length ? ` · von euch: ${c.my_kids.map((k) => k.name).join(', ')}` : ''),
+          );
+          for (const l of await classLists(db, c.id, family.id))
+            lines.push(
+              `    Liste „${l.name}“ (id ${l.id}) · ${languageName(l.foreign_lang)} → ${languageName(l.native_lang)} · ${l.word_count} Wörter${l.own ? ' · von euch angelegt' : ''}`,
+            );
+        }
+      }
       return lines.join('\n');
     },
   );
@@ -105,7 +147,6 @@ export const registerTools = (server: McpServer, { db, user, family, speechQueue
       inputSchema: {
         name: required('Vorname des Kindes'),
         emoji: optStr('Optional: Emoji als Avatar, z. B. 🦊'),
-        algorithm: algorithm.describe('Lernmethode, Standard leitner').optional(),
         daily_new_limit: optInt('Neue Wörter pro Tag (Standard 10)'),
         session_size: optInt('Karten pro Lernrunde (Standard 20)'),
       },
@@ -117,15 +158,14 @@ export const registerTools = (server: McpServer, { db, user, family, speechQueue
     'update_kid',
     {
       title: 'Kind ändern',
-      description: `Ändert Name, Avatar, Lernmethode, Limits, Tages- oder Wochenziel eines Kindes. Methoden: ${ALGORITHMS.map((n) => `${n} = ${schedulers[n].description}`).join(' | ')}`,
+      description: 'Ändert Name, Avatar, Limits, Tages- oder Wochenziel eines Kindes. (Gelernt wird immer mit FSRS.)',
       inputSchema: {
         kid: kidRef,
         name: optStr('Neuer Name'),
         emoji: optStr('Neues Emoji'),
-        algorithm: algorithm.optional(),
         daily_new_limit: optInt(),
         session_size: optInt(),
-        daily_goal: optInt('Tagesziel: Karten pro Tag für den Ring auf der Startseite (Standard 20)'),
+        daily_goal: optInt('Kartenziel pro Tag (Standard 20); zählt nur, solange das Kind keine Listen hat – sonst ist das Tagesziel „Heute zu tun“'),
         weekly_goal: optInt('Wochenziel: an wie vielen Tagen pro Woche (Mo–So) geübt werden soll, 1–7 (Standard 5)'),
       },
       annotations: { idempotentHint: true },
@@ -165,16 +205,30 @@ export const registerTools = (server: McpServer, { db, user, family, speechQueue
     {
       title: 'Vokabelliste anlegen',
       description:
-        'Legt eine Vokabelliste an, z. B. „Englisch Unit 3“ oder „Französisch – Tiere“. Sprachen als ISO-Code (en, fr, es, la, …). Danach Wörter mit add_vocab hinzufügen und mit assign_list einem Kind zuweisen.',
+        'Legt eine Vokabelliste an, z. B. „Englisch Unit 3“ oder „Französisch – Tiere“. Sprachen als ISO-Code (en, fr, es, la, …). Danach Wörter mit add_vocab hinzufügen und mit assign_list einem Kind zuweisen. ' +
+        'Schulfach-Listen gehören in die Klasse: Ist die Familie in genau einer Klasse, wird die Liste dort angelegt (für alle Familien der Klasse sichtbar); bei mehreren Klassen `class` angeben. Nur mit family_only=true wird sie privat für die Familie.',
       inputSchema: {
         name: required('Name der Liste'),
         foreign_lang: required('Sprachcode der Fremdsprache, z. B. en, fr, la'),
         native_lang: optStr('Sprachcode der Muttersprache (Standard de)'),
+        class: optStr('Name oder ID der Klasse, in der die Liste angelegt wird'),
+        family_only: optBool('true = private Liste nur für die eigene Familie, auch wenn ihr in einer Klasse seid'),
       },
     },
-    async (a) => {
-      const l = await data.createList(db, family.id, a);
-      return `Liste „${l.name}“ angelegt (id ${l.id}, ${languageName(l.foreign_lang)} → ${languageName(l.native_lang)}).`;
+    async ({ class: classRef, family_only, ...a }) => {
+      if (classRef && family_only) throw new UserError('Bitte entweder class oder family_only angeben, nicht beides.');
+      const classes = family_only ? [] : await myClasses(db, family.id);
+      let cls = classRef ? classes.find((c) => c.id === classRef.trim() || c.name.toLowerCase() === classRef.trim().toLowerCase()) : undefined;
+      if (classRef && !cls) throw new UserError(`Keine Klasse „${classRef}“. Klassen: ${classes.map((c) => c.name).join(', ') || 'keine'}.`);
+      if (!classRef && classes.length > 1)
+        throw new UserError(
+          `Ihr seid in mehreren Klassen (${classes.map((c) => `„${c.name}“`).join(', ')}). Bitte mit class angeben, wohin die Liste gehört, oder family_only=true für eine private Liste.`,
+        );
+      if (!classRef && classes.length === 1) cls = classes[0];
+      const l = await data.createList(db, family.id, { ...a, class_id: cls?.id ?? null });
+      return `Liste „${l.name}“ angelegt (id ${l.id}, ${languageName(l.foreign_lang)} → ${languageName(l.native_lang)})${
+        cls ? ` in der Klasse „${cls.name}“ – alle Familien der Klasse sehen sie` : ' – privat für eure Familie'
+      }.`;
     },
   );
 
@@ -188,6 +242,7 @@ export const registerTools = (server: McpServer, { db, user, family, speechQueue
     },
     async ({ list, ...patch }) => {
       const l = await data.findList(db, family.id, list);
+      await data.assertCanModifyList(db, family.id, l);
       const n = await data.updateList(db, l, patch);
       if (n.foreign_lang !== l.foreign_lang || n.native_lang !== l.native_lang)
         await enqueueSpeech(speechQueue, vocabJobs(await data.listVocab(db, n.id), n));
@@ -200,15 +255,19 @@ export const registerTools = (server: McpServer, { db, user, family, speechQueue
     {
       title: 'Vokabelliste löschen',
       description:
-        'Löscht eine Liste mit allen Wörtern und dem Lernfortschritt aller Kinder daran. Ohne confirm=true nur Vorschau; confirm=true nur nach ausdrücklicher Zustimmung.',
+        'Löscht eine Liste mit allen Wörtern und dem Lernfortschritt aller Kinder daran (bei Klassenlisten: aller Familien der Klasse; nur die anlegende Familie und Klassen-Admins). Ohne confirm=true nur Vorschau; confirm=true nur nach ausdrücklicher Zustimmung.',
       inputSchema: { list: listRef, confirm: z.boolean().optional() },
       annotations: { destructiveHint: true },
     },
     async (a) => {
       const l = await data.findList(db, family.id, a.list);
+      await data.assertCanModifyList(db, family.id, l);
       const words = await data.listVocab(db, l.id);
-      if (a.confirm !== true)
-        return `Vorschau: „${l.name}“ mit ${words.length} Wörtern und allem Lernfortschritt daran würde gelöscht. Zum Löschen erneut mit confirm=true aufrufen.`;
+      if (a.confirm !== true) {
+        const impact = l.class_id ? await classListImpact(db, l) : null;
+        const cls = impact ? ` Das ist eine Klassenliste: sie verschwindet für alle Familien der Klasse (${impact.kids} Kinder in ${impact.families} Familien lernen sie).` : '';
+        return `Vorschau: „${l.name}“ mit ${words.length} Wörtern und allem Lernfortschritt daran würde gelöscht.${cls} Zum Löschen erneut mit confirm=true aufrufen.`;
+      }
       await data.deleteList(db, l);
       return `„${l.name}“ wurde gelöscht.`;
     },
@@ -234,21 +293,74 @@ export const registerTools = (server: McpServer, { db, user, family, speechQueue
     'list_vocab',
     {
       title: 'Vokabeln anzeigen',
-      description: 'Zeigt alle Wörter einer Liste mit ihren IDs (für update_vocab / delete_vocab).',
+      description:
+        'Zeigt die Wörter einer Liste, nummeriert (für Bereiche in create_exam), mit Tags und IDs (für update_vocab / tag_vocab / delete_vocab). Optional nur Wörter mit einem Tag.',
+      inputSchema: { list: listRef, tag: optStr('Optional: nur Wörter mit diesem Tag') },
+      annotations: { readOnlyHint: true },
+    },
+    async (a) => {
+      const l = await data.findList(db, family.id, a.list);
+      const all = await data.listTaggedVocab(db, l.id);
+      if (!all.length) return `„${l.name}“ ist noch leer.`;
+      const want = a.tag?.trim() ? data.tagKey(a.tag) : null;
+      const shown = all.map((w, i) => ({ w, n: i + 1 })).filter(({ w }) => !want || w.tags.some((t) => data.tagKey(t) === want));
+      if (!shown.length) return `In „${l.name}“ hat kein Wort den Tag „${a.tag}“. Tags zeigt list_tags.`;
+      return [
+        want ? `„${l.name}“, Tag „${a.tag}“ (${shown.length} von ${all.length} Wörtern):` : `„${l.name}“ (${all.length} Wörter):`,
+        ...shown.map(
+          ({ w, n }) =>
+            `${n}. ${w.foreign_text} = ${w.native_text}${w.example ? ` · Bsp.: ${w.example}` : ''}${w.notes ? ` · Hinweis: ${w.notes}` : ''}${tagsText(w.tags)} [id ${w.id}]`,
+        ),
+      ].join('\n');
+    },
+  );
+
+  tool(
+    'list_tags',
+    {
+      title: 'Tags einer Liste',
+      description: 'Zeigt die Tags einer Liste (z. B. Seiten oder Units) mit der Anzahl der Wörter.',
       inputSchema: { list: listRef },
       annotations: { readOnlyHint: true },
     },
     async (a) => {
       const l = await data.findList(db, family.id, a.list);
-      const words = await data.listVocab(db, l.id);
-      if (!words.length) return `„${l.name}“ ist noch leer.`;
-      return [
-        `„${l.name}“ (${words.length} Wörter):`,
-        ...words.map(
-          (w) =>
-            `- ${w.foreign_text} = ${w.native_text}${w.example ? ` · Bsp.: ${w.example}` : ''}${w.notes ? ` · Hinweis: ${w.notes}` : ''} [id ${w.id}]`,
-        ),
-      ].join('\n');
+      const tags = await data.listTags(db, l.id);
+      if (!tags.length) return `In „${l.name}“ sind noch keine Tags vergeben (tag_vocab oder tags in add_vocab).`;
+      return [`Tags in „${l.name}“:`, ...tags.map((t) => `- ${t.tag}: ${t.count} Wörter`)].join('\n');
+    },
+  );
+
+  tool(
+    'tag_vocab',
+    {
+      title: 'Wörter taggen',
+      description:
+        'Fügt mehreren Wörtern einer Liste Tags hinzu und/oder entfernt Tags (z. B. „Seite 5“, „Unit 1 · 8“, „schwierig“). Wörter per ID, Fremdwort oder Übersetzung, oder per Bereich (Nummern aus list_vocab).',
+      inputSchema: {
+        list: listRef,
+        words: z.array(z.string()).optional().describe('Wörter: IDs, Fremdwörter oder Übersetzungen'),
+        from_position: optInt('Optional: erstes Wort eines Bereichs (Nummer aus list_vocab)'),
+        to_position: optInt('Optional: letztes Wort des Bereichs (einschließlich)'),
+        add: z.array(z.string()).optional().describe('Tags, die dazukommen'),
+        remove: z.array(z.string()).optional().describe('Tags, die entfernt werden'),
+      },
+      annotations: { idempotentHint: true },
+    },
+    async (a) => {
+      const l = await data.findList(db, family.id, a.list);
+      const words = [...(a.words ?? [])];
+      if (a.from_position != null || a.to_position != null) {
+        const all = await data.listVocab(db, l.id);
+        const from = a.from_position ?? 1;
+        const to = a.to_position ?? all.length;
+        if (from < 1 || to < from || to > all.length)
+          throw new UserError(`Bereich ${from}–${to} passt nicht: „${l.name}“ hat ${all.length} Wörter.`);
+        words.push(...all.slice(from - 1, to).map((v) => v.id));
+      }
+      if (!words.length) throw new UserError('Bitte Wörter (words) oder einen Bereich (from_position/to_position) angeben.');
+      const r = await data.tagVocab(db, l, { words, add: a.add, remove: a.remove });
+      return `${r.words.length} Wörter in „${l.name}“: ${[r.add.length ? `+ ${r.add.join(', ')}` : '', r.remove.length ? `− ${(a.remove ?? []).join(', ')}` : ''].filter(Boolean).join(' · ')}.`;
     },
   );
 
@@ -256,8 +368,15 @@ export const registerTools = (server: McpServer, { db, user, family, speechQueue
     'update_vocab',
     {
       title: 'Vokabel korrigieren',
-      description: 'Korrigiert eine einzelne Vokabel. Der Lernfortschritt bleibt erhalten.',
-      inputSchema: { id: required('ID der Vokabel (aus list_vocab)'), foreign: optStr(), native: optStr(), example: optStr(), notes: optStr() },
+      description: 'Korrigiert eine einzelne Vokabel. Der Lernfortschritt bleibt erhalten. tags ersetzt die Tags des Wortes (für mehrere Wörter: tag_vocab).',
+      inputSchema: {
+        id: required('ID der Vokabel (aus list_vocab)'),
+        foreign: optStr(),
+        native: optStr(),
+        example: optStr(),
+        notes: optStr(),
+        tags: z.array(z.string()).optional().describe('Optional: neue Tags (ersetzt die bisherigen)'),
+      },
       annotations: { idempotentHint: true },
     },
     async ({ id, ...patch }) => {
@@ -277,7 +396,7 @@ export const registerTools = (server: McpServer, { db, user, family, speechQueue
     },
     async ({ ids, confirm }) => {
       if (confirm !== true) {
-        const found = await Promise.all(ids.map((id) => data.getVocabInFamily(db, family.id, id)));
+        const found = await Promise.all(ids.map((id) => data.getVocabToModify(db, family.id, id)));
         return `Vorschau, würde löschen:\n${found.map((v) => `- ${v.foreign_text} = ${v.native_text}`).join('\n')}\nZum Löschen erneut mit confirm=true aufrufen.`;
       }
       const deleted = await data.deleteVocab(db, family.id, ids);
@@ -307,7 +426,7 @@ export const registerTools = (server: McpServer, { db, user, family, speechQueue
     {
       title: 'Liste pausieren / fortsetzen',
       description:
-        'Pausiert eine Liste für ein Kind (z. B. nach der Klassenarbeit) oder setzt sie fort. Der Fortschritt bleibt erhalten; pausierte Listen kommen nicht in die tägliche Runde, können aber gepaukt werden.',
+        'Pausiert eine Liste für ein Kind (z. B. nach der Klassenarbeit) oder setzt sie fort. Der Fortschritt bleibt erhalten; pausierte Listen kommen nicht in die tägliche Runde und auf „Heute zu tun“, können aber weiter geübt werden.',
       inputSchema: { kid: kidRef, list: listRef, active: z.boolean().describe('false = pausieren, true = fortsetzen') },
       annotations: { idempotentHint: true },
     },
@@ -339,23 +458,34 @@ export const registerTools = (server: McpServer, { db, user, family, speechQueue
     'kid_progress',
     {
       title: 'Lernstand eines Kindes',
-      description: 'Lernstand: pro Liste gesehen/sicher/fällig, heute geübt, Serie (aktuell und beste), letzte 7 Tage, Wochenziel, Level, Punkte, Tagesziel und Abzeichen, die schwierigsten Wörter und die letzten Tests.',
+      description:
+        'Lernstand: pro Liste die Stufen neu / am Lernen / fast sicher / sicher und fällige Karten, „Heute zu tun“ (erledigt?), die letzten 7 Tage, Serie, Wochenziel, Level, Punkte, Tagesziel und Abzeichen, schwierigste Wörter, Vokabeltests (Termine, auch vergangene mit Stand am Testtag) und die letzten geschriebenen Tests.',
       inputSchema: { kid: kidRef },
       annotations: { readOnlyHint: true },
     },
     async (a) => {
       const kid = await data.findKid(db, family.id, a.kid);
-      const p = await data.kidProgress(db, kid);
+      const [p, todos, days, exams] = await Promise.all([
+        data.kidProgress(db, kid),
+        data.kidTodos(db, kid),
+        data.kidRecentDays(db, kid.id),
+        data.kidExams(db, kid, { includePast: true }),
+      ]);
+      const levels = (l: data.ListProgress) =>
+        (['secure', 'almost', 'learning', 'new'] as const).map((k) => `${l.levels[k]} ${LEVEL_LABEL[k]}`).join(', ');
       const lines = [
-        `${kid.emoji} ${kid.name} · Methode ${schedulers[kid.algorithm].label}`,
+        `${kid.emoji} ${kid.name}`,
         `Heute: ${p.reviewsToday} Abfragen, davon ${p.correctToday} gewusst · Serie: ${p.streak} Tage`,
+        `Heute zu tun: ${todos.items.filter((i) => i.done).length} von ${todos.items.length} erledigt${todos.items.length ? ` (${todos.items.map((i) => `${i.done ? '✅' : '⬜'} ${i.title}${i.tag ? ` – ${i.tag}` : ''}`).join('; ')})` : ''}`,
+        `Letzte 7 Tage: ${days.map((d) => `${weekdayOf(d.date).slice(0, 2)} ${shortDate(d.date)} ${d.rounds} Runden/${d.answers} Antworten`).join(' · ')}`,
         ...(await gamificationLines(db, kid)),
         '',
         ...p.lists.map(
           (l) =>
-            `- „${l.name}“${l.active ? '' : ' (pausiert)'}: ${l.seen}/${l.cards} Karten gesehen, ${l.mastered} sicher, ${l.due} jetzt fällig`,
+            `- „${l.name}“${l.active ? '' : ' (pausiert)'}: ${l.cards} Karten: ${levels(l)} · ${l.due} jetzt fällig`,
         ),
       ];
+      if (exams.length) lines.push('', 'Vokabeltests:', ...exams.map((e) => `- ${examLine(e)}`));
       if (p.hardest.length)
         lines.push('', 'Schwierigste Wörter:', ...p.hardest.map((h) => `- ${h.foreign_text} = ${h.native_text} (${h.lapses}× nicht gewusst)`));
       const tests = await data.kidTests(db, kid.id, 5);
@@ -375,6 +505,160 @@ export const registerTools = (server: McpServer, { db, user, family, speechQueue
     },
   );
 
+  const examSelection = {
+    list: listRef.describe('Name oder ID der Vokabelliste, aus der die Testwörter kommen'),
+    from_position: optInt('Optional: erstes Wort (Nummer wie in list_vocab, 1 = erstes Wort der Liste)'),
+    to_position: optInt('Optional: letztes Wort (einschließlich)'),
+    tags: z.array(z.string()).optional().describe('Optional: Wörter mit einem dieser Tags (z. B. ["Seite 5", "Seite 6"]); siehe list_tags'),
+    exclude_tags: z.array(z.string()).optional().describe('Optional: Wörter mit einem dieser Tags weglassen'),
+    words: z
+      .array(z.string())
+      .optional()
+      .describe('Optional: diese Wörter (Fremdwort, Übersetzung oder ID aus list_vocab), auch zusätzlich zu tags. Ohne tags/words: alle Wörter der Liste.'),
+    direction: direction.optional().describe('Abfragerichtung im Test; Standard: wie die Liste dem Kind zugewiesen ist, sonst to_native.'),
+  };
+  const selectionOf = (a: {
+    list: string;
+    from_position?: number;
+    to_position?: number;
+    tags?: string[];
+    exclude_tags?: string[];
+    words?: string[];
+    direction?: data.ListDirection;
+  }) => ({
+    list: a.list,
+    from: a.from_position,
+    to: a.to_position,
+    tags: a.tags,
+    excludeTags: a.exclude_tags,
+    words: a.words,
+    direction: a.direction,
+  });
+
+  tool(
+    'create_exam',
+    {
+      title: 'Vokabeltest eintragen',
+      description:
+        'Trägt einen anstehenden Vokabeltest (Klassenarbeit, Test) ein. Ist die Liste eine Klassenliste, gilt der Test für die ganze Klasse (alle Kinder der Klasse sehen ihn; jedes Kind hat seinen eigenen Stand) – außer mit family_only=true, dann nur für das angegebene Kind. Das Kind sieht ihn auf seiner Startseite mit Countdown, Bereitschaft und „Für den Test üben“; die Wörter werden bis zum Termin öfter wiederholt, in der Testrichtung. Wörter: alle einer Liste, alle mit bestimmten Tags (z. B. Seiten), einzelne Wörter oder Kombinationen (Tags + Extra-Wörter, exclude_tags); from_position/to_position grenzen vorher auf einen Bereich ein. Weitere Listen mit update_exam (add=true) hinzufügen.',
+      inputSchema: {
+        kid: optStr('Name oder ID des Kindes (nötig für Familienlisten oder mit family_only=true)'),
+        class: optStr('Optional: Name oder ID der Klasse (Standard: die Klasse der Liste)'),
+        family_only: optBool('true = nur für das angegebene Kind eintragen, auch bei einer Klassenliste'),
+        name: required('Name des Tests, z. B. „Englisch Unit 3“'),
+        date: required('Datum des Tests als JJJJ-MM-TT'),
+        ...examSelection,
+      },
+    },
+    async ({ class: classRef, family_only, ...a }) => {
+      if (classRef && family_only) throw new UserError('Bitte entweder class oder family_only angeben, nicht beides.');
+      const kid = a.kid ? await data.findKid(db, family.id, a.kid) : null;
+      let classId: string | null = null;
+      if (!family_only) {
+        const classes = await myClasses(db, family.id);
+        if (classRef) {
+          const cls = classes.find((c) => c.id === classRef.trim() || c.name.toLowerCase() === classRef.trim().toLowerCase());
+          if (!cls) throw new UserError(`Keine Klasse „${classRef}“. Klassen: ${classes.map((c) => c.name).join(', ') || 'keine'}.`);
+          classId = cls.id;
+        } else {
+          // Like create_list: a class list makes a class test (the family's class, or the list's class).
+          const list = await data.findList(db, family.id, a.list);
+          if (list.class_id && classes.some((c) => c.id === list.class_id)) classId = list.class_id;
+        }
+      }
+      if (!classId && !kid) throw new UserError('Bitte mit kid angeben, für welches Kind der Test ist (oder mit class für welche Klasse).');
+      const r = await data.createExam(db, family.id, classId ? null : kid, { name: a.name, date: a.date, classId, ...selectionOf(a) });
+      const past = r.exam.date < berlinToday() ? ' Achtung: das Datum liegt in der Vergangenheit.' : '';
+      const who = classId ? 'die ganze Klasse' : kid!.name;
+      const hint = !classId && !r.assigned ? ` Hinweis: ${kid!.name} lernt „${r.list.name}“ sonst nicht – die Wörter kommen nur über „Für den Test üben“ dran.` : '';
+      return `Vokabeltest „${r.exam.name}“ für ${who} am ${dateLabel(r.exam.date)} eingetragen (id ${r.exam.id}): ${r.vocab.length} Wörter aus „${r.list.name}“ (${DIRECTION_LABEL[r.direction]}).${hint}${past}`;
+    },
+  );
+
+  tool(
+    'update_exam',
+    {
+      title: 'Vokabeltest ändern',
+      description:
+        'Ändert Name oder Datum eines Vokabeltests oder seine Wörter. Mit list (und optional Tags/Wörtern/Bereich) wird die Wortauswahl ersetzt; mit add=true kommen die Wörter dazu (z. B. eine zweite Liste).',
+      inputSchema: {
+        exam: required('Name oder ID des Tests (siehe list_exams)'),
+        kid: optStr('Optional: Name oder ID des Kindes, falls mehrere Tests gleich heißen'),
+        name: optStr('Neuer Name'),
+        date: optStr('Neues Datum als JJJJ-MM-TT'),
+        ...examSelection,
+        list: listRef.optional().describe('Optional: Liste für die neue Wortauswahl'),
+        add: z.boolean().optional().describe('true = Wörter hinzufügen statt die Auswahl zu ersetzen'),
+      },
+      annotations: { idempotentHint: true },
+    },
+    async (a) => {
+      const kidId = a.kid ? (await data.findKid(db, family.id, a.kid)).id : undefined;
+      const exam = await data.findExam(db, family.id, a.exam, kidId);
+      const r = await data.updateExam(db, family.id, exam, {
+        name: a.name,
+        date: a.date,
+        selection: a.list ? selectionOf({ ...a, list: a.list }) : undefined,
+        add: a.add,
+      });
+      const words = await data.examWords(db, exam.id);
+      return `Gespeichert: „${r.exam.name}“ am ${dateLabel(r.exam.date)} · ${words.length} Wörter.`;
+    },
+  );
+
+  tool(
+    'delete_exam',
+    {
+      title: 'Vokabeltest löschen',
+      description: 'Löscht einen eingetragenen Vokabeltest (der Lernfortschritt bleibt). Ohne confirm=true nur Vorschau.',
+      inputSchema: {
+        exam: required('Name oder ID des Tests (siehe list_exams)'),
+        kid: optStr('Optional: Name oder ID des Kindes'),
+        confirm: z.boolean().optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    async (a) => {
+      const kidId = a.kid ? (await data.findKid(db, family.id, a.kid)).id : undefined;
+      const exam = await data.findExam(db, family.id, a.exam, kidId);
+      const words = await data.examWords(db, exam.id);
+      if (a.confirm !== true)
+        return `Vorschau: Der Vokabeltest „${exam.name}“ am ${dateLabel(exam.date)} mit ${words.length} Wörtern würde gelöscht (der Lernfortschritt bleibt). Zum Löschen erneut mit confirm=true aufrufen.`;
+      await data.deleteExam(db, exam, family.id);
+      return `Vokabeltest „${exam.name}“ wurde gelöscht.`;
+    },
+  );
+
+  tool(
+    'list_exams',
+    {
+      title: 'Vokabeltests anzeigen',
+      description:
+        'Zeigt die eingetragenen Vokabeltests (eigene und Klassentests; alle Kinder oder eins), mit Wörtern und Bereitschaft (sicher / fast sicher / am Lernen / neu); vergangene Tests mit dem Stand am Testtag.',
+      inputSchema: {
+        kid: optStr('Optional: Name oder ID des Kindes'),
+        include_past: z.boolean().optional().describe('Auch vergangene Tests zeigen (Standard true)'),
+        show_words: z.boolean().optional().describe('Die Wörter jedes Tests auflisten (Standard false)'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async (a) => {
+      const kids = a.kid ? [await data.findKid(db, family.id, a.kid)] : await data.listKids(db, family.id);
+      const lines: string[] = [];
+      for (const k of kids) {
+        const exams = await data.kidExams(db, k, { includePast: a.include_past !== false });
+        if (!exams.length) continue;
+        lines.push(`${k.emoji} ${k.name}:`);
+        for (const e of exams) {
+          lines.push(`- ${examLine(e)}`);
+          if (a.show_words)
+            for (const w of await data.examWords(db, e.exam.id)) lines.push(`    ${w.foreign_text} = ${w.native_text} [id ${w.id}]`);
+        }
+      }
+      return lines.length ? lines.join('\n') : 'Keine Vokabeltests eingetragen. Neu: create_exam.';
+    },
+  );
+
   tool(
     'invite_parent',
     {
@@ -391,6 +675,8 @@ export const registerTools = (server: McpServer, { db, user, family, speechQueue
         : `${email} ist eingeladen und wird beim ersten Login automatisch „${family.name}“ zugeordnet.`;
     },
   );
+
+  registerClassTools(tool, ctx);
 
   tool(
     'list_problem_reports',

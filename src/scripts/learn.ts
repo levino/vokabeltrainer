@@ -1,19 +1,20 @@
 import type { SessionCard } from '../lib/db';
+import { type ExamItemState, examReadiness } from '../lib/exam';
 import { languageName } from '../lib/langs';
-import type { SpokenVerdict } from '../lib/speech';
+import type { PronLevel, SpokenVerdict, WordScore } from '../lib/speech';
 import { canSpeak, configureSpeech, speak, stopSpeaking } from './audio';
-import { MicError, micSupported, type Recording, releaseMic, startRecording } from './recorder';
 import { reportRound } from './celebrate';
+import { buzz } from './page';
+import { MicError, micSupported, openMic, type Recording, releaseMic, startRecording } from './recorder';
 
-/** The kid's answer is binary now: right (good) or wrong (again). "hard"
- * stays a valid Grade for stored data and old outbox entries. */
+/** The kid's answer is binary: right (good) or wrong (again). "hard" stays a
+ * valid Grade for stored data and old outbox entries. */
 type Grade = 'again' | 'good';
 type Style = 'written' | 'oral';
 interface Payload {
   kidId: string;
   kidName: string;
-  mode: 'learn' | 'cram';
-  /** Chosen practice mode; null = the page shows the chooser (no script work). */
+  /** Chosen practice style; null = the page shows the chooser (no script work). */
   style: Style | null;
   cards: SessionCard[];
   home: string;
@@ -21,6 +22,12 @@ interface Payload {
   serverVoices: boolean;
   /** "Mündlich" was asked for but speech recognition is not set up here. */
   oralUnavailable: boolean;
+  /** Reported to /api/rounds when the round is finished ("Heute zu tun"). */
+  round: { id: string; mode: string; listId: string | null; examId: string | null; lang: string | null };
+  /** The kid chose the package size (then "Noch eine Runde" is offered). */
+  explicit: boolean;
+  /** Exam round: readiness feedback after the round. */
+  exam: { id: string; name: string; date: string; daysLeft: number; items: ExamItemState[] } | null;
 }
 interface QueueItem {
   card: SessionCard;
@@ -32,10 +39,14 @@ interface Answer {
   vocabId: string;
   direction: string;
   grade: Grade;
-  mode: 'learn' | 'practice';
+  mode: 'learn' | 'practice' | 'extra';
+  style: Style;
   at: number;
 }
 type SpokenResult = SpokenVerdict & { expected: string; lang: string };
+
+/** "Richtig!" stays this long before the next card comes by itself. */
+const AUTO_NEXT_MS = 1500;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
@@ -47,7 +58,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 
 // ───────────── outbox: answers survive flaky Wi-Fi and page reloads ─────────────
 const OUTBOX = 'vt-outbox';
-const loadOutbox = (): Answer[] => {
+const loadOutbox = (): (Answer & { url?: string })[] => {
   try {
     return JSON.parse(localStorage.getItem(OUTBOX) ?? '[]');
   } catch {
@@ -55,29 +66,47 @@ const loadOutbox = (): Answer[] => {
   }
 };
 let flushing = false;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+const offline = (on: boolean) => {
+  const o = document.getElementById('offline');
+  if (o) o.hidden = !on;
+};
 const flush = async () => {
   if (flushing) return;
   flushing = true;
   try {
     let box = loadOutbox();
     while (box.length) {
-      const res = await fetch('/api/review', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(box[0]),
-      }).catch(() => null);
+      const { url, ...body } = box[0];
+      // Entries for other endpoints (an unreleased round endpoint) are dropped: rounds go through celebrate.ts.
+      const res =
+        url && url !== '/api/review'
+          ? new Response(null, { status: 410 })
+          : await fetch('/api/review', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(body),
+            }).catch(() => null);
       if (!res || res.status >= 500 || res.status === 401) {
-        $('offline').hidden = false;
-        setTimeout(() => void flush(), 5000);
+        offline(true);
+        retryTimer ??= setTimeout(() => {
+          retryTimer = null;
+          void flush();
+        }, 5000);
         return;
       }
       box = loadOutbox().slice(1);
       localStorage.setItem(OUTBOX, JSON.stringify(box));
     }
-    $('offline').hidden = true;
+    offline(false);
   } finally {
     flushing = false;
   }
+};
+/** Resolves when the outbox is empty, at the latest after `ms`. */
+const whenSent = async (ms = 3000) => {
+  const until = Date.now() + ms;
+  while (loadOutbox().length && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
 };
 const send = (a: Answer) => {
   localStorage.setItem(OUTBOX, JSON.stringify([...loadOutbox(), a]));
@@ -87,7 +116,7 @@ const send = (a: Answer) => {
 // ─────────────────────────────── spoken answers ───────────────────────────────
 
 /** Sends a clip to /api/speech. `target` "foreign" = pronunciation practice
- * of the foreign word after revealing. */
+ * of the foreign word (reference text = the word, no grade). */
 const checkSpoken = async (card: SessionCard, wav: Blob, target: 'answer' | 'foreign') => {
   const q = new URLSearchParams({ vocab: card.vocabId, direction: card.direction, target });
   const res = await fetch(`/api/speech?${q}`, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: wav }).catch(() => null);
@@ -115,55 +144,64 @@ const askComment = async (card: SessionCard, r: SpokenResult, target: 'answer' |
   return body.comment ?? null;
 };
 
-const STAR = '⭐';
-const renderPronunciation = (r: SpokenResult) => {
-  const p = r.pronunciation;
-  $('pron').hidden = !p;
-  if (!p) return;
-  $('pron-stars').textContent = STAR.repeat(Math.max(1, Math.min(5, Math.round(p.score / 20))));
-  $('pron-score').textContent = `${p.score} von 100`;
-  const words = $('pron-words');
-  words.replaceChildren();
-  for (const w of p.words) {
-    if (w.error === 'Insertion' || w.error === 'Omission') continue;
-    const cls = r.weakWords.includes(w.word) ? 'w bad' : w.accuracy < 80 ? 'w weak' : 'w';
-    const chip = el('span', cls, w.word);
-    chip.title = `${w.accuracy} von 100`;
-    words.appendChild(chip);
-  }
+/** Same thresholds as src/lib/speech.ts (wordLevel), duplicated to keep the bundle small. */
+const wordClass = (w: Pick<WordScore, 'accuracy' | 'error'>) => {
+  if (w.error === 'Omission') return 'w bad omitted';
+  const lvl = w.accuracy >= 80 ? 'green' : w.accuracy >= 60 ? 'yellow' : 'red';
+  const l = w.error === 'Mispronunciation' && lvl === 'green' ? 'yellow' : lvl;
+  return l === 'green' ? 'w' : l === 'yellow' ? 'w weak' : 'w bad';
 };
+const LIGHT_TEXT: Record<PronLevel, string> = { green: 'Super ausgesprochen!', yellow: 'Fast – noch ein bisschen üben.', red: 'Das üben wir noch.' };
 
 // ─────────────────────────────────── session ───────────────────────────────────
-export const start = () => {
+/** Starts the learning page; returns the cleanup for leaving the page. */
+export const start = (): (() => void) | void => {
   const data = JSON.parse($('session-data').textContent ?? '{}') as Payload;
-  if (!data.style) return; // the mode chooser is plain links
+  void flush();
+  if (!data.style || !data.cards.length) return; // the mode chooser is plain links; nothing to learn: the empty screen
   configureSpeech({ serverVoices: data.serverVoices });
   const queue: QueueItem[] = data.cards.map((card) => ({ card, repeat: false }));
   const missed = new Set<string>();
+  /** First answer per card in this round (for the exam feedback). */
+  const firstGrade = new Map<string, Grade>();
   const total = queue.length;
+  const startedAt = Date.now();
   let finished = 0;
   let firstTryGood = 0;
   let current: QueueItem | null = null;
-  /** Oral mode for the rest of the session (switches off if the mic or the service fails). */
+  let alive = true;
+  /** Oral mode for the rest of the round (switches off if the mic or the service fails). */
   let oral = data.style === 'oral';
   /** This card is answered by speaking (its answer language can be recognised). */
   let cardOral = false;
   /** The grade the app decided for a spoken answer (the kid may flip it). */
   let decided: Grade | null = null;
+  /** The card's recording, started when the card is shown (oral mode). */
   let recording: Recording | null = null;
   let busy = false;
+  /** Best pronunciation score of the current card (for "Besser! 72 → 88"). */
+  let bestScore: number | null = null;
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const later = (fn: () => void, ms: number) => {
+    const id = setTimeout(() => {
+      timers.delete(id);
+      if (alive) fn();
+    }, ms);
+    timers.add(id);
+  };
+
   /** The recognised spoken answer of the current card (for "Problem melden"). */
   let spoken: SpokenResult | null = null;
-  void flush();
 
   /** Tells the "Problem melden" button which card is on screen. Event
-   * contract: src/components/ReportProblem.astro. */
-  const cardEvent = (phase: 'shown' | 'revealed' | 'answered') => {
+   * contract (CardContext): src/scripts/report.ts / src/components/ReportProblem.astro. */
+  const cardEvent = (phase: 'shown' | 'revealed' | 'answered', grade: Grade | null = decided) => {
     const c = current?.card;
     const detail = c && {
       phase,
       kidId: data.kidId,
       vocabId: c.vocabId,
+      listId: c.listId,
       listName: c.listName,
       direction: c.direction,
       prompt: c.prompt,
@@ -171,21 +209,17 @@ export const start = () => {
       answer: c.answer,
       answerLang: c.answerLang,
       style: cardOral ? 'oral' : 'written',
-      mode: data.mode,
+      mode: current?.repeat || c.intro ? 'practice' : c.extra ? 'extra' : data.round.mode,
       serverVoices: data.serverVoices,
       answerGiven: spoken?.heard ?? null,
-      grade: decided,
+      grade,
       autoGrade: spoken ? (spoken.correct ? 'good' : 'again') : null,
       pronunciation: spoken?.pronunciation ? { score: spoken.pronunciation.score, weakWords: spoken.weakWords } : null,
     };
     document.dispatchEvent(new CustomEvent('vt:card', { detail: detail ?? null }));
   };
 
-  if (!total) {
-    $('empty').hidden = false;
-    return;
-  }
-  $('stage').hidden = false;
+  if (!total) return;
 
   const notice = (text: string | null) => {
     $('notice').textContent = text ?? '';
@@ -197,11 +231,14 @@ export const start = () => {
     oral = false;
     sessionNotice = 'Dieses Gerät kann kein Mikrofon benutzen. Sag die Lösung laut und prüfe selbst. 👀';
   }
+  /** Answers checked by speech recognition are oral; everything else written. */
+  const styleNow = (): Style => (cardOral ? 'oral' : 'written');
 
   const foreignOf = (c: SessionCard) =>
     c.direction === 'to_native' ? { text: c.prompt, lang: c.promptLang } : { text: c.answer, lang: c.answerLang };
 
   const show = () => {
+    cancelRecording();
     current = queue.shift() ?? null;
     spoken = null;
     if (!current) {
@@ -211,10 +248,12 @@ export const start = () => {
     const c = current.card;
     decided = null;
     busy = false;
+    bestScore = null;
     cardOral = oral && canSpeak(c.answerLang);
     $('list-name').textContent = c.listName;
     $('new-badge').hidden = !c.isNew || current.repeat;
     $('cram-badge').hidden = !current.repeat;
+    $('extra-badge').hidden = !c.extra || current.repeat;
     $('prompt-lang').textContent = languageName(c.promptLang);
     $('prompt').textContent = c.prompt;
     $('speak-prompt').hidden = !canSpeak(c.promptLang);
@@ -230,18 +269,20 @@ export const start = () => {
         (oral && !cardOral ? `${languageName(c.answerLang)} kann ich nicht verstehen – sag es laut und prüfe selbst. 👀` : null),
     );
     $('hint').textContent = cardOral
-      ? `Sag die Lösung auf ${languageName(c.answerLang)}.`
+      ? `Sag die Lösung auf ${languageName(c.answerLang)} und tippe auf „Prüfen“.`
       : oral
         ? 'Sag die Lösung laut.'
         : 'Schreib die Lösung auf deinen Zettel.';
     $('written-ask').hidden = cardOral;
     $('oral-ask').hidden = !cardOral;
     $('self-check').hidden = true;
+    $('dunno').hidden = false;
     $('checking').hidden = true;
     $('hint').hidden = false;
-    setRecordingUi(false);
     $('ask').hidden = false;
     $('answer-box').hidden = true;
+    $('written-grade').hidden = true;
+    $('oral-grade').hidden = true;
     $('verdict').hidden = true;
     $('oral-result').hidden = true;
     $('comment').hidden = true;
@@ -249,15 +290,21 @@ export const start = () => {
     $('pron').hidden = true;
     $('counter').textContent = `${finished} / ${total}`;
     $<HTMLSpanElement>('progress').style.width = `${(finished / total) * 100}%`;
+    const pc = $('prompt-card');
+    pc.classList.remove('enter');
+    void pc.offsetWidth;
+    pc.classList.add('enter');
+    // New foreign words are read out once so the kid hears the pronunciation;
+    // the microphone starts listening after that.
+    const intro = c.isNew && c.direction === 'to_native' ? speak(c.prompt, c.promptLang) : Promise.resolve();
+    if (cardOral) void intro.then(() => (current?.card === c ? listen(c) : undefined));
     cardEvent('shown');
-    // New foreign words are read out once so the kid hears the pronunciation.
-    if (c.isNew && c.direction === 'to_native') void speak(c.prompt, c.promptLang);
   };
 
   /** Shows the answer. `spoken`: the oral result view (verdict, Weiter) instead of ❌/✅. */
   const reveal = (spoken = false) => {
     if (!current) return;
-    stopRecording();
+    cancelRecording();
     $('ask').hidden = true;
     $('answer-box').hidden = false;
     $('written-grade').hidden = spoken;
@@ -265,9 +312,9 @@ export const start = () => {
     $('oral-result').hidden = !spoken;
     const c = current.card;
     const f = foreignOf(c);
-    $('hear-right').hidden = !canSpeak(c.answerLang);
+    $('hear-right').hidden = !canSpeak(f.lang);
     $('practice').hidden = !(oral && canSpeak(f.lang));
-    $('practice').textContent = `🗣️ „${f.text}“ nachsprechen`;
+    $('practice').textContent = '🗣️ Nochmal sprechen';
     cardEvent('revealed');
   };
 
@@ -280,10 +327,14 @@ export const start = () => {
       vocabId: c.vocabId,
       direction: c.direction,
       grade: g,
-      mode: current.repeat || data.mode === 'cram' ? 'practice' : 'learn',
+      // Repeats and receptive introductions are practice; Extra-Runde cards barely touch the schedule.
+      mode: current.repeat || c.intro ? 'practice' : c.extra ? 'extra' : 'learn',
+      style: styleNow(),
       at: Date.now(),
     });
+    cardEvent('answered', g);
     const key = `${c.vocabId}|${c.direction}`;
+    if (!current.repeat && !c.intro && !firstGrade.has(key)) firstGrade.set(key, g);
     if (g === 'again') {
       missed.add(key);
       // Not known: the card comes back a few cards later.
@@ -296,53 +347,78 @@ export const start = () => {
   };
 
   const done = () => {
+    cancelRecording();
+    // The round is over: give the microphone back right away.
+    releaseMic();
     $('stage').hidden = true;
     $('done').hidden = false;
     $<HTMLSpanElement>('progress').style.width = '100%';
     $('counter').textContent = `${total} / ${total}`;
     $('done-title').textContent = `Super gemacht, ${data.kidName}!`;
     $('done-text').textContent = `${total} ${total === 1 ? 'Karte' : 'Karten'} geschafft, ${firstTryGood} davon gleich beim ersten Mal gewusst.`;
-    releaseMic();
-    void reportRound({ kidId: data.kidId, home: data.home, mode: data.mode, cards: total, firstTryGood, mount: $('done') });
-    if (data.mode === 'cram') {
+    buzz([15, 60, 15]);
+    void reportRound({
+      kidId: data.kidId,
+      home: data.home,
+      mode: data.round.mode,
+      roundId: data.round.id,
+      listId: data.round.listId,
+      examId: data.round.examId,
+      lang: data.round.lang,
+      // An oral round that fell back to written counts as written.
+      style: oral ? 'oral' : 'written',
+      cards: total,
+      firstTryGood,
+      startedAt,
+      mount: $('done'),
+    });
+    if (data.exam) {
+      // Readiness with this round's first answers (recall on the exam day is unknown for them: counted as known).
+      const items = data.exam.items.map((it) => {
+        const g = firstGrade.get(`${it.vocabId}|${it.direction}`);
+        return g ? { ...it, last: g, recall: null } : it;
+      });
+      const fb = $('exam-feedback');
+      fb.textContent = `📅 ${data.exam.name}: ${examReadiness(items, data.exam.date, data.exam.daysLeft).message}`;
+      fb.hidden = false;
+    }
+    if (data.explicit) {
       const btn = $('again-round');
       btn.hidden = false;
-      btn.onclick = () => location.reload();
+      btn.onclick = () => void whenSent().then(() => location.reload());
     }
+    // Leave only once the answers are stored (or after 3 s), so the home page
+    // already shows the to-do as done.
+    $('done')
+      .querySelectorAll<HTMLAnchorElement>('a[href]')
+      .forEach((a) => {
+        a.onclick = (e) => {
+          e.preventDefault();
+          void whenSent().then(() => location.assign(a.href));
+        };
+      });
   };
 
   // ───────────── oral mode ─────────────
-  function setRecordingUi(on: boolean) {
-    $('record').classList.toggle('on', on);
-    $('record-label').textContent = on ? 'Fertig? Tippen' : 'Antwort sagen';
-    $('level').hidden = !on;
-    $('dunno').hidden = on;
-  }
-  function stopRecording() {
-    recording?.stop();
-  }
-
-  /** Records one clip; null if nothing was heard or the mic failed (handled here). */
-  const record = async (onStart: () => void, onStop: () => void): Promise<Blob | null> => {
-    stopSpeaking();
-    try {
-      recording = await startRecording((level) => {
-        $<HTMLSpanElement>('level').firstElementChild!.setAttribute('style', `width:${Math.min(100, level * 600)}%`);
-      });
-    } catch (e) {
-      micFailed(e);
-      return null;
-    }
-    onStart();
-    const clip = await recording.done;
-    recording = null;
-    onStop();
-    return clip?.wav ?? null;
+  const setLevel = (level: number) => {
+    $<HTMLSpanElement>('level').firstElementChild?.setAttribute('style', `width:${Math.min(100, level * 600)}%`);
   };
+  /** While listening the button checks the answer; otherwise it starts listening (a tap). */
+  const setListening = (on: boolean) => {
+    $('rec-dot').classList.toggle('on', on);
+    $('record').textContent = on || busy ? '✅ Prüfen' : '🎤 Zuhören';
+    if (!on) setLevel(0);
+  };
+  function cancelRecording() {
+    recording?.cancel();
+    recording = null;
+    setListening(false);
+  }
 
   /** No microphone: the rest of the round is checked by the kid herself. */
   const micFailed = (e: unknown) => {
     oral = false;
+    releaseMic();
     sessionNotice =
       e instanceof MicError && e.reason === 'denied'
         ? 'Ich darf das Mikrofon nicht benutzen. Erlaube es in den Einstellungen des Browsers – bis dahin: sag es laut und prüfe selbst. 👀'
@@ -356,40 +432,58 @@ export const start = () => {
     $('hint').textContent = 'Sag die Lösung laut.';
   };
 
-  /** Recognition failed: try again, or check yourself. */
-  const notUnderstood = (msg: string) => {
+  /** Starts listening for the current card (the stream stays open for the round). */
+  async function listen(card: SessionCard) {
+    if (!alive || !cardOral || current?.card !== card) return;
+    cancelRecording();
+    try {
+      const r = await startRecording(setLevel, { manual: true });
+      if (!alive || current?.card !== card) return r.cancel();
+      recording = r;
+      setListening(true);
+    } catch (e) {
+      micFailed(e);
+    }
+  }
+
+  /** Recognition failed: listen again, or check yourself. */
+  const notUnderstood = (card: SessionCard, msg: string) => {
     $('checking').hidden = true;
+    $('oral-ask').hidden = false;
     $('hint').hidden = false;
-    $('hint').textContent = `${msg} Noch mal? 🎤`;
+    $('hint').textContent = `${msg} Sag es noch mal und tippe auf „Prüfen“. 🎤`;
     $('self-check').hidden = false;
     busy = false;
+    void listen(card);
   };
 
-  const answerByVoice = async () => {
+  /** "Prüfen": stop listening, check the clip. */
+  const check = async () => {
     if (!current || busy) return;
-    if (recording) return stopRecording();
     const card = current.card;
-    const wav = await record(
-      () => setRecordingUi(true),
-      () => setRecordingUi(false),
-    );
-    if (!wav) {
-      if (oral && current?.card === card) notUnderstood('Ich habe nichts gehört.');
-      return;
-    }
+    const rec = recording;
+    recording = null;
+    setListening(false);
+    if (!rec) return void listen(card);
     busy = true;
+    rec.stop();
+    const clip = await rec.done;
+    if (!alive || current?.card !== card) return;
+    if (!clip) return notUnderstood(card, 'Ich habe nichts gehört.');
     $('hint').hidden = true;
     $('oral-ask').hidden = true;
     $('checking').hidden = false;
-    const r = await checkSpoken(card, wav, 'answer');
+    const r = await checkSpoken(card, clip.wav, 'answer');
     busy = false;
-    if (current?.card !== card) return;
-    $('oral-ask').hidden = false;
+    if (!alive || current?.card !== card) return;
+    $('checking').hidden = true;
     if (!r.ok) {
-      if (r.reason === 'nothing') return notUnderstood('Ich habe nichts verstanden.');
+      if (r.reason === 'nothing') return notUnderstood(card, 'Ich habe nichts verstanden.');
       // The service is down or not set up: check yourself (for the rest of the round if not set up).
-      if (r.status === 503) oral = false;
-      $('checking').hidden = true;
+      if (r.status === 503) {
+        oral = false;
+        releaseMic();
+      }
       notice(`${r.error} Prüf selbst. 👀`);
       return reveal(false);
     }
@@ -417,8 +511,46 @@ export const start = () => {
     });
   };
 
-  const showSpoken = (card: SessionCard, r: SpokenResult) => {
+  /** Colours every word of the target by its accuracy, plus the traffic light and the score. */
+  const renderPronunciation = (r: SpokenResult) => {
+    const p = r.pronunciation;
+    $('pron').hidden = !p;
+    if (!p || !r.level) return;
+    $('pron-light').className = `light ${r.level}`;
+    $('pron-light').title = LIGHT_TEXT[r.level];
+    $('pron-score').textContent = `${p.score} von 100`;
+    const delta = $('pron-delta');
+    if (bestScore !== null && p.score !== bestScore) {
+      delta.hidden = false;
+      delta.textContent = p.score > bestScore ? `Besser! ${bestScore} → ${p.score}` : `${bestScore} → ${p.score}`;
+    } else delta.hidden = true;
+    bestScore = Math.max(bestScore ?? 0, p.score);
+    const words = $('pron-words');
+    words.replaceChildren();
+    for (const w of p.words) {
+      if (w.error === 'Insertion') continue;
+      const chip = el('span', wordClass(w), w.word);
+      chip.title =
+        w.error === 'Omission' ? 'nicht gehört' : w.error === 'Mispronunciation' ? `falsch ausgesprochen (${w.accuracy} von 100)` : `${w.accuracy} von 100`;
+      chip.dataset.accuracy = String(w.accuracy);
+      words.appendChild(chip);
+    }
+  };
+
+  /** Right and well pronounced: "Richtig!" for a moment, then the next card by itself. */
+  const autoNext = (card: SessionCard) => {
+    const f = $('flash');
+    f.hidden = false;
+    buzz(12);
+    later(() => {
+      f.hidden = true;
+      if (current?.card === card) grade('good');
+    }, AUTO_NEXT_MS);
+  };
+
+  function showSpoken(card: SessionCard, r: SpokenResult) {
     spoken = r;
+    if (r.correct && (r.level === 'green' || r.level === null)) return autoNext(card);
     reveal(true);
     setVerdict(r.correct ? 'good' : 'again');
     $('override').hidden = false;
@@ -428,7 +560,7 @@ export const start = () => {
     else $('comment').hidden = true;
     // Wrong: hear how it is said.
     if (!r.correct) void speak(card.answer, card.answerLang);
-  };
+  }
 
   /** "Weiß ich nicht": show the answer, counts as not known. */
   const dunno = () => {
@@ -447,73 +579,158 @@ export const start = () => {
     void speak(current.card.answer, current.card.answerLang);
   };
 
-  /** After revealing: say the foreign word again; only the pronunciation is rated. */
+  /** After the answer: say the foreign word or phrase again, as often as
+   * wanted. Only the pronunciation is rated; the grade stays as it is and no
+   * answer is logged. */
   const practice = async () => {
     if (!current || busy) return;
-    if (recording) return stopRecording();
+    if (recording) return recording.stop();
     const card = current.card;
     const out = $('practice-result');
     const btn = $('practice');
-    const label = btn.textContent;
-    const wav = await record(
-      () => {
-        btn.textContent = '⏹️ Fertig? Tippen';
-        out.hidden = false;
-        out.textContent = 'Ich höre zu …';
-      },
-      () => (btn.textContent = label),
-    );
-    if (!wav) {
-      out.textContent = oral ? 'Ich habe nichts gehört. Noch mal?' : '';
+    let rec: Recording;
+    try {
+      rec = await startRecording(setLevel);
+    } catch (e) {
+      micFailed(e);
+      return;
+    }
+    recording = rec;
+    btn.textContent = '⏹️ Fertig? Tippen';
+    out.hidden = false;
+    out.textContent = 'Ich höre zu …';
+    const clip = await rec.done;
+    if (recording === rec) recording = null;
+    if (!alive || current?.card !== card) return;
+    btn.textContent = '🗣️ Nochmal sprechen';
+    if (!clip) {
+      out.textContent = 'Ich habe nichts gehört. Noch mal?';
       return;
     }
     busy = true;
     out.textContent = 'Ich höre mir das an … 👂';
-    const r = await checkSpoken(card, wav, 'foreign');
+    const r = await checkSpoken(card, clip.wav, 'foreign');
     busy = false;
-    if (current?.card !== card) return;
+    if (!alive || current?.card !== card) return;
     if (!r.ok) {
       out.textContent = r.error;
       return;
     }
     const res = r.result;
     if (!res.correct) out.textContent = `Ich habe „${res.heard}“ verstanden. Hör es dir noch mal an. 🔊`;
-    else if (res.pronunciationWeak) out.textContent = `Gut! Übe noch: ${res.weakWords.join(', ') || res.expected}`;
-    else out.textContent = res.pronunciation ? 'Super ausgesprochen! 🎉' : 'Richtig gesagt! 🎉';
-    if (res.correct) renderPronunciation(res);
+    else {
+      const before = bestScore;
+      renderPronunciation(res);
+      const better = before !== null && !!res.pronunciation && res.pronunciation.score > before;
+      out.textContent =
+        res.level === 'green'
+          ? better
+            ? 'Super, viel besser! 🎉'
+            : 'Super ausgesprochen! 🎉'
+          : better
+            ? 'Besser! Weiter so. 💪'
+            : `Gut! Übe noch: ${res.weakWords.join(', ') || res.expected}`;
+      if (res.level === 'green') buzz(12);
+    }
     if (res.wantComment) showComment(card, res, 'foreign');
   };
 
-  $('reveal').onclick = () => {
-    reveal(false);
-    const c = current?.card;
-    if (c?.direction === 'to_foreign') void speak(c.answer, c.answerLang);
+  /** "Los geht's": the tap that may open the microphone (iOS needs a gesture). */
+  const begin = async () => {
+    if ($('intro').hidden) return;
+    $('intro').hidden = true;
+    $('stage').hidden = false;
+    if (oral)
+      try {
+        await openMic();
+      } catch (e) {
+        micFailed(e);
+      }
+    if (alive) show();
   };
-  $('self-check').onclick = () => $('reveal').click();
-  $('record').onclick = () => void answerByVoice();
-  $('dunno').onclick = dunno;
-  $('practice').onclick = () => void practice();
-  $('speak-prompt').onclick = () => current && void speak(current.card.prompt, current.card.promptLang);
-  $('speak-answer').onclick = () => current && void speak(current.card.answer, current.card.answerLang);
-  $('hear-right').onclick = () => current && void speak(current.card.answer, current.card.answerLang);
-  $('override').onclick = () => decided && setVerdict(decided === 'good' ? 'again' : 'good');
-  $('next').onclick = () => decided && grade(decided);
+
+  const on = <K extends keyof HTMLElementEventMap>(id: string, type: K, fn: (e: HTMLElementEventMap[K]) => void) => {
+    const target = document.getElementById(id);
+    target?.addEventListener(type, fn as EventListener);
+    return () => target?.removeEventListener(type, fn as EventListener);
+  };
+  const offs = [
+    on('start', 'click', () => void begin()),
+    on('reveal', 'click', () => {
+      reveal(false);
+      const c = current?.card;
+      if (c?.direction === 'to_foreign') void speak(c.answer, c.answerLang);
+    }),
+    on('self-check', 'click', () => {
+      cancelRecording();
+      reveal(false);
+    }),
+    on('record', 'click', () => void check()),
+    on('dunno', 'click', dunno),
+    on('practice', 'click', () => void practice()),
+    on('speak-prompt', 'click', () => current && void speak(current.card.prompt, current.card.promptLang)),
+    on('speak-answer', 'click', () => current && void speak(current.card.answer, current.card.answerLang)),
+    on('hear-right', 'click', () => current && void speak(foreignOf(current.card).text, foreignOf(current.card).lang)),
+    on('override', 'click', () => decided && setVerdict(decided === 'good' ? 'again' : 'good')),
+    on('next', 'click', () => decided && grade(decided)),
+  ];
   document.querySelectorAll<HTMLButtonElement>('.grade').forEach((b) => {
-    b.onclick = () => grade(b.dataset.grade as Grade);
+    const fn = () => {
+      buzz(8);
+      grade(b.dataset.grade as Grade);
+    };
+    b.addEventListener('click', fn);
+    offs.push(() => b.removeEventListener('click', fn));
   });
-  document.addEventListener('keydown', (e) => {
+  // Ready: "Los geht's" can be tapped (disabled until the script runs).
+  document.getElementById('start')?.removeAttribute('disabled');
+  const onKey = (e: KeyboardEvent) => {
     if (e.target instanceof HTMLInputElement) return;
+    if (!$('intro').hidden) {
+      if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault();
+        void begin();
+      }
+      return;
+    }
     const asking = !$('ask').hidden;
     if (asking && !$('written-ask').hidden && (e.key === ' ' || e.key === 'Enter')) {
       e.preventDefault();
       $('reveal').click();
+    } else if (asking && !$('oral-ask').hidden && e.key === 'Enter') {
+      e.preventDefault();
+      void check();
     } else if (!asking && !$('written-grade').hidden && ['1', '2'].includes(e.key)) {
       grade(e.key === '1' ? 'again' : 'good');
     } else if (!asking && !$('oral-grade').hidden && e.key === 'Enter') {
       e.preventDefault();
       if (decided) grade(decided);
     }
-  });
-  window.addEventListener('online', () => void flush());
-  show();
+  };
+  const onOnline = () => void flush();
+  // Hidden (app switch, screen off) releases the mic (recorder.ts). Back again,
+  // the microphone is only opened after a tap ("Zuhören").
+  const onVisible = () => {
+    if (document.visibilityState !== 'visible' || !cardOral || !current || $('ask').hidden || busy) return;
+    recording = null;
+    setListening(false);
+    $('hint').hidden = false;
+    $('hint').textContent = 'Tippe auf „Zuhören“, dann sag die Lösung. 🎤';
+  };
+  document.addEventListener('keydown', onKey);
+  window.addEventListener('online', onOnline);
+  document.addEventListener('visibilitychange', onVisible);
+
+  return () => {
+    alive = false;
+    cancelRecording();
+    releaseMic();
+    stopSpeaking();
+    timers.forEach(clearTimeout);
+    timers.clear();
+    offs.forEach((off) => off());
+    document.removeEventListener('keydown', onKey);
+    window.removeEventListener('online', onOnline);
+    document.removeEventListener('visibilitychange', onVisible);
+  };
 };

@@ -50,7 +50,8 @@ describe('levels', () => {
 
 describe('daily goal', () => {
   it('reports progress and caps the ring at 100 %', () => {
-    expect(g.dailyGoal(5, 20)).toEqual({ goal: 20, done: 5, reached: false, progress: 0.25 });
+    expect(g.dailyGoal(5, 20)).toEqual({ goal: 20, done: 5, reached: false, progress: 0.25, unit: 'Karten' });
+    expect(g.dailyGoal(1, 2, 'Aufgaben').unit).toBe('Aufgaben');
     expect(g.dailyGoal(25, 20)).toMatchObject({ reached: true, progress: 1 });
     expect(g.dailyGoal(0, 0).goal).toBe(1);
   });
@@ -266,27 +267,29 @@ describe('rounds and celebrations', () => {
     const start = Date.UTC(2026, 2, 2, 15);
     for (const [i, w] of words.entries()) await answer(kid, w.id, 'good', start + i * 1000);
     const t = start + 10_000;
-    const round = { id: 'round-abc-123', mode: 'learn', cards: 6, firstTryGood: 6, startedAt: start };
-    const c = await g.finishRound(db, kid, round, t);
+    // The daily goal is "Heute zu tun": here (no speech recognition) one written English round.
+    const round = { id: 'round-abc-123', mode: 'learn', cards: 6, firstTryGood: 6, startedAt: start, lang: 'en', style: 'written' };
+    const c = await g.finishRound(db, kid, round, t, { oral: false });
     const codes = c.newAchievements.map((a) => a.code);
     expect(codes).toEqual(expect.arrayContaining(['first-round', 'perfect-round', 'daily-goal']));
     expect(codes).not.toContain('first-words');
     expect(c.perfect).toBe(true);
-    expect(c.daily).toMatchObject({ done: 6, goal: 5, reached: true, justReached: true });
+    expect(c.daily).toMatchObject({ done: 1, goal: 1, unit: 'Aufgaben', reached: true, justReached: true });
     expect(c.gained).toBe(6 * g.POINTS.review.good + g.roundPoints(6, 6) + codes.length * g.POINTS.achievement);
     expect(c.points).toBe(c.gained);
     expect(c.levelUp).toBe(c.level.level > 1);
 
     // Reporting the same round again (a retry) books nothing new.
-    const again = await g.finishRound(db, kid, round, t + 1000);
+    const again = await g.finishRound(db, kid, round, t + 1000, { oral: false });
     expect(again.points).toBe(c.points);
     expect(again.gained).toBe(c.gained);
     expect(again.newAchievements).toEqual([]);
-    const g2 = await g.kidGamification(db, kid, { t });
+    const g2 = await g.kidGamification(db, kid, { t, oral: false });
     expect(g2.week.practised).toBe(1);
     expect(g2.newest).not.toBeNull();
     expect(g2.badges.filter((b) => b.unlockedAt).map((b) => b.code)).toEqual(expect.arrayContaining(codes));
-    expect(g2.badges.some((b) => b.code === 'exam-hero')).toBe(false); // secret until hooked up
+    // Testheld is hooked up to exams now: visible, but not yet earned.
+    expect(g2.badges.find((b) => b.code === 'exam-hero')?.unlockedAt).toBeNull();
   });
 
   it('rejects malformed round ids and clamps counts', async () => {
@@ -313,7 +316,7 @@ describe('rounds and celebrations', () => {
     expect(s.reviewDays).toHaveLength(2);
     expect(s.localHours).toEqual([7, 20]);
     expect(s.languages.sort()).toEqual(['en', 'fr']);
-    expect(s.answerModes).toEqual(['learn', 'test']);
+    expect(s.answerModes).toEqual(['learn', 'photo', 'test']);
     const earned = g.earnedAchievements(s);
     expect(earned).toEqual(expect.arrayContaining(['early-bird', 'night-owl', 'multilingual', 'comeback']));
     expect(earned).not.toContain('both-modes');
@@ -358,10 +361,11 @@ describe('MCP', () => {
 
     const prog = (await call('kid_progress', { kid: kid.id })).content[0].text;
     expect(prog).toMatch(/Level 1 „Wortsucher“ 🐣 · 10 Punkte/);
-    expect(prog).toContain('Tagesziel: 1/30 Karten heute');
+    expect(prog).toMatch(/Tagesziel: 0\/\d Aufgaben heute \(Heute zu tun/);
     expect(prog).toContain('Wochenziel: 0 von 4 Tagen');
     expect(prog).toContain('Letzte 7 Tage:');
-    expect(prog).toContain('Serie: aktuell 1 Tag, beste 1 Tag');
+    // A single answer without a finished round does not complete the day's to-dos.
+    expect(prog).toContain('Serie: aktuell 0 Tage, beste 0 Tage');
     expect(prog).toContain('Abzeichen (0/');
   });
 });

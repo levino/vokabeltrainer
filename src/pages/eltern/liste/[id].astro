@@ -2,7 +2,8 @@
 import type { List } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
 import { db } from '../../../lib/config';
-import { findList, languageName, listAssignments, listVocab, UserError } from '../../../lib/db';
+import { canModifyOwned, findList, languageName, listAssignments, listTaggedVocab, listTags, tagKey, UserError } from '../../../lib/db';
+import { classLabel, findClass } from '../../../lib/classes';
 
 // Read-only. Words are added and edited through Claude (MCP).
 const family = Astro.locals.family!;
@@ -13,14 +14,25 @@ try {
   if (e instanceof UserError) return Astro.redirect('/eltern');
   throw e;
 }
-const [words, learners] = await Promise.all([listVocab(db(), list.id), listAssignments(db(), list.id)]);
+// ?tag=… shows only the words with that tag (a read-only filter).
+const tag = Astro.url.searchParams.get('tag')?.trim() || null;
+const [all, learners, tags] = await Promise.all([listTaggedVocab(db(), list.id), listAssignments(db(), list.id, family.id), listTags(db(), list.id)]);
+const numbered = all.map((w, i) => ({ ...w, n: i + 1 }));
+const words = tag ? numbered.filter((w) => w.tags.some((t) => tagKey(t) === tagKey(tag))) : numbered;
+const cls = list.class_id ? await findClass(db(), family.id, list.class_id) : null;
+const canModify = await canModifyOwned(db(), family.id, list);
 const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fremdsprache', both: 'Beide Richtungen' };
 ---
 <Layout title={list.name} back={{ href: '/eltern', label: 'Elternbereich' }}>
   <main>
     <h1>{list.name} <span class="pill">{languageName(list.foreign_lang)} → {languageName(list.native_lang)}</span></h1>
+    {cls && (
+      <p class="card small">🎒 Klassenliste von <a href={`/eltern/klasse/${cls.id}`}>{classLabel(cls)}</a> – alle Familien der Klasse sehen sie und können Wörter ergänzen.
+        {canModify ? ' Ihr dürft sie ändern und löschen.' : ' Ändern und löschen dürfen nur die anlegende Familie und die Admins; für eigene Änderungen in Claude „Kopiere die Liste in unsere Familie“.'}
+        Der Lernstand bleibt pro Kind privat.</p>
+    )}
 
-    <h2>Wer lernt diese Liste?</h2>
+    <h2>{cls ? 'Wer von euch lernt diese Liste?' : 'Wer lernt diese Liste?'}</h2>
     <div class="card">
       {learners.length === 0 ? (
         <p class="muted">Noch keinem Kind zugewiesen. Bitte in Claude: „Weise Mia die Liste {list.name} zu.“</p>
@@ -37,19 +49,29 @@ const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fr
       )}
     </div>
 
-    <h2>{words.length} Wörter</h2>
-    {words.length === 0 ? (
+    <h2>{tag ? `${words.length} von ${all.length} Wörtern mit „${tag}“` : `${all.length} Wörter`}</h2>
+    {tags.length > 0 && (
+      <p class="row tags">
+        <a class={`chip ${tag ? '' : 'on'}`} href={`/eltern/liste/${list.id}`}>Alle</a>
+        {tags.map((t) => (
+          <a class={`chip ${tag && tagKey(tag) === tagKey(t.tag) ? 'on' : ''}`} href={`/eltern/liste/${list.id}?tag=${encodeURIComponent(t.tag)}`}>{t.tag} <span class="muted">{t.count}</span></a>
+        ))}
+      </p>
+    )}
+    {all.length === 0 ? (
       <div class="card muted">Noch keine Wörter. Bitte in Claude: „Füge der Liste {list.name} diese Vokabeln hinzu: …“</div>
     ) : (
       <div class="card">
         <table>
-          <thead><tr><th>{languageName(list.foreign_lang)}</th><th>{languageName(list.native_lang)}</th><th>Beispiel / Hinweis</th></tr></thead>
+          <thead><tr><th>Nr.</th><th>{languageName(list.foreign_lang)}</th><th>{languageName(list.native_lang)}</th><th>Beispiel / Hinweis</th><th>Tags</th></tr></thead>
           <tbody>
             {words.map((w) => (
               <tr>
+                <td class="small muted">{w.n}</td>
                 <td><strong>{w.foreign_text}</strong></td>
                 <td>{w.native_text}</td>
                 <td class="small muted">{[w.example, w.notes].filter(Boolean).join(' · ')}</td>
+                <td>{w.tags.map((t) => <a class="chip small" href={`/eltern/liste/${list.id}?tag=${encodeURIComponent(t)}`}>{t}</a>)}</td>
               </tr>
             ))}
           </tbody>
@@ -61,4 +83,8 @@ const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fr
 </Layout>
 <style>
   .learners { margin: 0; padding-left: 1.2rem; }
+  .chip { display: inline-block; padding: 0.2rem 0.7rem; margin: 0 0.3rem 0.3rem 0; border-radius: 99px; border: 1px solid var(--line); background: white; text-decoration: none; color: var(--ink); font-weight: 600; }
+  .chip.on { background: var(--accent); border-color: var(--accent); color: white; }
+  .chip.on .muted { color: #dbeafe; }
+  .tags { gap: 0.2rem; }
 </style>

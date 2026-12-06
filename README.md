@@ -12,30 +12,72 @@ Auswahlseite):
    nur noch ❌ **Falsch** · ✅ **Richtig** (kein „Fast“ mehr; `again` / `good` im Lernplan).
 
 **🎤 Mündlich**
-1. Das Kind tippt auf das große 🎤 und sagt die Lösung (Aufnahme endet nach einer Sprechpause, nach
-   8 s oder auf Tippen).
+1. Vor der ersten Karte tippt das Kind **„Los geht's“** – dieser Tipp öffnet das Mikrofon (iPad-Safari
+   braucht dafür eine Berührung). Der Mikrofon-Stream bleibt für die Runde offen; bei jeder neuen Karte
+   hört die App sofort zu (roter Punkt, Pegel), das Kind sagt die Lösung und tippt **✅ Prüfen**
+   (behalten wird ab kurz vor dem ersten Laut, höchstens 9 s).
 2. Die Aufnahme geht als 16-kHz-WAV an den Server, der sie an **Azure AI Speech** weiterreicht. Zwei
    Anfragen laufen parallel: eine reine Erkennung entscheidet, *was* gesagt wurde (dieselbe unscharfe
    Prüfung wie beim Test, für Gesprochenes etwas strenger: kurze Wörter müssen stimmen), eine
-   **Aussprachebewertung** (Pronunciation Assessment, Referenz = Lösung) sagt, *wie gut*. Getrennt,
-   weil die Referenz die Erkennung verbiegt: ein „the house“ gegen die Referenz „the mouse“ kommt als
-   „the mouse“ (88/100) zurück.
-3. Das Kind sieht ✅ Richtig / ❌ Nicht ganz, was verstanden wurde, bei Fremdsprache die Aussprache
-   (Sterne, Punkte, schwache Wörter farbig markiert) und kann **„War doch richtig“** / „War doch falsch“
-   tippen, dann **Weiter**. Bei falscher Antwort wird die Lösung vorgelesen.
-4. Nur wenn die Antwort falsch oder die Aussprache schwach war (gesamt < 70 oder ein Wort < 60), schreibt
-   **Claude** (`claude-sonnet-5-5`, `effort: low`, ohne Denken, Server-Fallback) ein, zwei ermutigende
-   Sätze dazu – getrennt nachgeladen, damit das Ergebnis sofort da ist.
-5. Nach dem Aufdecken: 🔊 **Richtig anhören** und 🗣️ **Nachsprechen üben** (bewertet nur die Aussprache
-   des Fremdworts, ändert die Bewertung nicht). 🤷 **Weiß ich nicht** zeigt die Lösung (zählt als falsch).
-6. Rückfall auf Selbstbewertung: nichts verstanden → „Noch mal?“ oder **Selbst prüfen**; Mikrofon
+   **Aussprachebewertung** (Pronunciation Assessment, Referenz = Lösung, Granularität Phonem) sagt,
+   *wie gut*. Getrennt, weil die Referenz die Erkennung verbiegt: ein „the house“ gegen die Referenz
+   „the mouse“ kommt als „the mouse“ (88/100) zurück.
+3. **Richtig und gut ausgesprochen** (Ampel grün oder keine Bewertung, z. B. deutsche Antworten):
+   „✅ Richtig!“ für ≈ 1,5 s, dann kommt die nächste Karte von selbst (leichtes Vibrieren, wo es geht).
+4. **Sonst** wartet die App: ✅ Richtig / ❌ Nicht ganz, was verstanden wurde, die richtige Lösung (bei
+   falscher Antwort vorgelesen) und das **Aussprache-Feld**: Ampel und Punkte gesamt, jedes Wort farbig
+   nach `AccuracyScore` (grün ≥ 80, gelb 60–79, rot < 60; ausgelassene/falsch ausgesprochene Wörter
+   markiert). Dazu ein **Tipp von Claude** (`claude-sonnet-5-5`, ein, zwei konkrete Sätze zu den
+   schwachen Wörtern und Lauten, getrennt nachgeladen). „War doch richtig“ / „War doch falsch“, **Weiter**.
+5. 🗣️ **Nochmal sprechen** (beliebig oft) bewertet nur die Aussprache des Fremdworts und zeigt den
+   Fortschritt („Besser! 72 → 88“); es ändert weder die Bewertung noch den Lernplan und speichert keine
+   Antwort. 🔊 **Anhören** spielt die Lösung. 🤷 **Weiß ich nicht** zeigt die Lösung (zählt als falsch).
+6. Rückfall auf Selbstbewertung: nichts verstanden → noch mal sagen oder **Selbst prüfen**; Mikrofon
    verweigert/nicht vorhanden, Dienst gestört oder nicht eingerichtet → für den Rest der Runde
    Aufdecken + ❌/✅ mit Hinweis. Sprachen ohne Azure-Stimme (Latein) prüft das Kind immer selbst.
+7. **Mikrofon freigeben:** Am Rundenende, beim Verlassen der Seite (auch per Seitenwechsel in der App),
+   bei `pagehide`/`beforeunload` und sobald die Seite verdeckt wird (App-Wechsel, Bildschirm aus)
+   werden alle Spuren gestoppt und der AudioContext geschlossen – die „Mikrofon an“-Anzeige verschwindet.
+   Zurück auf der Seite hört die App erst nach einem Tipp („🎤 Zuhören“) wieder zu. Schriftlich und beim
+   Foto-Test wird das Mikrofon nie geöffnet (`src/scripts/recorder.ts`, Debug-Hook `window.__vtMic()`).
+
+Jede Antwort speichert, **wie** sie gegeben wurde (`reviews.style`: `written`, `oral`, `photo`) – für
+„Beide Modi“ und „Aussprache-Profi“.
 
 Nicht gewusste Wörter kommen in derselben Runde ein paar Karten später noch einmal. Ältere gespeicherte
 Bewertungen „fast“ (`hard`) bleiben gültig; die Lernverfahren kennen sie weiterhin.
 
-**Pauken** ist der Modus vor der Klassenarbeit: alle Wörter einer Liste, gemischt, bis jedes einmal
+## Heute zu tun, Pakete und Extra-Runden
+
+Die Startseite des Kindes zeigt oben groß **„Heute zu tun“**: jede zugewiesene Sprache in **beiden
+Arten**, z. B. „Französisch mündlich“, „Französisch schriftlich“, „Englisch mündlich“, „Englisch
+schriftlich“ (mehrere Listen einer Sprache zählen einmal; ohne Spracherkennung nur schriftlich). Jeder
+Eintrag ist ein Knopf, der die passende Runde startet (`/k/<kind>/lernen?lang=fr&modus=muendlich&n=…`).
+Abgehakt ✅ (mit kleiner Animation) wird er, sobald heute eine Runde in dieser Sprache und Art fertig
+wurde: Die Lernseite meldet das Rundenende über `POST /api/rounds` (Tabelle `rounds` mit `lang`,
+`style`, `list_id`, `exam_id`; die Runden-ID kommt aus der Seite, Wiederholungen sind harmlos).
+Steht für die Sprache ein Vokabeltest an, sind ihre Runden auf den Test ausgerichtet (Wörter und
+Richtung) und markiert („Test am Freitag!“). Hinweise wie „Seit 5 Tagen nicht geübt – heute wieder
+dran?“ kommen dazu. Nichts türmt sich auf: Nach einem ausgelassenen Tag stehen einfach wieder die
+heutigen Aufgaben da, nie „du schuldest 80 Karten“ (FSRS kümmert sich um das Fällige). Für Punkte und
+Abzeichen gilt ein Tag als geschafft, wenn alle Aufgaben erledigt sind (Tagesziel „x von y Aufgaben“;
+`daily_goal` in Karten zählt nur, solange ein Kind keine Listen hat). Logik: `src/lib/plan.ts`,
+`kidTodos` in `src/lib/db.ts`.
+
+Daneben stellt sich das Kind frei ein **Paket** zusammen: Sprache, Liste, Richtung, schriftlich oder
+mündlich und 10 / 20 / 50 Wörter oder „Alles Fällige“. URL:
+`/k/<kind>/lernen?n=20&list=…|lang=…|tag=…|exam=…&modus=schriftlich|muendlich&richtung=gemischt|hin|zurueck`.
+Eine Runde hat immer **eine Sprache** (ohne Angabe die mit den meisten fälligen Karten); Listen
+derselben Sprache werden gemischt. Gefüllt wird (`src/lib/packages.ts`):
+
+1. fällige Karten (die ältesten zuerst),
+2. neue Wörter im Rahmen des Tageslimits. Wählt das Kind ein Paket, das größer ist als seine normale
+   Runde, darf das Limit maßvoll überschritten werden: bis 1,5 × Tageslimit pro Tag (10 → 15).
+   Test-Pakete kennen kein Tageslimit,
+3. freie Plätze: **Extra-Runde** mit den wackligsten bzw. am längsten nicht gesehenen Wörtern. Diese
+   Antworten werden mit `mode = 'extra'` gespeichert und verändern den Plan kaum: falsch → spätestens
+   morgen wieder fällig, richtig → nichts (so blähen Extra-Runden keine Abstände auf).
+**Üben** ist der Modus vor der Klassenarbeit: alle Wörter einer Liste, gemischt, bis jedes einmal
 sitzt. Er verschiebt den Lernplan nicht.
 
 ## Test schreiben 📝
@@ -150,18 +192,70 @@ sonst nur Kategorie, Beschreibung, Zeit, Kind und Familie.
   `src/components/ReportProblem.astro`). Lokal liefern `SPEECH_STUB=1`/`TRANSCRIBE_STUB=1` Stub-Transkript
   und Stub-Zusammenfassung; e2e: `BASE_URL=http://localhost:4321 node tests/e2e-report.mjs`.
 
-## Lernmethoden (pro Kind einstellbar)
+## Lernmethode: FSRS
 
-| Methode | Kurz |
-|---|---|
-| **Lernkartei (Leitner)** – Standard | 6 Fächer mit 1, 2, 4, 8, 16, 32 Tagen Abstand. Gewusst → ein Fach weiter, nicht gewusst → Fach 1, fast → bleibt. Für Kinder am leichtesten zu verstehen. |
-| **SuperMemo 2** | Klassiker hinter dem frühen Anki: eigener Leichtigkeitsfaktor je Wort, Abstände 1, 6, dann × Faktor. |
-| **FSRS** | Modernes Verfahren (Standard in Anki, via `ts-fsrs`): modelliert die Gedächtnisstabilität und fragt kurz vor dem Vergessen. Die wenigsten Wiederholungen. |
+Gelernt wird immer mit **FSRS** (Standard in Anki, via `ts-fsrs`): modelliert die
+Gedächtnisstabilität und fragt kurz vor dem Vergessen (Leitner und SuperMemo 2 gibt es nicht mehr;
+Migration `0006` entfernt `kids.algorithm` und Kartenstände anderer Verfahren). Termine fallen auf den
+Morgen des Tages; ein nicht gewusstes Wort kommt spätestens am nächsten Tag wieder.
 
-Für alle gilt: Termine fallen auf den Morgen des Tages; ein nicht gewusstes Wort kommt spätestens am
-nächsten Tag wieder. Pro Kind gibt es ein Limit für neue Wörter pro Tag und Karten pro Runde.
-Wird eine Liste in **beiden Richtungen** gelernt, kommt erst Fremdsprache → Deutsch, die Gegenrichtung
-ab dem Folgetag.
+Kinder sehen statt Zahlen vier **Stufen** (`levelOf` in `src/lib/srs/fsrs.ts`): *neu* (nie
+gefragt), *am Lernen* (Stabilität < 7 Tage), *fast sicher* (7–30 Tage, typischerweise zweimal
+hintereinander gewusst), *sicher* (≥ 30 Tage). Ist ein Wort so überfällig, dass es vermutlich
+vergessen ist (Abrufwahrscheinlichkeit < 80 %), rutscht es eine Stufe tiefer. Dieselben Stufen
+zeigen Eltern-Seite und `kid_progress`. Pro Kind gibt es ein Limit für neue Wörter pro Tag und Karten pro Runde.
+## Abfragerichtung
+
+Vor dem Start wählt das Kind die Richtung: **Gemischt** (Standard), **Deutsch → Französisch** oder
+**Französisch → Deutsch** – nur was die Listen der Runde erlauben; die Wahl wird beim Kind gespeichert
+(`kids.practice_direction`). Testrunden fragen in der Richtung des Tests. „Gemischt“ folgt der
+Forschung zum rezeptiven und produktiven Wortschatzlernen (`src/lib/directions.ts`, benannte
+Konstanten):
+
+- Ein **neues Wort** kommt zuerst rezeptiv (Fremdsprache → Deutsch, einmal vorgelesen) und **in
+  derselben Runde** ein paar Karten später produktiv (Deutsch → Fremdsprache), mindestens
+  `INTRO_GAP` = 3 Karten dazwischen (Mondria & Wiersma 2004; Webb 2009). Fragt eine Runde nur
+  Deutsch → Fremdsprache, bekommt ein nie gesehenes Wort vorher eine rezeptive Einführungskarte
+  (nur protokolliert, ändert den Plan nicht).
+- Danach sind etwa **75 % der Abfragen produktiv** (`PRODUCTIVE_SHARE`), gemischt statt in Blöcken:
+  das Produzieren ist schwerer und das, was Schultests fragen, gemischtes Üben überträgt besser
+  (Schneider, Healy & Bourne 2002).
+- Nach jeder Abfrage sieht das Kind die richtige Form und kann sie anhören; Wörter eines anstehenden
+  Tests werden 2–3 Tage vorher noch einmal in Testrichtung fällig (`examDueAt`).
+
+## Vokabeltests 📅
+
+Eltern tragen über Claude Tests ein (`create_exam`: Name, Datum `JJJJ-MM-TT`, Liste und
+Auswahl: ganze Liste, Wörter mit bestimmten **Tags**, einzelne Wörter, Kombinationen inkl.
+`exclude_tags`, optional ein Nummernbereich und die Richtung). Tabellen `exams` und `exam_vocab`
+(`migrations/0006_exams.sql`). Ist die Liste eine **Klassenliste**, wird es ein **Klassentest**
+(`exams.class_id`, `migrations/0008_class_exams.sql`): alle Kinder der Klasse sehen ihn, jedes mit
+seinem eigenen Stand; ändern/löschen dürfen nur die anlegende Familie und Klassen-Admins. Mit
+`family_only=true` (und `kid`) gilt er nur für ein Kind. Ist der Test vorbei und saß jedes Wort zuletzt,
+gibt es das Abzeichen **Testheld**. Bis zum Testtag steht der Test oben auf der Startseite: Countdown
+(„Test am Freitag – noch 3 Tage“), Wörter, wie viele sicher sitzen, Balken und ein Satz zur
+Bereitschaft (auch nach jeder Test-Runde), dazu **Für den Test üben** (Paket aus den Testwörtern)
+und **Probetest** (der Foto-Test, nur mit Testwörtern). Danach verschwindet er für das Kind; Eltern
+und MCP sehen ihn weiter mit dem Stand am Testtag (Antworten bis zum Testtag mittags).
+
+- **Bereitschaft** (`examReadiness` in `src/lib/exam.ts`): je Wort zählt die letzte echte Antwort
+  (Lernen, Extra-Runde, Test; keine Wiederholungen innerhalb einer Runde). *Sicher* = zuletzt richtig
+  und FSRS erwartet am Testtag noch ≥ 90 % Abruf; *fast sicher* = zuletzt richtig, aber bis dahin
+  wackelig; *am Lernen* = zuletzt falsch; *neu*. Daraus „Super vorbereitet!“, „Fast geschafft. Bei 5
+  Wörtern hakt es noch …“ (höchstens ein Viertel offen) oder „Da sind noch ziemlich viele Fehler drin.
+  Bis Freitag sind es noch 3 Tage – übe am besten jeden Tag eine Runde.“
+- **Verdichtete Abstände**: Ein Wort eines anstehenden Tests ist spätestens nach der Hälfte der
+  verbleibenden Tage wieder fällig (mindestens 1 Tag): bei 8 Tagen also nach 4, 2, 1, 1 Tagen –
+  mehrmals vor dem Test. Das wird beim Lesen des Plans angewandt (`examDueAt`), nicht gespeichert; nach
+  dem Test (oder wenn er gelöscht wird) gilt wieder der normale FSRS-Termin.
+
+## Tags
+
+Eine große Liste pro Fach (z. B. „Englisch – 5a“) lässt sich mit **Tags** unterteilen („Seite 5“,
+„Unit 1 · 8“, „schwierig“; Tabelle `vocab_tags`, Groß-/Kleinschreibung egal). Tags setzen:
+`add_vocab` (`tags` je Wort), `tag_vocab` (viele Wörter auf einmal, hinzufügen/entfernen),
+`update_vocab`. Anzeigen: `list_tags`, `list_vocab` (optional nur ein Tag), Eltern-Listenseite mit
+Tag-Filter (`?tag=`). Pakete können auf einen Tag beschränkt werden (`?tag=`).
 
 ## Datenmodell
 
@@ -173,7 +267,60 @@ Schema: `migrations/`.
 Elternbereich: `/eltern` ist **nur lesend** (Kinder, Listen, Vokabeln, Zuweisungen, Lernstand,
 schwierige Wörter, Einstellungen). Anlegen, Ändern und Löschen läuft ausschließlich über Claude mit dem
 MCP-Connector (siehe unten). Vom Web aus wird nur geschrieben, was die Kinder beim Lernen antworten
-(`POST /api/review`; `/api/speech` und `/api/audio` schreiben nichts in D1) und im Test (`POST /k/<kind>/test`, `/api/tests/<id>/read|finish`), sowie An- und Abmelden.
+(`POST /api/review`, Rundenende `POST /api/rounds`; `/api/speech` und `/api/audio` schreiben nichts in D1) und im Test (`POST /k/<kind>/test`, `/api/tests/<id>/read|finish`), sowie An- und Abmelden.
+(`POST /api/review`) und im Test (`POST /k/<kind>/test`, `/api/tests/<id>/read|finish`), An- und Abmelden,
+das Annehmen eines Einladungslinks und das Zuordnen eigener Kinder zur Klasse auf dessen Willkommensseite
+(siehe „Klassen“).
+
+## Klassen und geteilte Listen 🎒
+
+Familien einer Schulklasse (oder Gruppe, z. B. „5a Englisch Gruppe A (Herr Kunschke)“) teilen sich die
+Vokabellisten: eine Familie tippt die Unit ab, alle Kinder der Klasse lernen sie. Schema:
+`migrations/0007_classes.sql`, Logik: `src/lib/classes.ts`, `src/lib/invites.ts`.
+
+- **Klasse** (`classes`): Name, optional Schule. Mitglieder sind *Familien* (`class_members`, Rolle
+  `admin` oder `member`); die anlegende Familie ist Admin. Kinder werden einzeln zugeordnet
+  (`class_kids`), Geschwister können in verschiedenen Klassen sein.
+- **Besitzer einer Liste**: `lists.class_id` leer → Liste der Familie `family_id` (privat, wie bisher;
+  bestehende Listen bleiben unverändert). `class_id` gesetzt → die Liste gehört der Klasse,
+  `family_id` ist die Familie, die sie angelegt hat. Dasselbe Muster (`family_id` + `class_id`,
+  `visibleToFamilySql`, `canModifyOwned` in `src/lib/db.ts`) ist für andere teilbare Dinge gedacht,
+  z. B. Klassenarbeiten.
+- **Standard Klasse**: Schulfach-Listen gehören in die Klasse. Ist die Familie in genau einer Klasse,
+  legt `create_list` die Liste dort an; bei mehreren muss `class` angegeben werden; `family_only=true`
+  macht sie privat. `share_list` verschiebt eine bestehende Familienliste in eine Klasse – Liste und
+  Wörter behalten ihre IDs, Zuweisungen und Lernstand aller Kinder bleiben. `copy_list` kopiert eine
+  Klassenliste als private Liste in die Familie (ohne Lernstand).
+- **Rechte**: Jede Mitgliedsfamilie sieht die Klassenlisten, legt neue an, ergänzt Wörter und weist sie
+  eigenen Kindern zu. Ändern/Löschen einer Klassenliste und ihrer Wörter: nur die anlegende Familie und
+  die Klassen-Admins. Klasse umbenennen und Klassen-Einladungen: nur Admins. Verlässt die letzte
+  Admin-Familie die Klasse, wird die am längsten dabei seiende Familie Admin; verlässt die letzte
+  Familie, wird die Klasse samt Listen gelöscht.
+- **Datenschutz**: Lernstand, Tests und Zuweisungen bleiben pro Kind/Familie. Andere Familien sehen von
+  einer Klasse nur die *Anzahl* der Familien und Kinder – keine Familiennamen, keine Kindernamen, nicht
+  wer eine Liste angelegt hat („von euch“ nur bei den eigenen). Auf der Listenseite stehen nur die
+  eigenen Kinder.
+
+### Einladungslinks
+
+`create_invite` erzeugt `https://…/einladung/<token>`: `kind=family` (die Person wird Elternteil der
+Familie; jedes Elternteil darf das) oder `kind=class` (die Familie der Person tritt der Klasse bei; nur
+Admins). Token: 24 zufällige Bytes, gespeichert nur als SHA-256 (`invite_links`), standardmäßig 30
+Tage gültig (`expires_in_days`, 0 = unbegrenzt), optional `max_uses`, widerrufbar (`list_invites`,
+`revoke_invite`). Der Link wird nur beim Erstellen angezeigt.
+
+Ablauf: Wer nicht angemeldet ist, wird zum Login geschickt; das Token wartet in einem Cookie
+(`vt_invite`, 1 h) und `next` zeigt zurück auf den Link. Nach dem Zitadel-Login wird die Einladung
+angewendet. Bei einer Familien-Einladung wird die beim ersten Login automatisch angelegte, noch leere
+Familie (nur dieses Elternteil, keine Kinder, keine eigenen Listen) gelöscht; ihre Klassen-Mitgliedschaften
+wandern mit. Hat die Person schon Kinder oder Listen, wechselt sie nicht automatisch. Erneutes Öffnen
+ändert nichts und zählt nicht als Nutzung. Die E-Mail-Einladungen von `invite_parent` funktionieren
+weiter wie bisher.
+
+**Ausnahme vom „nur lesend“**: Auf der Willkommensseite einer Klassen-Einladung gibt es *ein* Formular
+„Ordne dein Kind der Klasse zu“ (optional mit „alle Listen der Klasse zuweisen“), weil neue Eltern meist
+noch keinen MCP-Connector haben. Es macht dasselbe wie das Tool `add_kid_to_class`. Kinder anlegen geht
+weiterhin nur über Claude.
 
 ## KI / MCP
 
@@ -189,8 +336,9 @@ In Claude: *Einstellungen → Connectors → Benutzerdefinierten Connector hinzu
 Dann z. B.: „Hier ist ein Foto von Unit 4 – lege die Liste an und weise sie Mia zu.“
 
 Tools: `overview`, `create_kid`, `update_kid`, `delete_kid`, `create_list`, `update_list`, `delete_list`,
-`add_vocab`, `list_vocab`, `update_vocab`, `delete_vocab`, `assign_list`, `pause_list`, `unassign_list`,
-`kid_progress`, `invite_parent`. Löschende Tools liefern ohne `confirm=true` nur eine Vorschau.
+`add_vocab`, `list_vocab`, `update_vocab`, `delete_vocab`, `tag_vocab`, `list_tags`, `assign_list`,
+`pause_list`, `unassign_list`, `create_exam`, `update_exam`, `delete_exam`, `list_exams`,
+`kid_progress` (Stufen, „Heute zu tun“, letzte 7 Tage, Tests), `invite_parent`. Löschende Tools liefern ohne `confirm=true` nur eine Vorschau.
 
 ## Als App installieren 📲
 
@@ -208,6 +356,11 @@ werden geschickt, sobald wieder Netz da ist. Unbekannte Seiten zeigen offline �
 Anmeldung, OAuth, `/mcp` und die API laufen nie über den Cache; beim Abmelden werden die gemerkten
 Seiten gelöscht. Nach einem Deploy erscheint oben **„Neue Version – neu laden“**. Icons neu erzeugen:
 `node scripts/gen-icons.mjs`.
+`add_vocab`, `list_vocab`, `update_vocab`, `delete_vocab`, `assign_list`, `pause_list`, `unassign_list`,
+`kid_progress`, `invite_parent`; Klassen: `create_class`, `update_class`, `list_classes`,
+`add_kid_to_class`, `remove_kid_from_class`, `leave_class`, `share_list`, `copy_list`, `create_invite`,
+`list_invites`, `revoke_invite` (`create_list` hat `class`/`family_only`, `overview` zeigt die Klassen).
+Löschende Tools liefern ohne `confirm=true` nur eine Vorschau.
 
 ## Betrieb
 
@@ -270,7 +423,7 @@ npm install && npm run dev
 ```
 Mit `SPEECH_STUB=1` in `.dev.vars` (nur auf localhost wirksam) ersetzen Stubs Azure (Erkennung „hört“
 die Lösung, Vorlesen liefert ein stilles WAV) und den Claude-Kommentar; die e2e-Tests wählen per
-`&stub=weak|wrong|silent` die anderen Fälle und nutzen Chromiums Fake-Mikrofon. Ein optionaler
+`&stub=weak|yellow|wrong|silent` die anderen Fälle (Wort-Bewertungen bis auf Phoneme) und nutzen Chromiums Fake-Mikrofon. Ein optionaler
 Live-Test gegen Azure: `AZURE_SPEECH_KEY=… AZURE_LIVE_WAV=clip.wav npx vitest run tests/azure-live.test.ts`.
 
 Lokal gibt es unter `/login` einen Test-Login (nur mit `DEV_LOGIN=1` und nur auf localhost). Mit `npx wrangler d1 execute DB --local --file scripts/seed-preview.sql` bekommt er dieselben Demodaten wie die Previews.
@@ -281,6 +434,26 @@ npm test
 ```bash
 BASE_URL=http://localhost:4321 npm run e2e
 ```
+`tests/e2e.mjs` prüft auch das Freigeben des Mikrofons (`window.__vtMic()`) und das Layout der
+Lernseite auf iPhone SE (375 × 667), iPhone 14 und iPad: kein Scrollen der Seite, Knöpfe im Bild.
+
+**Migrationen:** `0001`, `0002` (in Produktion angewandt), `0005_gamification` (Punkte, `rounds`),
+`0006_exams` (Tests, Tags, nur noch FSRS, `rounds` um Sprache/Art erweitert, `reviews.style`,
+`kids.practice_direction`), `0007_classes`, `0008_class_exams`. `0003`/`0004` gibt es nicht (frühere
+Zweige).
+
+## App-Gefühl
+
+Seitenwechsel laufen ohne Neuladen über Astros **ClientRouter** (View Transitions): vorwärts
+schiebt die neue Seite von rechts herein, „Zurück“/✕ von links, sonst Überblenden; das Emoji des
+Kindes wandert von der Auswahl auf seine Seite. Browser ohne View-Transitions-API (ältere iPads)
+tauschen die Seite einfach aus (`fallback="swap"`), bei „weniger Bewegung“ gibt es keine Animation.
+Skripte laufen über `onPage` (`src/scripts/page.ts`) bei jedem `astro:page-load` und räumen bei
+`astro:before-swap` auf (keine doppelten Listener). Dazu: Knöpfe mit Druck-Feedback, ohne
+Textauswahl und Doppeltipp-Zoom, Karten-Einblenden, Abhaken-Animation, Konfetti bei Abzeichen,
+kurzes Vibrieren (`navigator.vibrate`, wo es das gibt), Safe-Area-Ränder. Die Lernseite füllt genau
+den Bildschirm (`100dvh`, Rückfall `100vh`): Kopf, Karte in der Mitte, Knöpfe unten; nur der
+Rückmeldebereich scrollt.
 PWA-Checks (Service Worker braucht den Build):
 ```bash
 npm run build && npx wrangler d1 migrations apply DB --local

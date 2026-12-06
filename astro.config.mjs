@@ -23,6 +23,8 @@ export default defineConfig({
   // Service worker /sw.js (offline + app shell cache), see src/pwa/.
   integrations: [pwa()],
   session: false,
+  // The dev toolbar sits over the learning screen's bottom buttons (and e2e clicks).
+  devToolbar: { enabled: false },
   // CSRF is checked in src/middleware.ts so the OAuth token endpoint stays
   // reachable for MCP clients' servers.
   security: { checkOrigin: false },

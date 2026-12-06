@@ -2,11 +2,12 @@
 import Layout from '../../layouts/Layout.astro';
 import { db } from '../../lib/config';
 import { languageName, listKids, listLists } from '../../lib/db';
-import { schedulers } from '../../lib/srs';
+import { classLabel, classLists, myClasses } from '../../lib/classes';
 
 // Read-only overview. All changes are made through Claude via the MCP connector.
 const family = Astro.locals.family!;
-const [kids, lists] = await Promise.all([listKids(db(), family.id), listLists(db(), family.id)]);
+const [kids, lists, classes] = await Promise.all([listKids(db(), family.id), listLists(db(), family.id), myClasses(db(), family.id)]);
+const listsByClass = await Promise.all(classes.map((c) => classLists(db(), c.id, family.id)));
 const mcpUrl = `${Astro.url.origin}/mcp`;
 ---
 <Layout title="Elternbereich">
@@ -32,13 +33,44 @@ const mcpUrl = `${Astro.url.origin}/mcp`;
         {kids.map((k) => (
           <a class="card kidcard" href={`/eltern/kind/${k.id}`} style={`border-left: 8px solid ${k.color}`}>
             <span style="font-size:2.2rem">{k.emoji}</span>
-            <span><strong>{k.name}</strong><br /><span class="small muted">{schedulers[k.algorithm].label}</span></span>
+            <span><strong>{k.name}</strong><br /><span class="small muted">{k.daily_new_limit} neue/Tag · {k.session_size} Karten/Runde</span></span>
           </a>
         ))}
       </div>
     )}
 
-    <h2>Vokabellisten</h2>
+    <h2>Klassen</h2>
+    {classes.length === 0 ? (
+      <div class="card muted">Noch in keiner Klasse. In einer Klasse teilen sich Familien die Vokabellisten. Bitte in Claude: „Lege die Klasse 5a Englisch an und gib mir einen Einladungslink für die anderen Eltern.“</div>
+    ) : (
+      classes.map((c, i) => (
+        <div class="card stack classcard">
+          <div class="row spread">
+            <a href={`/eltern/klasse/${c.id}`}><strong>🎒 {classLabel(c)}</strong></a>
+            <span class="pill">{c.role === 'admin' ? 'Admin' : 'Mitglied'} · {c.family_count} Familien · {c.kid_count} Kinder</span>
+          </div>
+          <div class="small muted">Eure Kinder: {c.my_kids.length ? c.my_kids.map((k) => `${k.emoji} ${k.name}`).join(', ') : 'noch keins zugeordnet'}</div>
+          {listsByClass[i].length === 0 ? (
+            <div class="small muted">Noch keine Listen in der Klasse.</div>
+          ) : (
+            <table>
+              <thead><tr><th>Liste</th><th>Sprache</th><th>Wörter</th></tr></thead>
+              <tbody>
+                {listsByClass[i].map((l) => (
+                  <tr>
+                    <td><a href={`/eltern/liste/${l.id}`}><strong>{l.name}</strong></a></td>
+                    <td>{languageName(l.foreign_lang)}</td>
+                    <td>{l.word_count}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      ))
+    )}
+
+    <h2>{classes.length ? 'Eigene Vokabellisten' : 'Vokabellisten'}</h2>
     {lists.length === 0 ? (
       <div class="card muted">Noch keine Vokabellisten. Bitte in Claude: „Lege die Liste Englisch Unit 3 mit diesen Wörtern an …“</div>
     ) : (
@@ -60,6 +92,7 @@ const mcpUrl = `${Astro.url.origin}/mcp`;
   </main>
 </Layout>
 <style>
+  .classcard { margin-bottom: 0.8rem; }
   .kidcard { display: flex; gap: 0.8rem; align-items: center; text-decoration: none; color: var(--ink); }
   .url { padding: 0.2rem 0.5rem; background: #f3f4f6; border-radius: 6px; user-select: all; word-break: break-all; }
 </style>

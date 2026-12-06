@@ -8,7 +8,9 @@ const family = Astro.locals.family!;
 try {
   const kid = await findKid(db(), family.id, Astro.params.kid!);
   if (Astro.request.method === 'POST') {
-    const test = await createTest(db(), kid);
+    // "Probetest" from an exam card: only that exam's words.
+    const exam = (await Astro.request.formData().catch(() => null))?.get('exam');
+    const test = await createTest(db(), kid, undefined, undefined, undefined, typeof exam === 'string' && exam ? exam : undefined);
     return Astro.redirect(`/k/${kid.id}/test/${test.id}`, 303);
   }
   const open = await openTest(db(), kid);

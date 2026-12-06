@@ -38,7 +38,7 @@ describe('families', () => {
 });
 
 describe('vocabulary and sessions', () => {
-  it('builds sessions: due first, new words limited, reverse direction after the first', async () => {
+  it('builds sessions: due first, new words limited, a new word asked both ways in the same round', async () => {
     const { family } = await setup('learner');
     const kid = await data.createKid(db, family.id, { name: 'Mia', daily_new_limit: 3, session_size: 10 });
     const list = await data.createList(db, family.id, { name: 'Unit 1', foreign_lang: 'en' });
@@ -52,23 +52,25 @@ describe('vocabulary and sessions', () => {
 
     const t = Date.UTC(2026, 2, 2, 15);
     const s1 = await data.buildSession(db, kid, t);
-    expect(s1.cards.map((c) => `${c.prompt}|${c.direction}`)).toEqual(['dog|to_native', 'cat|to_native', 'house|to_native']);
+    // A new word is met receptively first, then asked productively later in the same round.
+    expect(s1.cards.map((c) => `${c.prompt}|${c.direction}`)).toEqual(['dog|to_native', 'cat|to_native', 'der Hund|to_foreign', 'die Katze|to_foreign']);
     expect(s1.cards[0]).toMatchObject({ answer: 'der Hund', promptLang: 'en', answerLang: 'de', isNew: true });
 
     await data.recordReview(db, kid, { vocabId: s1.cards[0].vocabId, direction: 'to_native', grade: 'good', mode: 'learn' }, t);
     await data.recordReview(db, kid, { vocabId: s1.cards[1].vocabId, direction: 'to_native', grade: 'again', mode: 'learn' }, t);
     // The daily limit of 3 new cards counts the 2 introduced today.
     const s2 = await data.buildSession(db, kid, t + 1000);
-    expect(s2.cards.map((c) => c.prompt)).toEqual(['house']);
+    expect(s2.cards.map((c) => `${c.prompt}|${c.direction}`)).toEqual(['der Hund|to_foreign']);
 
-    // Next day: both reviewed cards are due, and the reverse direction of
-    // "dog" and "cat" is now available as new.
+    // Next day: the forgotten card is due (FSRS waits 3 days with the known
+    // one); the productive cards not answered yet and the next word are new.
     const s3 = await data.buildSession(db, kid, t + DAY);
-    expect(s3.cards.filter((c) => !c.isNew).map((c) => c.prompt).sort()).toEqual(['cat', 'dog']);
+    expect(s3.cards.filter((c) => !c.isNew).map((c) => c.prompt).sort()).toEqual(['cat']);
     expect(s3.cards.filter((c) => c.isNew).map((c) => `${c.prompt}|${c.direction}`)).toEqual([
       'der Hund|to_foreign',
-      'die Katze|to_foreign',
       'house|to_native',
+      'die Katze|to_foreign',
+      'das Haus|to_foreign',
     ]);
 
     const p = await data.kidProgress(db, kid, t + 1000);
@@ -85,10 +87,9 @@ describe('vocabulary and sessions', () => {
     await data.assignList(db, kid, list, 'to_foreign');
     await data.recordReview(db, kid, { vocabId: added[0].id, direction: 'to_foreign', grade: 'good', mode: 'practice' });
     const s = await data.buildSession(db, kid);
-    expect(s.cards).toHaveLength(1);
-    expect(s.cards[0]).toMatchObject({ prompt: 'der Hund', answer: 'le chien', isNew: true });
-    const cram = await data.buildCramSession(db, kid, list.id);
-    expect(cram).toHaveLength(1);
+    // Still new; a list asked only native → foreign gets a receptive introduction first.
+    expect(s.cards.map((c) => [c.direction, !!c.intro])).toEqual([['to_native', true], ['to_foreign', false]]);
+    expect(s.cards[1]).toMatchObject({ prompt: 'der Hund', answer: 'le chien', isNew: true });
   });
 
   it('keeps families apart', async () => {

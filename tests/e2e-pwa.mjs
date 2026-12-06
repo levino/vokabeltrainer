@@ -84,10 +84,14 @@ assert(await page.evaluate(async () => (await caches.keys()).some((k) => k.start
 
 // Kid home + learning page visited online (→ in the page cache).
 await page.click(`a.kid:has-text("${kidName}")`);
+// Client-side navigation (ClientRouter): wait for the kid home itself.
+await page.waitForSelector('#todos');
 const kidUrl = page.url();
-assert(await page.isVisible('text=3 Karten warten'), 'kid home shows 3 waiting cards');
+assert(await page.isVisible('.todos li[data-key="en:written"]'), 'kid home shows the written English to-do');
 assert(await page.isVisible('#pwa-install') === false, 'install button stays hidden without beforeinstallprompt');
-await page.click('a.go');
+await page.click('.todos li[data-key="en:written"] a.todo-btn');
+await page.waitForSelector('#session-data[data-vt-init]', { state: 'attached' });
+await page.click('#start');
 await page.waitForSelector('#prompt');
 
 // ──────────────────────── offline: finish the round, then flush ────────────────────────
@@ -113,7 +117,7 @@ await ctx.setOffline(false);
 await page.waitForFunction(() => localStorage.getItem('vt-outbox') === '[]', null, { timeout: 15000 });
 assert(true, 'back online: the outbox is flushed from the kid home');
 await page.goto(kidUrl);
-assert(await page.isVisible('text=Für heute ist alles geschafft'), 'server received the offline answers');
+assert(await page.isVisible('.todos li[data-key="en:written"].done'), 'server received the offline answers and the round');
 
 // ──────────────────────────── never cached: auth & API ────────────────────────────
 const cached = await page.evaluate(async () => {

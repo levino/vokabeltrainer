@@ -83,6 +83,17 @@ const call = async (name, args) => {
   return text;
 };
 
+// Pages change client-side (ClientRouter): wait for the new page, not for a load event.
+// The learning script is ready once it marked its data (src/scripts/page.ts).
+const startRound = async (p) => {
+  await p.waitForSelector('#session-data[data-vt-init]', { state: 'attached' });
+  await p.click('#start');
+};
+const openKid = async () => {
+  await page.click(`a.kid:has-text("${kidName}")`);
+  await page.waitForSelector('#todos');
+};
+
 // Setup via MCP (the web UI is read-only).
 const kidName = `Mia${run}`;
 const listName = `Englisch Unit 1 ${run}`;
@@ -100,17 +111,28 @@ const added = await call('add_vocab', {
 assert(added.includes('4 Wörter'), `MCP add_vocab adds 4 words (${added})`);
 await call('assign_list', { kid: kidName, list: listName, direction: 'to_native' });
 assert(true, 'MCP assign_list (to_native)');
-assert((await call('update_kid', { kid: kidName, algorithm: 'fsrs' })).includes('FSRS'), 'MCP update_kid switches to FSRS');
 
-// Kid view
+// Kid view: "Heute zu tun" has English, written and spoken (one item per language × style).
 await page.goto(`${BASE}/`);
 await shot('05-kid-picker');
-await page.click(`a.kid:has-text("${kidName}")`);
-assert(await page.isVisible('text=4 Karten warten'), 'kid home shows 4 waiting cards');
-assert(await page.isVisible('a.go:has-text("Mündlich")'), 'kid home offers written and oral practice');
+await openKid();
+assert(await page.isVisible('h2:has-text("Heute zu tun")'), 'kid home shows today\'s to-dos');
+const todoWritten = page.locator('.todos li[data-key="en:written"]');
+const todoOral = page.locator('.todos li[data-key="en:oral"]');
+assert((await todoWritten.count()) === 1 && (await todoOral.count()) === 1, 'one to-do per style for English');
+assert((await todoWritten.textContent()).includes('Englisch schriftlich'), 'the to-do names language and style');
+assert((await todoWritten.textContent()).includes('Noch nicht angefangen'), 'the to-do nudges to start');
+assert(!(await page.isVisible('text=Pauken')), 'no "Pauken" anywhere');
+assert(await page.isVisible('form.pick select[name="list"]') || (await page.locator('form.pick').count()) === 1, 'kid home offers its own package (language/list/direction/style)');
+await page.waitForTimeout(800); // view transition (kid emoji morph) settles
 await shot('06-kid-home');
-await page.click('a.go:has-text("Schriftlich")');
+await todoWritten.locator('a.todo-btn').click();
+await page.waitForSelector('#start');
+assert(page.url().includes('modus=schriftlich') && page.url().includes('lang=en'), 'the to-do starts a written English round');
+await shot('06b-learn-intro');
+await startRound(page);
 await page.waitForSelector('#prompt');
+assert((await page.textContent('#counter')).trim() === '0 / 4', 'the round contains the 4 new words');
 await shot('07-learn-prompt');
 // Read-aloud goes through /api/audio/<lang>/<text> (Azure in production, stub clip here).
 const [tts] = await Promise.all([page.waitForResponse((r) => r.url().includes('/api/audio/')), page.click('#speak-prompt')]);
@@ -118,6 +140,7 @@ assert([200, 206].includes(tts.status()) && (tts.headers()['content-type'] ?? ''
 const again = await page.request.get(tts.url());
 assert(again.headers()['x-audio-cache'] === 'hit', 'the clip is cached in R2');
 assert((await page.locator('.grade').count()) === 2, 'written mode has only richtig / falsch');
+assert((await page.evaluate(() => window.__vtMic?.().tracks.length ?? 0)) === 0, 'written mode never opens the microphone');
 const seen = [];
 for (let i = 0; i < 12 && !(await page.isVisible('#done')); i++) {
   const prompt = await page.textContent('#prompt');
@@ -140,34 +163,74 @@ await shot('09b-celebration');
 await page.click('.vt-cel-ok');
 assert(!(await page.isVisible('.vt-cel')), 'celebration closes with "Weiter"');
 await page.waitForFunction(() => localStorage.getItem('vt-outbox') === '[]', null, { timeout: 10000 });
-assert(true, 'all answers were sent to the server');
+assert(true, 'all answers and the finished round were sent to the server');
+// Regression: the answers of a normal round reach the schedule (mode learn → card_state).
+const afterRound = await call('kid_progress', { kid: kidName });
+assert(afterRound.includes('4 Karten: 0 sicher, 0 fast sicher, 4 am Lernen, 0 neu'), `answers created FSRS card states (${afterRound.split('\n').find((l) => l.includes('Karten:'))})`);
+assert(afterRound.includes('Heute zu tun: 1 von 2 erledigt') && afterRound.includes('✅ Englisch schriftlich'), 'MCP progress shows the written to-do as done');
 
-await page.goto(`${BASE}/`);
-await page.click(`a.kid:has-text("${kidName}")`);
-assert(await page.isVisible('text=Für heute ist alles geschafft'), 'nothing left today');
-assert(await page.isVisible('.kidstats >> text=Level 1'), 'kid home shows the level widget');
-assert(await page.isVisible('.kidstats >> text=1 von 7 Tagen geübt'), 'kid home week view counts today (a whole round)');
-assert(await page.isVisible('.kidstats >> text=Erste Runde'), 'kid home shows the newest badge');
-await shot('09c-kid-home-stats');
-await page.click('a:has-text("Meine Abzeichen")');
-await page.waitForURL(/\/abzeichen$/);
-assert(await page.isVisible('.badge.unlocked[data-code="first-round"] >> text=Erste Runde'), 'badges page lists the unlocked badge');
-assert(await page.isVisible('.badge.locked[data-code="streak-7"]'), 'badges page shows locked badges with a hint');
-assert(await page.isVisible('text=Punkte und Abzeichen bleiben dir immer'), 'badges page promises nothing is ever taken away');
-await shot('09d-badges');
-await page.goto(`${BASE}/`);
-await page.click(`a.kid:has-text("${kidName}")`);
-await page.click('a:has-text("Pauken (alle Wörter)")');
-assert(await page.isVisible('text=Wie willst du üben?'), 'cramming asks for the practice mode first');
-await page.click('a.mode-btn:has-text("Schriftlich")');
+await page.click('#done a:has-text("Fertig")');
+await page.waitForURL(new RegExp(`/k/[^/]+$`));
+await page.waitForSelector('.todos li[data-key="en:written"].done');
+assert(true, 'the written to-do is checked off');
+assert((await page.locator('.todos li.done').count()) === 1, 'only the written to-do is done');
+assert(!(await page.isVisible('text=Alles geschafft für heute!')), 'the spoken round is still open');
+
+// Free package: nothing is due → an Extra-Runde with the words already seen.
+await page.click('button.size:has-text("10 Wörter")');
+await page.waitForSelector('#start');
+assert(page.url().includes('n=10'), 'package size goes into the URL');
+await startRound(page);
 await page.waitForSelector('#prompt');
-assert((await page.textContent('#counter')).trim() === '0 / 4', 'cram session contains all 4 words');
+assert((await page.textContent('#counter')).trim() === '0 / 4', 'extra round with the 4 seen words');
+assert(await page.isVisible('#extra-badge'), 'cards are marked as Extra-Runde');
+await shot('09b-extra-round');
+for (let i = 0; i < 4; i++) {
+  await page.click('#reveal');
+  await page.click('.grade.good');
+}
+assert(await page.isVisible('#again-round'), 'a chosen package offers "Noch eine Runde"');
+await page.waitForFunction(() => localStorage.getItem('vt-outbox') === '[]', null, { timeout: 10000 });
+
+// Exam: tag two words, set a test in 3 days (Berlin calendar).
+const berlin = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(t);
+const examDate = berlin(Date.now() + 3 * 86400000);
+assert((await call('tag_vocab', { list: listName, words: ['the dog', 'the cat'], add: ['Seite 1'] })).includes('2 Wörter'), 'MCP tag_vocab');
+const examName = `Unit 1 Test ${run}`;
+assert((await call('create_exam', { kid: kidName, name: examName, date: examDate, list: listName, tags: ['Seite 1'] })).includes('2 Wörter'), 'MCP create_exam with a tag');
+await page.goto(`${BASE}/`);
+await openKid();
+const examCard = page.locator('.card.exam');
+assert((await examCard.textContent()).includes('noch 3 Tage'), 'kid home shows the exam with a countdown');
+assert((await examCard.textContent()).includes('2 Wörter'), 'exam card shows the word count');
+assert(await page.isVisible('.todos li[data-key="en:written"] .tag:has-text("Test am")'), 'the English to-dos are marked with the exam');
+await shot('09c-exam-card');
+await examCard.locator('a:has-text("Für den Test üben")').click();
+await page.waitForSelector('a.mode-btn[data-modus="schriftlich"]');
+assert(await page.isVisible('text=Wie willst du üben?'), 'the exam round asks for the style first');
+await page.click('a.mode-btn[data-modus="schriftlich"]');
+await startRound(page);
+await page.waitForSelector('#prompt');
+assert((await page.textContent('#counter')).trim() === '0 / 2', 'exam round has the 2 exam words');
+for (let i = 0; i < 2; i++) {
+  await page.click('#reveal');
+  await page.click('.grade.good');
+}
+await page.waitForSelector('#exam-feedback:not([hidden])');
+assert((await page.textContent('#exam-feedback')).includes('Super vorbereitet! Alle 2 Wörter'), 'readiness feedback after the exam round');
+await shot('09d-exam-done');
+await page.waitForFunction(() => localStorage.getItem('vt-outbox') === '[]', null, { timeout: 10000 });
+await page.goto(`${BASE}/`);
+await openKid();
+await page.locator('.card.exam button:has-text("Probetest")').click();
+await page.waitForURL(/\/test\/[^/]+$/);
+assert((await page.locator('.prompts li').count()) === 2, 'Probetest asks only the 2 exam words');
 
 
 // Written test: photo of the sheet, read by the stub transcriber (TRANSCRIBE_STUB=1,
 // localhost only), which "reads" the right answers with a typo in no. 1.
 await page.goto(`${BASE}/`);
-await page.click(`a.kid:has-text("${kidName}")`);
+await openKid();
 await page.click('button:has-text("Test schreiben")');
 await page.waitForURL(/\/test\/[^/]+$/);
 assert((await page.locator('.prompts li').count()) === 4, 'test shows 4 numbered prompts');
@@ -200,7 +263,7 @@ await shot('15-test-done');
 
 // Without a photo: self-correction with the usual three buttons.
 await page.goto(`${BASE}/`);
-await page.click(`a.kid:has-text("${kidName}")`);
+await openKid();
 await page.click('button:has-text("Test schreiben")');
 await page.waitForURL(/\/test\/[^/]+$/);
 await page.click('#write .self-btn');
@@ -218,58 +281,114 @@ await call('create_list', { name: frName, foreign_lang: 'fr' });
 await call('add_vocab', { list: frName, items: [{ foreign: 'le chien', native: 'der Hund' }, { foreign: 'la maison', native: 'das Haus' }] });
 await call('assign_list', { kid: kidName, list: frName, direction: 'to_foreign' });
 await page.goto(`${BASE}/`);
-await page.click(`a.kid:has-text("${kidName}")`);
-assert(await page.isVisible('text=2 Karten warten'), 'the two new French words are waiting');
-await page.click('a.go:has-text("Mündlich")');
-await page.waitForSelector('#record');
-assert(await page.isVisible('text=Sag die Lösung auf Französisch'), 'oral mode asks to say the answer');
+await openKid();
+assert((await page.locator('.todos li[data-key^="fr:"]').count()) === 2, 'French gets its own two to-dos');
+await page.locator('.todos li[data-key="fr:oral"] a.todo-btn').click();
+await page.waitForSelector('#start');
+assert(page.url().includes('modus=muendlich'), 'the spoken to-do starts an oral round');
 // The stub hears the expected answer; e2e picks its variant per request.
-// weak (1st answer), normal (practice), silent + wrong (2nd card).
-const variants = ['weak', '', 'silent', 'wrong'];
+// The round: 2 receptive introductions (French → German, never seen before),
+// then both words German → French.
+const variants = ['', '', 'yellow', '', 'silent', 'wrong'];
 await page.route('**/api/speech?*', (route) => {
   const v = variants.shift();
   return route.continue({ url: v ? `${route.request().url()}&stub=${v}` : route.request().url() });
 });
-// The fake microphone beeps with pauses, so recording may also stop by
-// itself (pause detection); otherwise the second tap stops it.
+await startRound(page);
+await page.waitForSelector('#record');
+assert((await page.textContent('#counter')).trim() === '0 / 4', 'new words are introduced receptively first, then asked productively (4 cards)');
+const firstPrompt = await page.textContent('#prompt');
+assert(['le chien', 'la maison'].includes(firstPrompt), `a new word is first shown in French (${firstPrompt})`);
+assert(await page.isVisible('text=Sag die Lösung auf Deutsch'), 'oral mode asks to say the answer');
+// The microphone listens by itself as soon as the card is shown; "Prüfen" checks.
+const listening = async () => page.waitForFunction(() => document.getElementById('rec-dot')?.classList.contains('on'), null, { timeout: 8000 });
 const say = async () => {
+  await listening();
+  await page.waitForTimeout(900); // the fake microphone beeps: something to hear
   await page.click('#record');
-  await page.waitForSelector('#record.on');
-  await page.waitForTimeout(700);
-  await page.locator('#record.on').click({ force: true, timeout: 1000 }).catch(() => {});
 };
-// 1st card: right, one weak word → pronunciation shown, weak word marked, Claude's tip.
+const mic = () => page.evaluate(() => window.__vtMic());
+// 1st card: right (German, not assessed) → "Richtig!" and on by itself.
+await say();
+await page.waitForSelector('#flash:not([hidden])');
+assert(true, 'right answer: "Richtig!" flash');
+await page.waitForFunction(() => document.getElementById('counter')?.textContent?.trim() === '1 / 4', null, { timeout: 5000 });
+assert(true, 'right and green: next card by itself');
+assert((await mic()).tracks.filter((t) => t === 'live').length === 1, 'one microphone stream stays open during the round');
+// 2nd card: right as well.
+await say();
+await page.waitForFunction(() => document.getElementById('counter')?.textContent?.trim() === '2 / 4', null, { timeout: 5000 });
+// 3rd card (German → French): right, but one word yellow → panel, tip, wait.
+assert(['le chien', 'la maison'].includes(await page.textContent('#answer')), 'now asked German → French');
 await say();
 await page.waitForSelector('#answer-box:not([hidden])');
 assert((await page.textContent('#verdict')).includes('Richtig'), 'spoken answer judged right');
-assert(await page.isVisible('#pron'), 'pronunciation score is shown');
-assert((await page.locator('#pron-words .w.bad').count()) === 1, 'the weak word is highlighted');
-await page.waitForFunction(() => /„/.test(document.getElementById('comment')?.textContent ?? ''));
-assert(true, 'a short AI comment follows for weak pronunciation');
-await shot('16-oral-weak');
+assert(await page.isVisible('#pron'), 'pronunciation panel is shown');
+assert((await page.getAttribute('#pron-light', 'class')).includes('yellow'), 'overall light is yellow');
+assert((await page.textContent('#pron-score')).includes('74 von 100'), 'overall score is shown');
+assert((await page.locator('#pron-words .w.weak').count()) === 1, 'the yellow word is marked');
+await page.waitForFunction(() => /„|\w/.test((document.getElementById('comment')?.textContent ?? '').replace('💬 …', '')));
+assert(true, 'a short tip follows for yellow pronunciation');
+assert(await page.isVisible('#next'), 'not green: waits for "Weiter"');
+await shot('16-oral-yellow');
+// "Nochmal sprechen": pronunciation only, shows the improvement.
 await page.click('#practice');
-await page.waitForTimeout(700);
+await page.waitForTimeout(900);
 if ((await page.textContent('#practice')).includes('Fertig')) await page.click('#practice', { force: true, timeout: 1000 }).catch(() => {});
-await page.waitForFunction(() => /ausgesprochen|Richtig gesagt|Übe noch/.test(document.getElementById('practice-result')?.textContent ?? ''));
-assert(true, 'pronunciation practice of the foreign word');
+await page.waitForFunction(() => /Super/.test(document.getElementById('practice-result')?.textContent ?? ''), null, { timeout: 10000 });
+assert((await page.textContent('#pron-delta')).includes('Besser! 74 → 92'), 'retry shows the improvement');
+assert((await page.textContent('#verdict')).includes('Richtig'), 'the retry does not change the grade');
 await page.click('#next');
-// 2nd card: nothing understood → retry offered; then wrong → comment, kid overrules.
+// 4th card: nothing understood → listen again; then wrong → feedback, kid overrules.
 await say();
 await page.waitForSelector('#self-check:not([hidden])');
-assert((await page.textContent('#hint')).includes('nichts verstanden'), 'nothing understood: retry or check yourself');
+assert((await page.textContent('#hint')).includes('nichts verstanden'), 'nothing understood: say it again or check yourself');
 await say();
 await page.waitForSelector('#answer-box:not([hidden])');
 assert((await page.textContent('#verdict')).includes('Nicht ganz'), 'wrong spoken answer is judged wrong');
 assert(!(await page.isVisible('#pron')), 'no pronunciation score for a wrong word');
 await page.waitForFunction(() => (document.getElementById('comment')?.textContent ?? '').includes('Richtig ist'));
-assert(true, 'AI comment names the right answer');
+assert(true, 'the comment names the right answer');
 await shot('17-oral-wrong');
 await page.click('#override');
 assert((await page.textContent('#verdict')).includes('Richtig'), 'kid can overrule: "war doch richtig"');
 await page.click('#next');
 await page.waitForSelector('#done:not([hidden])');
-assert((await page.textContent('#done-text')).includes('2 Karten geschafft'), 'oral round finished');
+assert((await page.textContent('#done-text')).includes('4 Karten geschafft'), 'oral round finished');
 await page.unroute('**/api/speech?*');
+assert((await mic()).tracks.every((t) => t === 'ended') && !(await mic()).context, 'round over: microphone and audio context released');
+await page.waitForFunction(() => localStorage.getItem('vt-outbox') === '[]', null, { timeout: 10000 });
+let frProgress = '';
+for (let i = 0; i < 20 && !frProgress.includes('✅ Französisch mündlich'); i++) {
+  if (i) await page.waitForTimeout(500);
+  frProgress = await call('kid_progress', { kid: kidName });
+}
+assert(frProgress.includes('✅ Französisch mündlich'), 'the spoken French to-do is done');
+
+// Leaving a round in the middle (client-side navigation) releases the microphone.
+await page.goto(`${BASE}/k/${await page.evaluate(() => location.pathname.split('/')[2])}/lernen?lang=fr&modus=muendlich&n=10`);
+await startRound(page);
+await listening();
+assert((await mic()).tracks.includes('live'), 'a new round opens the microphone after the tap');
+await page.click('a.close');
+await page.waitForURL(new RegExp(`/k/[^/]+$`));
+await page.waitForFunction(() => window.__vtMic().tracks.every((t) => t === 'ended'), null, { timeout: 5000 });
+assert(true, 'leaving the round (✕) stops every microphone track');
+// Hidden page (app switch) releases it as well.
+await page.goto(`${BASE}/k/${await page.evaluate(() => location.pathname.split('/')[2])}/lernen?lang=fr&modus=muendlich&n=10`);
+await startRound(page);
+await listening();
+await page.evaluate(() => {
+  Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+  document.dispatchEvent(new Event('visibilitychange'));
+});
+assert((await mic()).tracks.every((t) => t === 'ended'), 'hiding the page stops every microphone track');
+await page.evaluate(() => {
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+  document.dispatchEvent(new Event('visibilitychange'));
+});
+await page.waitForFunction(() => /Zuhören/.test(document.getElementById('record')?.textContent ?? ''));
+assert((await mic()).tracks.every((t) => t === 'ended'), 'back on the page: the microphone waits for a tap ("Zuhören")');
 
 // Read-only parent area reflects what Claude set up and the kid learned.
 const noForms = async (what) => {
@@ -282,23 +401,28 @@ assert(await page.isVisible(`a:has-text("${listName}")`), '/eltern lists the lis
 await noForms('/eltern');
 await shot('10-parent-overview');
 await page.click(`a.kidcard:has-text("${kidName}")`);
-assert(page.url().includes('/eltern/kind/'), 'kid detail page opens');
+await page.waitForURL(/\/eltern\/kind\//);
+assert(true, 'kid detail page opens');
 assert(await page.isVisible(`td:has-text("${listName}")`), 'kid page shows the assigned list');
 assert(await page.isVisible('td:has-text("4/4")'), 'kid page shows 4/4 cards seen');
 assert(await page.isVisible('text=Fremdsprache → Deutsch'), 'kid page shows the direction');
 assert(await page.isVisible('text=Lernmethode: FSRS'), 'kid page shows the method');
 assert(await page.isVisible('td:has-text("4 von 4")'), 'kid page lists the photo test');
 assert(await page.isVisible('td:has-text("3 von 4")'), 'kid page lists the self-corrected test');
-assert(await page.isVisible('text=Punkte & Abzeichen'), 'kid page shows points and badges');
-assert(await page.isVisible('td:has-text("Perfekter Test")'), 'kid page lists unlocked badges');
-assert(await page.isVisible('text=Letzte 7 Tage'), 'kid page shows the last 7 days');
+assert(await page.isVisible(`td:has-text("${examName}")`), 'kid page lists the exam');
+assert(await page.isVisible('h2:has-text("Heute zu tun")'), 'kid page shows today\'s to-dos');
 await noForms('kid page');
 await shot('11-kid-progress');
 await page.click(`a:has-text("${listName}")`);
-assert(page.url().includes('/eltern/liste/'), 'list detail page opens');
+await page.waitForURL(/\/eltern\/liste\//);
+assert(true, 'list detail page opens');
 assert((await page.locator('tbody tr').count()) === 4, 'list page shows 4 words');
 assert(await page.isVisible('text=I run fast.'), 'list page shows the example sentence');
 assert(await page.isVisible(`a:has-text("${kidName}")`), 'list page shows which kid learns it');
+await page.click('a.chip:has-text("Seite 1")');
+await page.waitForURL(/\?tag=Seite%201/);
+assert(true, 'tag chip filters by GET parameter');
+assert((await page.locator('tbody tr').count()) === 2, 'tag filter shows the 2 tagged words');
 await noForms('list page');
 await shot('12-list');
 await page.goto(`${BASE}/eltern/familie`);
@@ -311,9 +435,58 @@ assert(pin.status() === 404, `PIN page is gone (${pin.status()})`);
 const overview = await call('overview', {});
 assert(overview.includes(kidName), 'MCP overview sees the kid');
 const prog = await call('kid_progress', { kid: kidName });
-assert(prog.includes('4/4 Karten gesehen'), 'MCP progress reflects the learning session');
+assert(prog.includes('4 Karten:') && prog.includes(`„${examName}“`), 'MCP progress reflects learning and the exam');
 assert(prog.includes('Letzte Tests:') && prog.includes('3 von 4 richtig'), 'MCP progress lists the tests');
 assert(/Level \d+ .* Punkte/.test(prog) && prog.includes('Erste Runde') && prog.includes('Wochenziel:'), 'MCP progress shows level, points, badges and weekly goal');
+
+// Mobile layout of the learning screen: no page scroll, the main buttons
+// inside the viewport – written and oral, asking and feedback state.
+const state = await ctx.storageState();
+const kidPath = await (async () => {
+  await page.goto(`${BASE}/`);
+  await openKid();
+  return new URL(page.url()).pathname;
+})();
+const fits = async (p, what, buttons) => {
+  const m = await p.evaluate((sel) => {
+    const vh = window.innerHeight;
+    const vw = window.innerWidth;
+    const inside = sel.map((s) => {
+      const el = [...document.querySelectorAll(s)].find((e) => e.offsetParent !== null);
+      if (!el) return `${s}: missing`;
+      const r = el.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= vh + 0.5 && r.left >= 0 && r.right <= vw + 0.5 ? null : `${s}: ${Math.round(r.top)}–${Math.round(r.bottom)} of ${vh}`;
+    });
+    return { sh: document.documentElement.scrollHeight, vh, bad: inside.filter(Boolean) };
+  }, buttons);
+  assert(m.sh <= m.vh && !m.bad.length, `${what}: no page scroll (${m.sh} ≤ ${m.vh}), buttons visible ${m.bad.join(', ')}`);
+};
+for (const name of ['iPhone SE (3rd gen)', 'iPhone 14', 'iPad (gen 7)']) {
+  const mctx = await browser.newContext({ ...devices[name], locale: 'de-DE', permissions: ['microphone'], storageState: state });
+  const p = await mctx.newPage();
+  p.on('pageerror', (e) => console.error('pageerror', e));
+  // Written: asking, then the answer with the grade buttons.
+  await p.goto(`${BASE}${kidPath}/lernen?lang=en&modus=schriftlich&n=10`);
+  await startRound(p);
+  await p.waitForSelector('#prompt');
+  await fits(p, `${name} written, asking`, ['#reveal', '#prompt']);
+  await p.click('#reveal');
+  await fits(p, `${name} written, answer`, ['.grade.again', '.grade.good']);
+  // Oral: listening, then the feedback state (yellow pronunciation, tip).
+  await p.route('**/api/speech?*', (route) => route.continue({ url: `${route.request().url()}&stub=yellow` }));
+  await p.goto(`${BASE}${kidPath}/lernen?lang=fr&modus=muendlich&n=10`);
+  await startRound(p);
+  await p.waitForFunction(() => document.getElementById('rec-dot')?.classList.contains('on'), null, { timeout: 8000 });
+  await fits(p, `${name} oral, listening`, ['#record', '#dunno']);
+  await p.waitForTimeout(900);
+  await p.click('#record');
+  await p.waitForSelector('#answer-box:not([hidden])');
+  await p.waitForFunction(() => !(document.getElementById('comment')?.textContent ?? '').includes('…'), null, { timeout: 8000 });
+  await fits(p, `${name} oral, feedback`, ['#next']);
+  if (shots) await p.screenshot({ path: `${shots}/18-mobile-${name.replace(/\W+/g, '-')}.png` });
+  await p.close();
+  await mctx.close();
+}
 
 await browser.close();
 console.log('All e2e checks passed.');

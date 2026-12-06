@@ -3,7 +3,10 @@ import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
 import ReportProblem from '../../../components/ReportProblem.astro';
 import { db, speechFor } from '../../../lib/config';
-import { buildCramSession, buildSession, findKid, findList, UserError } from '../../../lib/db';
+import { buildPackage, examItemStates, findKid, findList, languageName, setPracticeDirection, UserError } from '../../../lib/db';
+import { choicesFor, DIRECTION_PARAM, type DirectionChoice, directionLabel, directionParam } from '../../../lib/directions';
+import { berlinDate, daysBetween } from '../../../lib/exam';
+import { parsePackageSize } from '../../../lib/packages';
 
 const family = Astro.locals.family!;
 let kid: Kid;
@@ -13,36 +16,74 @@ try {
   if (e instanceof UserError) return Astro.redirect('/');
   throw e;
 }
-const cramList = Astro.url.searchParams.get('pauken');
-let mode: 'learn' | 'cram' = 'learn';
-let cards;
-let title = 'Lernen';
-if (cramList) {
-  const list = await findList(db(), family.id, cramList).catch(() => null);
-  if (!list) return Astro.redirect(`/k/${kid.id}`);
-  mode = 'cram';
-  cards = await buildCramSession(db(), kid, list.id);
-  title = `Pauken: ${list.name}`;
-} else {
-  cards = (await buildSession(db(), kid)).cards;
-}
-// Practice mode, chosen per round: written (paper, self-check) or oral
-// (say it, Azure checks). Without ?modus= the page asks first.
-const modus = Astro.url.searchParams.get('modus');
+// Package (see src/lib/packages.ts): ?n=10|20|50|all, optionally ?list=…, ?lang=…, ?tag=… or ?exam=….
+// ?modus=schriftlich|muendlich: practice style; ?richtung=gemischt|hin|zurueck: direction (saved for the kid).
+const q = Astro.url.searchParams;
+const wanted = DIRECTION_PARAM[q.get('richtung') ?? ''] as DirectionChoice | undefined;
+if (wanted && wanted !== kid.practice_direction) kid = await setPracticeDirection(db(), kid, wanted);
+const size = parsePackageSize(q.get('n'));
+const listId = q.get('list') ? (await findList(db(), family.id, q.get('list')!).catch(() => null))?.id : undefined;
+const pkg = await buildPackage(db(), kid, {
+  size,
+  listId: q.get('exam') ? undefined : listId,
+  lang: listId ? undefined : q.get('lang') || undefined,
+  tag: q.get('tag') || undefined,
+  examId: q.get('exam') || undefined,
+}).catch((e) => {
+  if (e instanceof UserError) return null;
+  throw e;
+});
+if (!pkg) return Astro.redirect(`/k/${kid.id}`);
+const cards = pkg.cards;
+const foreignName = pkg.lang ? languageName(pkg.lang) : 'Fremdsprache';
+const title = pkg.exam ? `Für den Test üben: ${pkg.exam.name}` : pkg.extraRound ? `Extra-Runde ${foreignName}` : foreignName;
+const exam = pkg.exam
+  ? {
+      id: pkg.exam.id,
+      name: pkg.exam.name,
+      date: pkg.exam.date,
+      daysLeft: daysBetween(berlinDate(Date.now()), pkg.exam.date),
+      items: await examItemStates(db(), pkg.exam, kid.id),
+    }
+  : null;
+
+// Practice style, chosen per round: written (paper, self-check) or oral (say it, Azure checks).
+const modus = q.get('modus');
 const speech = speechFor(Astro.url);
 const oralReady = !!speech.recognize;
 const style = modus === 'muendlich' && oralReady ? 'oral' : modus === 'schriftlich' || modus === 'muendlich' ? 'written' : null;
-const chooseUrl = (m: string) => {
-  const u = new URLSearchParams(Astro.url.searchParams);
-  u.set('modus', m);
+const withParams = (set: Record<string, string>) => {
+  const u = new URLSearchParams(q);
+  for (const [k, v] of Object.entries(set)) u.set(k, v);
   return `?${u}`;
 };
-const payload = { kidId: kid.id, kidName: kid.name, mode, style, cards, home: `/k/${kid.id}`, serverVoices: !!speech.synth, oralUnavailable: modus === 'muendlich' && !oralReady };
+// Direction choice (not for exam rounds: the exam decides).
+const choices = pkg.exam ? [] : choicesFor(new Set(pkg.allowed));
+const nativeName = cards[0] ? languageName(cards[0].direction === 'to_native' ? cards[0].answerLang : cards[0].promptLang) : 'Deutsch';
+const payload = {
+  kidId: kid.id,
+  kidName: kid.name,
+  style,
+  cards,
+  home: `/k/${kid.id}`,
+  serverVoices: !!speech.synth,
+  oralUnavailable: modus === 'muendlich' && !oralReady,
+  // Reported to /api/rounds when the round is finished; the id makes retries harmless.
+  round: {
+    id: crypto.randomUUID(),
+    mode: pkg.exam ? 'exam' : pkg.extraRound ? 'extra' : 'learn',
+    listId: listId ?? null,
+    examId: pkg.exam?.id ?? null,
+    lang: pkg.lang,
+  },
+  explicit: size != null,
+  exam,
+};
 ---
 <Layout title={title} bare>
-  <div class="learn" style={`--c:${kid.color}`}>
+  <div class="learn" style={`--c:${kid.color}`} data-kid={kid.id}>
     <header class="lt">
-      <a href={`/k/${kid.id}`} class="close" aria-label="Beenden">✕</a>
+      <a href={`/k/${kid.id}`} class="close" aria-label="Beenden" data-back>✕</a>
       <div class="bar progress"><span id="progress" style="width:0%; background: var(--c)"></span></div>
       <span id="counter" class="pill">0 / {cards.length}</span>
     </header>
@@ -51,11 +92,11 @@ const payload = { kidId: kid.id, kidName: kid.name, mode, style, cards, home: `/
       <section class="choose">
         <h1>Wie willst du üben?</h1>
         <div class="modes">
-          <a class="mode-btn" href={chooseUrl('schriftlich')} data-modus="schriftlich">
+          <a class="mode-btn" href={withParams({ modus: 'schriftlich' })} data-modus="schriftlich">
             <span class="icon">✏️</span><strong>Schriftlich</strong><span>Auf den Zettel schreiben, aufdecken, selbst prüfen</span>
           </a>
           {oralReady ? (
-            <a class="mode-btn" href={chooseUrl('muendlich')} data-modus="muendlich">
+            <a class="mode-btn" href={withParams({ modus: 'muendlich' })} data-modus="muendlich">
               <span class="icon">🎤</span><strong>Mündlich</strong><span>Laut sagen – ich höre zu und sage dir, ob es stimmt</span>
             </a>
           ) : (
@@ -67,58 +108,91 @@ const payload = { kidId: kid.id, kidName: kid.name, mode, style, cards, home: `/
       </section>
     )}
 
+    {style !== null && cards.length > 0 && (
+      <section id="intro" class="intro">
+        <div class="intro-card">
+          <div class="intro-icon">{style === 'oral' ? '🎤' : '✏️'}</div>
+          <h1>{title}</h1>
+          <p class="big">{cards.length} {cards.length === 1 ? 'Karte' : 'Karten'} · {style === 'oral' ? 'mündlich' : 'schriftlich'}</p>
+          {choices.length > 1 && (
+            <div class="dirs" role="group" aria-label="Richtung">
+              {choices.map((c) => (
+                <a
+                  class={`chip dir${c === pkg.direction ? ' on' : ''}`}
+                  href={withParams({ richtung: directionParam(c) })}
+                  data-richtung={directionParam(c)}
+                  aria-current={c === pkg.direction ? 'true' : undefined}
+                  data-astro-history="replace"
+                >{directionLabel(c, nativeName, foreignName)}</a>
+              ))}
+            </div>
+          )}
+          {pkg.exam && <p class="small muted">Gefragt wird wie im Test.</p>}
+          {style === 'oral' && <p class="small muted">Das Mikrofon hört bei jedem Wort gleich zu. Sag die Lösung und tippe auf „Prüfen“.</p>}
+        </div>
+        <div class="actions">
+          <button type="button" id="start" class="btn-big go" disabled>Los geht's ▶</button>
+        </div>
+      </section>
+    )}
+
     <section id="stage" class="stage" hidden>
-      <div class="meta"><span id="list-name"></span><span id="new-badge" class="pill new" hidden>Neu</span><span id="cram-badge" class="pill" hidden>Wiederholung</span><ReportProblem /></div>
+      <div class="meta"><span id="list-name"></span><span id="new-badge" class="pill new" hidden>Neu</span><span id="cram-badge" class="pill" hidden>Wiederholung</span><span id="extra-badge" class="pill extra" hidden>Extra-Runde</span><ReportProblem /></div>
       <p id="notice" class="notice" hidden></p>
 
-      <div class="side prompt">
-        <div class="lang" id="prompt-lang"></div>
-        <div class="word" id="prompt"></div>
-        <button class="speak" id="speak-prompt" type="button" aria-label="Vorlesen">🔊</button>
+      <div class="cardarea">
+        <div class="side prompt" id="prompt-card">
+          <div class="lang" id="prompt-lang"></div>
+          <div class="word" id="prompt"></div>
+          <button class="speak" id="speak-prompt" type="button" aria-label="Vorlesen">🔊</button>
+        </div>
+
+        <div id="answer-box" class="answer-box" hidden>
+          <div id="verdict" class="verdict" hidden></div>
+          <div class="side answer">
+            <div class="lang" id="answer-lang"></div>
+            <div class="word" id="answer"></div>
+            <button class="speak" id="speak-answer" type="button" aria-label="Vorlesen">🔊</button>
+            <div class="example" id="example" hidden></div>
+            <div class="notes" id="notes" hidden></div>
+          </div>
+          <div id="oral-result" class="oral-result" hidden>
+            <p id="heard" class="heard"></p>
+            <div id="pron" class="pron" hidden>
+              <div class="pron-head"><span class="light" id="pron-light" aria-hidden="true"></span><span>Aussprache</span><strong id="pron-score"></strong><span id="pron-delta" class="delta" hidden></span></div>
+              <div id="pron-words" class="pron-words"></div>
+              <p class="small muted legend"><span class="w">gut</span> <span class="w weak">fast</span> <span class="w bad">noch üben</span></p>
+            </div>
+            <p id="comment" class="comment" hidden></p>
+            <div class="row center">
+              <button id="hear-right" type="button" class="btn-ghost btn-small">🔊 Anhören</button>
+              <button id="practice" type="button" class="btn-ghost btn-small">🗣️ Nochmal sprechen</button>
+            </div>
+            <p id="practice-result" class="small center" hidden></p>
+          </div>
+        </div>
       </div>
 
-      <div id="ask" class="ask">
-        <p class="hint" id="hint">Schreib die Lösung auf deinen Zettel.</p>
-        <div class="row center" id="written-ask">
-          <button id="reveal" type="button" class="btn-big reveal">Aufdecken 👀</button>
-        </div>
-        <div id="oral-ask" class="oral-ask" hidden>
-          <button id="record" type="button" class="record" aria-label="Antwort sagen">
-            <span class="mic-icon">🎤</span><span id="record-label">Antwort sagen</span>
-          </button>
-          <div id="level" class="level" hidden><span></span></div>
-          <div class="row center">
-            <button id="dunno" type="button" class="btn-ghost">🤷 Weiß ich nicht</button>
-            <button id="self-check" type="button" class="btn-ghost" hidden>Selbst prüfen 👀</button>
+      <div class="actions">
+        <div id="ask" class="ask">
+          <p class="hint" id="hint">Schreib die Lösung auf deinen Zettel.</p>
+          <div class="row center" id="written-ask">
+            <button id="reveal" type="button" class="btn-big reveal">Aufdecken 👀</button>
           </div>
-        </div>
-        <p id="checking" class="hint checking" hidden>Ich höre mir das an … 👂</p>
-      </div>
-
-      <div id="answer-box" hidden>
-        <div id="verdict" class="verdict" hidden></div>
-        <div class="side answer">
-          <div class="lang" id="answer-lang"></div>
-          <div class="word" id="answer"></div>
-          <button class="speak" id="speak-answer" type="button" aria-label="Vorlesen">🔊</button>
-          <div class="example" id="example" hidden></div>
-          <div class="notes" id="notes" hidden></div>
-        </div>
-        <div id="oral-result" class="oral-result" hidden>
-          <p id="heard" class="heard"></p>
-          <div id="pron" class="pron" hidden>
-            <div class="pron-head"><span>Aussprache</span><span id="pron-stars" class="stars"></span><span id="pron-score" class="small muted"></span></div>
-            <div id="pron-words" class="pron-words"></div>
+          <div id="oral-ask" class="oral-ask" hidden>
+            <div class="row center">
+              <span id="rec-dot" class="rec-dot" aria-hidden="true"></span>
+              <div id="level" class="level"><span></span></div>
+            </div>
+            <div class="row center">
+              <button id="dunno" type="button" class="btn-ghost">🤷 Weiß ich nicht</button>
+              <button id="record" type="button" class="btn-big record">✅ Prüfen</button>
+              <button id="self-check" type="button" class="btn-ghost" hidden>Selbst prüfen 👀</button>
+            </div>
           </div>
-          <p id="comment" class="comment" hidden></p>
-          <div class="row center">
-            <button id="hear-right" type="button" class="btn-ghost btn-small">🔊 Richtig anhören</button>
-            <button id="practice" type="button" class="btn-ghost btn-small">🗣️ Nachsprechen üben</button>
-          </div>
-          <p id="practice-result" class="small center" hidden></p>
+          <p id="checking" class="hint checking" hidden>Ich höre mir das an … 👂</p>
         </div>
-        <div id="written-grade">
-          <p class="hint">Hattest du es richtig?</p>
+        <div id="written-grade" hidden>
           <div class="grades">
             <button type="button" class="grade again" data-grade="again">❌<span>Falsch</span></button>
             <button type="button" class="grade good" data-grade="good">✅<span>Richtig</span></button>
@@ -131,91 +205,134 @@ const payload = { kidId: kid.id, kidName: kid.name, mode, style, cards, home: `/
       </div>
     </section>
 
+    <div id="flash" class="flash" hidden aria-live="polite">✅ Richtig!</div>
+
     <section id="done" class="done" hidden>
       <div class="trophy">🏆</div>
       <h1 id="done-title">Geschafft!</h1>
       <p id="done-text" class="big"></p>
+      <p id="exam-feedback" class="exam-feedback" hidden></p>
       <div class="row center">
-        <a class="btn btn-ghost btn-big" href={`/k/${kid.id}`}>Fertig</a>
+        <a class="btn btn-ghost btn-big" href={`/k/${kid.id}`} data-back>Fertig</a>
         <button type="button" class="btn-big" id="again-round" hidden>Noch eine Runde</button>
       </div>
     </section>
 
-    <section id="empty" class="done" hidden>
+    <section id="empty" class="done" hidden={cards.length > 0}>
       <div class="trophy">🎉</div>
       <h1>Nichts zu tun!</h1>
       <p class="big">Für heute ist alles gelernt.</p>
-      <a class="btn btn-big" href={`/k/${kid.id}`}>Zurück</a>
+      <a class="btn btn-big" href={`/k/${kid.id}`} data-back>Zurück</a>
     </section>
     <div id="offline" class="offline" hidden>Keine Verbindung – Antworten werden gespeichert und später übertragen.</div>
   </div>
   <script type="application/json" id="session-data" set:html={JSON.stringify(payload).replace(/</g, '\\u003c')} />
   <script>
     import { start } from '../../../scripts/learn';
-    start();
+    import { onPage } from '../../../scripts/page';
+    // Runs on every visit (also after a client-side navigation) and cleans up when leaving.
+    onPage('#session-data', start);
   </script>
 </Layout>
 <style>
-  .learn { min-height: 100dvh; display: flex; flex-direction: column; max-width: 900px; margin: 0 auto; padding: max(0.8rem, env(safe-area-inset-top)) 1rem 1.5rem; }
-  .lt { display: flex; align-items: center; gap: 0.8rem; }
-  .close { font-size: 1.6rem; text-decoration: none; color: var(--muted); width: 48px; height: 48px; display: grid; place-items: center; }
-  .progress { flex: 1; height: 14px; }
+  /* Full-height column: header / card area (flex 1, centred) / actions at the
+   * bottom inside the safe area. Only the card area scrolls if it gets long. */
+  .learn {
+    height: 100vh;
+    display: flex; flex-direction: column; max-width: 900px; margin: 0 auto;
+    padding: max(0.5rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right)) max(0.6rem, env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
+    overflow: hidden;
+  }
+  @supports (height: 100dvh) { .learn { height: 100dvh; } }
+  .lt { display: flex; align-items: center; gap: 0.6rem; flex: none; }
+  .close { font-size: 1.5rem; text-decoration: none; color: var(--muted); width: 44px; height: 44px; display: grid; place-items: center; }
+  .progress { flex: 1; height: 12px; }
   .progress span { transition: width 0.3s; }
-  .choose { flex: 1; display: flex; flex-direction: column; justify-content: center; text-align: center; }
-  .modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; }
-  .mode-btn { display: flex; flex-direction: column; align-items: center; gap: 0.4rem; padding: 1.6rem 1rem; border-radius: 28px; background: white; border: 4px solid var(--c); box-shadow: var(--shadow); color: var(--ink); text-decoration: none; }
-  .mode-btn .icon { font-size: 3.5rem; }
-  .mode-btn strong { font-size: 1.7rem; }
+  .choose, .intro { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; text-align: center; gap: 1rem; overflow-y: auto; }
+  .intro { justify-content: space-between; }
+  .intro-card { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 0.6rem; }
+  .intro-card h1 { margin: 0; }
+  .intro-icon { font-size: 4rem; }
+  .dirs { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: center; }
+  .chip { display: inline-flex; align-items: center; padding: 0.55rem 1rem; border: 2px solid var(--line); border-radius: 99px; font-weight: 700; text-decoration: none; color: var(--ink); background: white; min-height: 44px; }
+  .chip.on { border-color: var(--c); background: color-mix(in srgb, var(--c) 18%, white); }
+  .intro .actions { align-items: center; }
+  .go { background: var(--c); width: 100%; max-width: 26rem; }
+  .modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
+  .mode-btn { display: flex; flex-direction: column; align-items: center; gap: 0.4rem; padding: 1.4rem 1rem; border-radius: 28px; background: white; border: 4px solid var(--c); box-shadow: var(--shadow); color: var(--ink); text-decoration: none; }
+  .mode-btn .icon { font-size: 3.2rem; }
+  .mode-btn strong { font-size: 1.6rem; }
   .mode-btn span:last-child { color: var(--muted); font-size: 1.05rem; }
   .mode-btn.off { opacity: 0.5; border-color: var(--line); }
-  .stage { flex: 1; display: flex; flex-direction: column; gap: 1rem; padding-top: 1rem; }
-  .meta { display: flex; gap: 0.5rem; align-items: center; color: var(--muted); font-weight: 600; }
+  .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 0.6rem; padding-top: 0.6rem; }
+  .meta { display: flex; gap: 0.5rem; align-items: center; color: var(--muted); font-weight: 600; flex: none; min-height: 1.6rem; flex-wrap: wrap; }
   .new { background: #dbeafe; color: #1e40af; }
-  .notice { background: #fef3c7; border-radius: 14px; padding: 0.6rem 0.9rem; text-align: center; margin: 0; }
-  .side { position: relative; background: white; border-radius: 28px; border: 3px solid var(--line); box-shadow: var(--shadow); padding: 2rem 1.2rem 1.6rem; text-align: center; }
+  .extra { background: #ede9fe; color: #5b21b6; }
+  .notice { background: #fef3c7; border-radius: 14px; padding: 0.5rem 0.9rem; text-align: center; margin: 0; flex: none; }
+  .cardarea { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 0.7rem; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  /* Centred while asking; once the answer shows, from the top (the feedback may scroll). */
+  .cardarea > .prompt:only-child, .cardarea:not(:has(#answer-box:not([hidden]))) > .prompt { margin-block: auto; }
+  .side { position: relative; background: white; border-radius: 24px; border: 3px solid var(--line); box-shadow: var(--shadow); padding: 1.4rem 1rem 1.2rem; text-align: center; flex: none; }
   .prompt { border-color: var(--c); }
   .answer { border-color: var(--good); background: #f0fdf4; }
-  .lang { font-size: 0.85rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
-  .word { font-size: clamp(2rem, 7vw, 3.6rem); font-weight: 800; line-height: 1.15; margin: 0.4rem 0; overflow-wrap: anywhere; }
-  .speak { position: absolute; top: 0.6rem; right: 0.6rem; background: transparent; color: var(--ink); font-size: 1.6rem; min-height: 48px; width: 56px; padding: 0; }
-  .example { font-style: italic; color: #374151; margin-top: 0.6rem; font-size: 1.15rem; }
-  .notes { color: var(--muted); margin-top: 0.4rem; }
-  .ask { text-align: center; margin-top: auto; padding-bottom: 1rem; }
-  .hint { text-align: center; color: var(--muted); font-size: 1.1rem; }
+  .lang { font-size: 0.8rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  .word { font-size: clamp(1.5rem, 6.5vw, 3.4rem); font-weight: 800; line-height: 1.15; margin: 0.3rem 0; overflow-wrap: anywhere; hyphens: auto; }
+  .speak { position: absolute; top: 0.4rem; right: 0.4rem; background: transparent; color: var(--ink); font-size: 1.5rem; min-height: 44px; width: 52px; padding: 0; }
+  .example { font-style: italic; color: #374151; margin-top: 0.5rem; font-size: 1.1rem; }
+  .notes { color: var(--muted); margin-top: 0.3rem; }
+  .answer-box { display: flex; flex-direction: column; gap: 0.6rem; }
+  .actions { flex: none; display: flex; flex-direction: column; gap: 0.5rem; align-items: stretch; }
+  .ask { text-align: center; }
+  .hint { text-align: center; color: var(--muted); font-size: 1.05rem; margin: 0.2rem 0 0.4rem; }
   .center { justify-content: center; text-align: center; }
-  .reveal { background: var(--c); min-width: 14rem; font-size: 1.6rem; }
-  .oral-ask { display: flex; flex-direction: column; align-items: center; gap: 1rem; }
-  .record { width: 11rem; height: 11rem; border-radius: 50%; flex-direction: column; background: var(--c); font-size: 1.15rem; box-shadow: 0 8px 24px color-mix(in srgb, var(--c) 45%, transparent); }
-  .record .mic-icon { font-size: 3.6rem; line-height: 1; }
-  .record.on { background: var(--again); animation: pulse 1.1s ease-in-out infinite; }
-  @keyframes pulse { 50% { transform: scale(1.06); } }
-  .level { width: 12rem; height: 10px; border-radius: 99px; background: var(--line); overflow: hidden; }
+  .reveal { background: var(--c); min-width: min(14rem, 100%); font-size: 1.5rem; }
+  .oral-ask { display: flex; flex-direction: column; align-items: stretch; gap: 0.5rem; }
+  .record { background: var(--c); min-width: min(12rem, 60%); }
+  .rec-dot { width: 14px; height: 14px; border-radius: 50%; background: var(--line); }
+  .rec-dot.on { background: var(--again); animation: pulse 1.1s ease-in-out infinite; }
+  @keyframes pulse { 50% { transform: scale(1.3); opacity: 0.6; } }
+  .level { width: min(12rem, 50vw); height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; }
   .level span { display: block; height: 100%; width: 0; background: var(--good); transition: width 0.08s; }
-  .checking { font-size: 1.3rem; font-weight: 650; }
-  .verdict { text-align: center; font-size: 1.6rem; font-weight: 800; padding: 0.7rem; border-radius: 18px; color: white; }
+  .checking { font-size: 1.2rem; font-weight: 650; }
+  .verdict { text-align: center; font-size: 1.4rem; font-weight: 800; padding: 0.5rem; border-radius: 16px; color: white; flex: none; }
   .verdict.good { background: var(--good); } .verdict.again { background: var(--again); }
-  .oral-result { display: flex; flex-direction: column; gap: 0.6rem; }
-  .heard { text-align: center; font-size: 1.2rem; margin: 0; }
-  .pron { background: white; border: 2px solid var(--line); border-radius: 18px; padding: 0.7rem 1rem; }
-  .pron-head { display: flex; gap: 0.6rem; align-items: center; justify-content: center; font-weight: 700; }
-  .stars { font-size: 1.4rem; letter-spacing: 0.1em; }
-  .pron-words { display: flex; flex-wrap: wrap; gap: 0.4rem; justify-content: center; margin-top: 0.5rem; }
-  .comment { background: #eef2ff; border-radius: 16px; padding: 0.7rem 1rem; font-size: 1.15rem; margin: 0; text-align: center; }
-  .grades { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.8rem; margin-top: auto; }
-  .grade { flex-direction: column; min-height: 110px; font-size: 2.2rem; border-radius: 22px; color: white; }
-  .grade span { font-size: 1.1rem; }
+  .oral-result { display: flex; flex-direction: column; gap: 0.5rem; }
+  .heard { text-align: center; font-size: 1.1rem; margin: 0; }
+  .pron { background: white; border: 2px solid var(--line); border-radius: 18px; padding: 0.6rem 0.9rem; }
+  .pron-head { display: flex; gap: 0.5rem; align-items: center; justify-content: center; font-weight: 700; }
+  .light { width: 18px; height: 18px; border-radius: 50%; background: var(--line); box-shadow: inset 0 0 0 2px rgba(0,0,0,0.08); }
+  .delta { color: var(--good); font-weight: 800; }
+  .pron-words { display: flex; flex-wrap: wrap; gap: 0.4rem; justify-content: center; margin-top: 0.5rem; font-size: 1.2rem; }
+  .legend { text-align: center; margin: 0.4rem 0 0; }
+  .comment { background: #eef2ff; border-radius: 16px; padding: 0.6rem 0.9rem; font-size: 1.1rem; margin: 0; text-align: center; }
+  .grades { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.7rem; }
+  .grade { flex-direction: column; min-height: clamp(72px, 14vh, 110px); font-size: 2rem; border-radius: 22px; color: white; }
+  .grade span { font-size: 1.05rem; }
   .grade.again { background: var(--again); } .grade.good { background: var(--good); }
-  .oral-grade { display: flex; gap: 0.8rem; justify-content: center; align-items: center; flex-wrap: wrap; margin-top: auto; }
-  .next { background: var(--c); min-width: 14rem; }
-  .done { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 0.5rem; }
-  .trophy { font-size: 6rem; }
-  .big { font-size: 1.3rem; }
-  .offline { position: fixed; bottom: 0; left: 0; right: 0; background: #fef3c7; text-align: center; padding: 0.5rem; font-weight: 600; }
-  #answer-box { display: flex; flex-direction: column; gap: 0.8rem; flex: 1; }
-  #answer-box[hidden], #ask[hidden], .stage[hidden], .done[hidden] { display: none; }
+  .oral-grade { display: flex; gap: 0.7rem; justify-content: center; align-items: center; flex-wrap: wrap; }
+  .next { background: var(--c); min-width: min(14rem, 100%); }
+  .done { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 0.5rem; }
+  .exam-feedback { font-size: 1.15rem; max-width: 34rem; background: #fff7ed; border: 2px solid #fdba74; border-radius: 16px; padding: 0.8rem 1rem; }
+  .trophy { font-size: 5rem; }
+  .big { font-size: 1.25rem; }
+  .flash { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%); background: var(--good); color: white; font-size: 2rem; font-weight: 800; padding: 0.8rem 1.6rem; border-radius: 22px; box-shadow: 0 12px 30px rgba(22, 163, 74, 0.35); z-index: 20; animation: flash-pop 0.25s cubic-bezier(.2,1.6,.4,1); pointer-events: none; }
+  @keyframes flash-pop { from { transform: translate(-50%, -50%) scale(0.6); opacity: 0; } }
+  .offline { position: fixed; bottom: 0; left: 0; right: 0; background: #fef3c7; text-align: center; padding: 0.5rem 0.5rem max(0.5rem, env(safe-area-inset-bottom)); font-weight: 600; }
+  @media (max-width: 420px), (max-height: 700px) {
+    .side { padding: 1.1rem 0.8rem 0.9rem; border-radius: 20px; }
+    .btn-big { min-height: 60px; font-size: 1.2rem; padding: 0.7rem 1.2rem; }
+    .trophy { font-size: 3.6rem; }
+    .intro-icon { font-size: 3rem; }
+  }
+  @media (prefers-reduced-motion: reduce) { .flash, .rec-dot.on { animation: none; } }
 </style>
 <style is:global>
-  .pron-words .w { padding: 0.2rem 0.6rem; border-radius: 99px; font-weight: 700; background: #dcfce7; }
-  .pron-words .w.weak { background: #fef3c7; }
-  .pron-words .w.bad { background: #fee2e2; text-decoration: underline wavy var(--again); }
+  .pron-words .w, .legend .w { padding: 0.15rem 0.55rem; border-radius: 99px; font-weight: 700; background: #dcfce7; color: #14532d; }
+  .pron-words .w.weak, .legend .w.weak { background: #fef3c7; color: #78350f; }
+  .pron-words .w.bad, .legend .w.bad { background: #fee2e2; color: #7f1d1d; text-decoration: underline wavy var(--again); }
+  .pron-words .w.omitted { opacity: 0.7; text-decoration: line-through wavy var(--again); }
+  .light.green { background: var(--good) !important; } .light.yellow { background: #facc15 !important; } .light.red { background: var(--again) !important; }
+  #prompt-card.enter { animation: card-in 0.22s ease-out; }
+  @keyframes card-in { from { transform: translateX(24px); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { #prompt-card.enter { animation: none; } }
 </style>

@@ -19,7 +19,7 @@ const due = await Promise.all(kids.map((k) => buildSession(db(), k).then((s) => 
       <div class="kids">
         {kids.map((k, i) => (
           <a class="kid" href={`/k/${k.id}`} style={`--c:${k.color}`}>
-            <span class="emoji">{k.emoji}</span>
+            <span class="emoji" transition:name={`kid-${k.id}`}>{k.emoji}</span>
             <span class="name">{k.name}</span>
             <span class="due">{due[i] > 0 ? `${due[i]} Karten warten` : 'Alles geschafft ✨'}</span>
           </a>

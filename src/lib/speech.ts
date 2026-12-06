@@ -119,6 +119,8 @@ export interface WordScore {
   accuracy: number;
   /** None | Mispronunciation | Omission | Insertion (Azure ErrorType). */
   error: string;
+  /** Sounds of the word with their accuracy (Azure phoneme granularity; may be missing). */
+  phonemes?: { phoneme: string; accuracy: number }[];
 }
 export interface Pronunciation {
   /** Overall PronScore 0..100 (accuracy, fluency and completeness combined). */
@@ -149,7 +151,7 @@ export const pronunciationHeader = (reference: string): string => {
   const json = JSON.stringify({
     ReferenceText: reference,
     GradingSystem: 'HundredMark',
-    Granularity: 'Word',
+    Granularity: 'Phoneme',
     Dimension: 'Comprehensive',
     EnableMiscue: 'True',
   });
@@ -163,7 +165,7 @@ interface AzureNBest {
   FluencyScore?: number;
   CompletenessScore?: number;
   PronScore?: number;
-  Words?: { Word?: string; AccuracyScore?: number; ErrorType?: string }[];
+  Words?: { Word?: string; AccuracyScore?: number; ErrorType?: string; Phonemes?: { Phoneme?: string; AccuracyScore?: number }[] }[];
 }
 interface AzureResult {
   RecognitionStatus?: string;
@@ -193,7 +195,14 @@ export const parsePronunciation = (json: unknown): Pronunciation | null => {
     accuracy: num(best.AccuracyScore),
     fluency: num(best.FluencyScore),
     completeness: num(best.CompletenessScore),
-    words: (best.Words ?? []).map((w) => ({ word: w.Word ?? '', accuracy: num(w.AccuracyScore), error: w.ErrorType ?? 'None' })),
+    words: (best.Words ?? []).map((w) => ({
+      word: w.Word ?? '',
+      accuracy: num(w.AccuracyScore),
+      error: w.ErrorType ?? 'None',
+      ...(w.Phonemes?.length
+        ? { phonemes: w.Phonemes.filter((p) => p.Phoneme).map((p) => ({ phoneme: p.Phoneme!, accuracy: num(p.AccuracyScore) })) }
+        : {}),
+    })),
   };
 };
 
@@ -243,31 +252,67 @@ export const azureRecognizer =
     return { texts, display, pronunciation: texts.length ? parsePronunciation(scored) : null };
   };
 
-/** Development and e2e: "hears" the expected answer; variants for the other paths. */
+/** Development and e2e: "hears" the expected answer with word-level
+ * scores; variants for the other paths: wrong | silent | weak (last word red,
+ * mispronounced) | yellow (last word 70). */
 export const stubRecognizer: Recognizer = async (_wav, _lang, opts) => {
   if (opts.variant === 'silent') return { texts: [], display: null, pronunciation: null };
   const said = opts.variant === 'wrong' ? 'keine Ahnung' : opts.reference;
   const words = opts.reference.split(/\s+/).filter(Boolean);
   const weak = opts.variant === 'weak';
+  const yellow = opts.variant === 'yellow';
+  const last = (i: number) => i === words.length - 1;
   return {
     texts: [said],
     display: said,
     pronunciation:
       opts.assess && opts.variant !== 'wrong'
         ? {
-            score: weak ? 58 : 92,
-            accuracy: weak ? 55 : 93,
+            score: weak ? 58 : yellow ? 74 : 92,
+            accuracy: weak ? 55 : yellow ? 76 : 93,
             fluency: 90,
             completeness: 100,
             words: words.map((w, i) => ({
               word: w,
-              accuracy: weak && i === words.length - 1 ? 41 : 94,
-              error: weak && i === words.length - 1 ? 'Mispronunciation' : 'None',
+              accuracy: weak && last(i) ? 41 : yellow && last(i) ? 70 : 94,
+              error: weak && last(i) ? 'Mispronunciation' : 'None',
+              phonemes: [...w.replace(/[^\p{L}]/gu, '').slice(0, 4)].map((ch, j) => ({
+                phoneme: ch.toLowerCase(),
+                accuracy: weak && last(i) && j === 0 ? 35 : yellow && last(i) && j === 0 ? 62 : 95,
+              })),
             })),
           }
         : null,
   };
 };
+
+// ───────────────────────────── pronunciation levels ─────────────────────────────
+
+/** Traffic light of Azure's HundredMark accuracy: green ≥ 80, yellow 60–79,
+ * red < 60. Omitted words are red, mispronounced words at most yellow. */
+export const GREEN_FROM = 80;
+export const YELLOW_FROM = 60;
+export type PronLevel = 'green' | 'yellow' | 'red';
+
+export const wordLevel = (w: Pick<WordScore, 'accuracy' | 'error'>): PronLevel => {
+  if (w.error === 'Omission') return 'red';
+  const byScore: PronLevel = w.accuracy >= GREEN_FROM ? 'green' : w.accuracy >= YELLOW_FROM ? 'yellow' : 'red';
+  return w.error === 'Mispronunciation' && byScore === 'green' ? 'yellow' : byScore;
+};
+
+/** Overall light: red if the score or any word is red, green if the score
+ * and every word are green, yellow otherwise. Insertions (extra words) are ignored. */
+export const pronunciationLevel = (p: Pronunciation): PronLevel => {
+  const words = p.words.filter((w) => w.error !== 'Insertion');
+  const levels = words.map(wordLevel);
+  if (p.score < YELLOW_FROM || levels.includes('red')) return 'red';
+  if (p.score >= GREEN_FROM && levels.every((l) => l === 'green')) return 'green';
+  return 'yellow';
+};
+
+/** Sounds below green, for the tip ("v 55, ʁ 48"). */
+export const weakPhonemes = (p: Pronunciation) =>
+  p.words.flatMap((w) => (w.phonemes ?? []).filter((x) => x.accuracy < GREEN_FROM).map((x) => ({ word: w.word, ...x })));
 
 // ─────────────────────────────────── decision ───────────────────────────────────
 
@@ -283,19 +328,20 @@ export interface SpokenVerdict {
   pronunciation: Pronunciation | null;
   weakWords: string[];
   pronunciationWeak: boolean;
-  /** Ask Claude for a short tip: wrong answer or weak pronunciation (saves latency and cost otherwise). */
+  /** Traffic light of the pronunciation (null: not assessed, e.g. German answers). */
+  level: PronLevel | null;
+  /** Ask Claude for a short tip: wrong answer or pronunciation not green (saves latency and cost otherwise). */
   wantComment: boolean;
 }
 
 export const judgeSpoken = (heard: Heard, expected: string): SpokenVerdict => {
   if (!heard.texts.length)
-    return { heard: null, correct: false, exact: false, pronunciation: null, weakWords: [], pronunciationWeak: false, wantComment: false };
+    return { heard: null, correct: false, exact: false, pronunciation: null, weakWords: [], pronunciationWeak: false, level: null, wantComment: false };
   const { correct, exact } = judgeAnswer(heard.texts, expected, { spoken: true });
   const pronunciation = correct ? heard.pronunciation : null;
-  const weakWords = (pronunciation?.words ?? [])
-    .filter((w) => w.error !== 'Insertion' && w.error !== 'Omission' && (w.accuracy < WEAK_WORD || w.error === 'Mispronunciation'))
-    .map((w) => w.word);
-  const pronunciationWeak = !!pronunciation && (pronunciation.score < WEAK_OVERALL || weakWords.length > 0);
+  const weakWords = (pronunciation?.words ?? []).filter((w) => w.error !== 'Insertion' && wordLevel(w) !== 'green').map((w) => w.word);
+  const level = pronunciation ? pronunciationLevel(pronunciation) : null;
+  const pronunciationWeak = !!pronunciation && (pronunciation.score < WEAK_OVERALL || level === 'red');
   return {
     heard: heard.display ?? heard.texts[0],
     correct,
@@ -303,6 +349,7 @@ export const judgeSpoken = (heard: Heard, expected: string): SpokenVerdict => {
     pronunciation,
     weakWords,
     pronunciationWeak,
-    wantComment: !correct || pronunciationWeak,
+    level,
+    wantComment: !correct || (!!level && level !== 'green'),
   };
 };

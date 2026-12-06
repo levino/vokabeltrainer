@@ -11,13 +11,14 @@ export const POST: APIRoute = async ({ request, locals }) => {
     typeof b.vocabId !== 'string' ||
     (b.direction !== 'to_native' && b.direction !== 'to_foreign') ||
     !GRADES.includes(b.grade as Grade) ||
-    (b.mode !== 'learn' && b.mode !== 'practice')
+    (b.mode !== 'learn' && b.mode !== 'practice' && b.mode !== 'extra') ||
+    (b.style != null && b.style !== 'written' && b.style !== 'oral')
   )
     return new Response('Bad request', { status: 400 });
   try {
     const kid = await findKid(db(), locals.family!.id, b.kidId);
     const at = typeof b.at === 'number' && b.at <= Date.now() && b.at > Date.now() - 7 * 86400000 ? b.at : Date.now();
-    const r = await recordReview(db(), kid, { vocabId: b.vocabId, direction: b.direction, grade: b.grade as Grade, mode: b.mode }, at);
+    const r = await recordReview(db(), kid, { vocabId: b.vocabId, direction: b.direction, grade: b.grade as Grade, mode: b.mode, style: (b.style as 'written' | 'oral' | undefined) ?? null }, at);
     return Response.json(r);
   } catch (e) {
     // The word or kid may have been deleted meanwhile: drop the answer.

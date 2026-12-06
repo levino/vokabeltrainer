@@ -1,0 +1,222 @@
+import { describe, expect, it } from 'vitest';
+import { berlinDate, countdown, daysBetween, examCapDays, examDueAt, examReadiness, isIsoDate, type ExamItemState } from '../src/lib/exam';
+import { fillPackage, newWordBudget, parsePackageSize, type RestCandidate } from '../src/lib/packages';
+import { allTodosDone, buildTodos, doneKey, type TodoLangInput } from '../src/lib/plan';
+import { DAY } from '../src/lib/srs';
+
+// Sunday 2026-12-06, 10:00 in Germany.
+const T = Date.UTC(2026, 11, 6, 9);
+
+describe('dates', () => {
+  it('uses the German calendar day', () => {
+    expect(berlinDate(Date.UTC(2026, 11, 6, 23, 30))).toBe('2026-12-07');
+    expect(daysBetween('2026-12-06', '2026-12-11')).toBe(5);
+    expect(isIsoDate('2026-02-30')).toBe(false);
+    expect(isIsoDate('2026-12-11')).toBe(true);
+  });
+
+  it('counts down in kid language', () => {
+    expect(countdown('2026-12-11', 5)).toBe('Test am Freitag – noch 5 Tage');
+    expect(countdown('2026-12-07', 1)).toBe('Test morgen!');
+    expect(countdown('2026-12-06', 0)).toBe('Test heute – viel Glück!');
+    expect(countdown('2026-12-18', 12)).toBe('Test am 18.12. – noch 12 Tage');
+  });
+});
+
+describe('packages', () => {
+  const rest = (id: string, lastGrade: 'again' | 'good' | null, mastery: number, lastReviewedAt: number): RestCandidate<string> => ({
+    card: id,
+    lastGrade,
+    mastery,
+    lastReviewedAt,
+  });
+
+  it('parses the size parameter', () => {
+    expect(parsePackageSize('20')).toBe(20);
+    expect(parsePackageSize('all')).toBe('all');
+    expect(parsePackageSize('0')).toBeNull();
+    expect(parsePackageSize('abc')).toBeNull();
+    expect(parsePackageSize(null)).toBeNull();
+  });
+
+  it('fills due first, then new, then an extra round of the weakest words', () => {
+    const p = fillPackage({
+      due: ['d1', 'd2'],
+      fresh: ['n1', 'n2', 'n3'],
+      rest: [rest('strong', 'good', 0.9, 1), rest('wrong', 'again', 0.5, 5), rest('old', 'good', 0.2, 1), rest('newer', 'good', 0.2, 9)],
+      size: 7,
+      sessionSize: 20,
+      newBudget: 2,
+    });
+    expect(p.cards.map((c) => `${c.kind}:${c.card}`)).toEqual(['due:d1', 'due:d2', 'new:n1', 'new:n2', 'extra:wrong', 'extra:old', 'extra:newer']);
+    expect(p.extraRound).toBe(false);
+  });
+
+  it('is a pure extra round when nothing is due or new', () => {
+    const p = fillPackage({ due: [], fresh: [], rest: [rest('a', 'good', 0.1, 1)], size: 10, sessionSize: 20, newBudget: 10 });
+    expect(p).toEqual({ cards: [{ card: 'a', kind: 'extra' }], extraRound: true });
+  });
+
+  it('keeps the normal round without extras and "alles Fällige" with due cards only', () => {
+    const base = { due: ['d1', 'd2', 'd3'], fresh: ['n1'], rest: [rest('a', 'good', 0.1, 1)], sessionSize: 2, newBudget: 5 };
+    expect(fillPackage({ ...base, size: null }).cards.map((c) => c.card)).toEqual(['d1', 'd2']);
+    expect(fillPackage({ ...base, size: 'all' }).cards.map((c) => c.card)).toEqual(['d1', 'd2', 'd3']);
+  });
+
+  it('stretches the daily new-word limit modestly only for bigger packages', () => {
+    const k = { dailyLimit: 10, introducedToday: 10, sessionSize: 20 };
+    expect(newWordBudget({ ...k, size: null })).toBe(0);
+    expect(newWordBudget({ ...k, size: 20 })).toBe(0);
+    expect(newWordBudget({ ...k, size: 50 })).toBe(5);
+    expect(newWordBudget({ ...k, introducedToday: 0, size: 50 })).toBe(15);
+    expect(newWordBudget({ ...k, size: 'all' })).toBe(0);
+    expect(newWordBudget({ ...k, size: 20, exam: true })).toBe(Infinity);
+  });
+});
+
+describe('exam scheduling', () => {
+  it('caps intervals at half the remaining days', () => {
+    expect([8, 4, 2, 1, 0, -3].map(examCapDays)).toEqual([4, 2, 1, 1, null, null]);
+  });
+
+  it('makes a word due again well before the exam, never later than normal', () => {
+    const reviewed = Date.UTC(2026, 11, 3, 16); // Thursday, exam on Friday next week (8 days)
+    const normal = reviewed + 30 * DAY;
+    const capped = examDueAt(normal, reviewed, '2026-12-11');
+    expect(new Date(capped).toISOString()).toBe('2026-12-07T03:00:00.000Z');
+    expect(examDueAt(reviewed + DAY, reviewed, '2026-12-11')).toBe(reviewed + DAY);
+    expect(examDueAt(normal, null, '2026-12-11')).toBe(normal);
+    // On the exam day itself nothing is capped.
+    expect(examDueAt(normal, Date.UTC(2026, 11, 11, 6), '2026-12-11')).toBe(normal);
+  });
+
+  it('reviews each exam word several times before the exam', () => {
+    let t = Date.UTC(2026, 11, 3, 16);
+    const days: string[] = [];
+    while (berlinDate(t) <= '2026-12-11') {
+      days.push(berlinDate(t));
+      t = examDueAt(t + 60 * DAY, t, '2026-12-11') + 8 * 3600 * 1000;
+    }
+    expect(days).toEqual(['2026-12-03', '2026-12-07', '2026-12-09', '2026-12-10', '2026-12-11']);
+  });
+});
+
+describe('exam readiness', () => {
+  const items = (grades: (string | null)[], recall: number | null = null): ExamItemState[] =>
+    grades.map((g, i) => ({ vocabId: `v${i}`, direction: 'to_native', last: g as ExamItemState['last'], recall }));
+
+  it('praises when every word was right last time', () => {
+    const r = examReadiness(items(Array(23).fill('good')), '2026-12-11', 5);
+    expect(r).toMatchObject({ total: 23, secure: 23, level: 'ready', ratio: 1 });
+    expect(r.message).toBe('Super vorbereitet! Alle 23 Wörter hattest du zuletzt richtig.');
+  });
+
+  it('counts right words that will fade by the exam as "fast sicher"', () => {
+    const r = examReadiness(items(['good', 'good'], 0.7), '2026-12-11', 5);
+    expect(r).toMatchObject({ secure: 0, almost: 2, level: 'ready' });
+    expect(r.message).toContain('Eine kurze Runde vor dem Test');
+  });
+
+  it('says "fast geschafft" with a few problem words', () => {
+    const r = examReadiness(items([...Array(18).fill('good'), 'again', 'again', 'hard', null, null]), '2026-12-11', 5);
+    expect(r).toMatchObject({ shaky: 3, unseen: 2, level: 'almost' });
+    expect(r.message).toBe('Fast geschafft. Bei 5 Wörtern hakt es noch – übe sie heute noch einmal.');
+  });
+
+  it('asks for daily rounds with many mistakes', () => {
+    const r = examReadiness(items(['good', 'again', 'again', 'again', 'good', 'again']), '2026-12-11', 3);
+    expect(r.level).toBe('work');
+    expect(r.message).toBe('Da sind noch ziemlich viele Fehler drin. Bis Freitag sind es noch 3 Tage – übe am besten jeden Tag eine Runde.');
+    expect(examReadiness(items(['again', 'again', 'again', 'good']), '2026-12-07', 1).message).toContain('Der Test ist schon morgen');
+  });
+
+  it('nudges to start when nothing was practised', () => {
+    const r = examReadiness(items([null, null, null]), '2026-12-11', 5);
+    expect(r.level).toBe('start');
+    expect(r.message).toBe('Du hast noch keins der 3 Wörter geübt. Bis Freitag sind es noch 5 Tage – fang am besten gleich heute an!');
+  });
+
+  it('counts a word once over both directions and reports past exams', () => {
+    const both: ExamItemState[] = [
+      { vocabId: 'a', direction: 'to_native', last: 'good' },
+      { vocabId: 'a', direction: 'to_foreign', last: 'again' },
+      { vocabId: 'b', direction: 'to_native', last: 'good' },
+    ];
+    expect(examReadiness(both, '2026-12-11', 2)).toMatchObject({ total: 2, secure: 1, shaky: 1 });
+    expect(examReadiness(both, '2026-12-01', null).message).toBe('Zum Test saßen 1 von 2 Wörtern, bei 1 Wort hakte es.');
+    expect(examReadiness([], '2026-12-11', 2).level).toBe('empty');
+  });
+});
+
+describe('today\'s to-dos', () => {
+  const lang = (code: string, o: Partial<TodoLangInput> = {}): TodoLangInput => ({
+    lang: code,
+    name: code === 'fr' ? 'Französisch' : code === 'en' ? 'Englisch' : code,
+    cards: 10,
+    due: 0,
+    fresh: 5,
+    lastPracticedAt: T - DAY,
+    ...o,
+  });
+  const none = new Set<string>();
+
+  it('asks for every language in both styles, exam languages first and marked', () => {
+    const items = buildTodos({
+      langs: [lang('fr'), lang('en', { due: 3 })],
+      exams: [{ id: 'e1', name: 'Unit 3', date: '2026-12-11', daysLeft: 5, langs: ['en'] }],
+      done: none,
+      sessionSize: 20,
+      t: T,
+    });
+    expect(items.map((i) => [i.title, i.tag, i.params])).toEqual([
+      ['Englisch mündlich', 'Test am Freitag!', { lang: 'en', modus: 'muendlich', exam: 'e1', n: 20 }],
+      ['Englisch schriftlich', 'Test am Freitag!', { lang: 'en', modus: 'schriftlich', exam: 'e1', n: 20 }],
+      ['Französisch mündlich', null, { lang: 'fr', modus: 'muendlich', n: 20 }],
+      ['Französisch schriftlich', null, { lang: 'fr', modus: 'schriftlich', n: 20 }],
+    ]);
+    expect(items.map((i) => i.key)).toEqual(['en:oral', 'en:written', 'fr:oral', 'fr:written']);
+  });
+
+  it('counts a language with several lists once (one input per language)', () => {
+    const items = buildTodos({ langs: [lang('fr', { cards: 40 })], exams: [], done: none, sessionSize: 20, t: T });
+    expect(items).toHaveLength(2);
+  });
+
+  it('checks an item off when a round in that language and style was finished today, and moves it down', () => {
+    const items = buildTodos({ langs: [lang('fr'), lang('en')], exams: [], done: new Set([doneKey('fr', 'oral')]), sessionSize: 20, t: T });
+    expect(items.map((i) => `${i.key}:${i.done}`)).toEqual(['fr:written:false', 'en:oral:false', 'en:written:false', 'fr:oral:true']);
+    expect(allTodosDone(items.map((i) => i.key), new Set(['fr:oral', 'fr:written', 'en:oral']))).toBe(false);
+    expect(allTodosDone(items.map((i) => i.key), new Set(['fr:oral', 'fr:written', 'en:oral', 'en:written']))).toBe(true);
+    expect(allTodosDone([], new Set())).toBe(false);
+  });
+
+  it('asks only for written rounds without speech recognition', () => {
+    const items = buildTodos({ langs: [lang('fr')], exams: [], done: none, sessionSize: 20, t: T, oral: false });
+    expect(items.map((i) => i.title)).toEqual(['Französisch schriftlich']);
+  });
+
+  it('never piles up: a long break shows one round per style and a friendly nudge', () => {
+    const items = buildTodos({ langs: [lang('fr', { due: 80, lastPracticedAt: T - 5 * DAY })], exams: [], done: none, sessionSize: 20, t: T });
+    expect(items).toHaveLength(2);
+    expect(items[0].hint).toBe('Seit 5 Tagen nicht geübt – heute wieder dran?');
+    expect(items[0].params.n).toBe(20);
+    expect(JSON.stringify(items)).not.toContain('80');
+  });
+
+  it('skips empty languages, adds languages only an exam brings in, ignores past exams', () => {
+    const items = buildTodos({
+      langs: [lang('fr', { due: 2 }), lang('es', { cards: 0 })],
+      exams: [
+        { id: 'e2', name: 'Latein-Test', date: '2026-12-07', daysLeft: 1, langs: ['la'] },
+        { id: 'old', name: 'vorbei', date: '2026-12-01', daysLeft: -5, langs: ['fr'] },
+      ],
+      done: none,
+      sessionSize: 10,
+      t: T,
+      oral: false,
+    });
+    expect(items.map((i) => i.key)).toEqual(['la:written', 'fr:written']);
+    expect(items[0]).toMatchObject({ tag: 'Test morgen!', params: { exam: 'e2', n: 10 } });
+    expect(items[1]).toMatchObject({ tag: null, hint: '2 Wörter warten auf dich.' });
+  });
+});

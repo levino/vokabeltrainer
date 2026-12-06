@@ -97,16 +97,18 @@ export const isValidDailyGoal = (v: unknown): v is number =>
 
 export interface DailyGoal {
   goal: number;
-  /** Cards (word × direction) answered today. */
+  /** Cards (word × direction) answered today, or to-dos of "Heute zu tun" done (unit). */
   done: number;
+  /** What is counted: "Aufgaben" (to-dos, the normal case) or "Karten" (no lists yet). */
+  unit: 'Karten' | 'Aufgaben';
   reached: boolean;
   /** 0..1, for the progress ring. */
   progress: number;
 }
 
-export const dailyGoal = (done: number, goal: number): DailyGoal => {
+export const dailyGoal = (done: number, goal: number, unit: DailyGoal['unit'] = 'Karten'): DailyGoal => {
   const g = Math.max(1, goal);
-  return { goal: g, done, reached: done >= g, progress: Math.min(1, done / g) };
+  return { goal: g, done, unit, reached: done >= g, progress: Math.min(1, done / g) };
 };
 
 // ───────────────────────────── week & streaks ─────────────────────────────
@@ -247,8 +249,7 @@ export interface KidStats {
   practisedDays: number[];
   /** The kid's weekly goal (practised days per week, Mo–So). */
   weeklyGoal: number;
-  /** Exams the kid prepared for completely. TODO(exams): filled in once the
-   * exam/plan feature exists; 0 until then (the badge stays hidden). */
+  /** Vokabeltests (today or over) for which the kid's last answer to every word was right. */
   examsPrepared: number;
 }
 
@@ -292,10 +293,9 @@ export const longestPause = (days: number[]) => {
   return gap;
 };
 
-/** Hook for the written/oral learning modes: answer modes are recognised by
- * name, so whatever the modes end up being called (reviews.mode = 'oral',
- * an input column 'spoken', …) they count. A written test is written. */
-const WRITTEN = /writ|schreib|schrift|typ|tipp|test|paper|zettel/i;
+/** Answer modes are the values of reviews.mode and reviews.style ('written',
+ * 'oral', 'photo', 'test', …), recognised by name. A written test is written. */
+const WRITTEN = /writ|schreib|schrift|typ|tipp|test|paper|zettel|photo|foto/i;
 const ORAL = /oral|speak|spoken|speech|voice|say|sprech|mündlich|muendlich/i;
 export const PRONUNCIATION = /pronun|aussprache/i;
 
@@ -510,10 +510,8 @@ export const ACHIEVEMENTS: readonly Achievement[] = [
     code: 'exam-hero',
     emoji: '🎓',
     name: 'Testheld',
-    description: 'Dich komplett auf eine Klassenarbeit vorbereitet.',
-    hint: 'Bereite dich vollständig auf eine Klassenarbeit vor.',
-    // TODO(exams): unlocks once store.ts fills stats.examsPrepared from the exam plan.
-    secret: true,
+    description: 'Dich komplett auf einen Vokabeltest vorbereitet: am Ende saß jedes Wort.',
+    hint: 'Übe für einen Vokabeltest, bis du jedes Wort weißt.',
     ...count(1, (s) => s.examsPrepared),
   },
 ];

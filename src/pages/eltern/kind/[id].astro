@@ -3,8 +3,10 @@ import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
 import KidGamificationParent from '../../../components/KidGamificationParent.astro';
 import { db } from '../../../lib/config';
-import { findKid, kidProgress, kidTests, UserError } from '../../../lib/db';
-import { LEITNER_INTERVALS_DAYS_TEXT, schedulers } from '../../../lib/srs/labels';
+import { findKid, kidExams, kidProgress, kidRecentDays, kidTests, kidTodos, UserError } from '../../../lib/db';
+import { classLabel, myClasses } from '../../../lib/classes';
+import { countdown, shortDate, weekdayOf } from '../../../lib/exam';
+import { FSRS_DESCRIPTION, FSRS_LABEL } from '../../../lib/srs';
 
 // Read-only. Settings and assignments are changed through Claude (MCP).
 const family = Astro.locals.family!;
@@ -15,14 +17,24 @@ try {
   if (e instanceof UserError) return Astro.redirect('/eltern');
   throw e;
 }
-const [progress, tests] = await Promise.all([kidProgress(db(), kid), kidTests(db(), kid.id)]);
+const [progress, tests, exams, todos, days, classes] = await Promise.all([
+  kidProgress(db(), kid),
+  kidTests(db(), kid.id),
+  kidExams(db(), kid, { includePast: true }),
+  kidTodos(db(), kid),
+  kidRecentDays(db(), kid.id),
+  myClasses(db(), family.id),
+]);
+const kidClasses = classes.filter((c) => c.my_kids.some((k) => k.id === kid.id));
 const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Berlin' });
 const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fremdsprache', both: 'Beide Richtungen' };
-const method = schedulers[kid.algorithm];
 ---
 <Layout title={kid.name} back={{ href: '/eltern', label: 'Elternbereich' }}>
   <main>
     <h1>{kid.emoji} {kid.name}</h1>
+    {kidClasses.length > 0 && (
+      <p class="row">{kidClasses.map((c) => <a class="pill" href={`/eltern/klasse/${c.id}`}>🎒 {classLabel(c)}</a>)}</p>
+    )}
 
     <h2>Lernstand</h2>
     <div class="card">
@@ -34,14 +46,16 @@ const method = schedulers[kid.algorithm];
         <p class="muted">Noch keine Listen zugewiesen. Bitte in Claude: „Weise {kid.name} die Liste … zu.“</p>
       ) : (
         <table>
-          <thead><tr><th>Liste</th><th>Richtung</th><th>Gesehen</th><th>Sicher</th><th>Fällig</th></tr></thead>
+          <thead><tr><th>Liste</th><th>Richtung</th><th>Gesehen</th><th>Sicher</th><th>Fast sicher</th><th>Am Lernen</th><th>Fällig</th></tr></thead>
           <tbody>
             {progress.lists.map((l) => (
               <tr>
                 <td><a href={`/eltern/liste/${l.listId}`}>{l.name}</a>{!l.active && <span class="pill" style="margin-left:.4rem">pausiert</span>}</td>
                 <td class="small">{DIR[l.direction]}</td>
                 <td>{l.seen}/{l.cards}</td>
-                <td>{l.mastered}</td>
+                <td>{l.levels.secure}</td>
+                <td>{l.levels.almost}</td>
+                <td>{l.levels.learning}</td>
                 <td>{l.due}</td>
               </tr>
             ))}
@@ -51,6 +65,40 @@ const method = schedulers[kid.algorithm];
     </div>
 
     <KidGamificationParent kid={kid} />
+
+    <h2>Heute zu tun</h2>
+    <div class="card stack">
+      {todos.items.length === 0 ? <p class="muted">Keine aktiven Listen.</p> : (
+        <ul class="plain">
+          {todos.items.map((it) => <li>{it.done ? '✅' : '⬜'} {it.title}{it.tag && <span class="pill" style="margin-left:.4rem">{it.tag}</span>}</li>)}
+        </ul>
+      )}
+      <table class="days">
+        <thead><tr>{days.map((d) => <th>{weekdayOf(d.date).slice(0, 2)} {shortDate(d.date)}</th>)}</tr></thead>
+        <tbody><tr>{days.map((d) => <td class="small">{d.rounds > 0 ? '✅' : d.answers > 0 ? '·' : '–'}<br />{d.rounds} Runden<br />{d.answers} Antworten</td>)}</tr></tbody>
+      </table>
+    </div>
+
+    <h2>Vokabeltests</h2>
+    <div class="card">
+      {exams.length === 0 ? (
+        <p class="muted">Keine Vokabeltests eingetragen. In Claude z. B.: „{kid.name} schreibt am Freitag einen Test über Unit 3, Wörter 1–20.“</p>
+      ) : (
+        <table>
+          <thead><tr><th>Test</th><th>Datum</th><th>Wörter</th><th>Stand</th></tr></thead>
+          <tbody>
+            {exams.map((e) => (
+              <tr class={e.daysLeft < 0 ? 'past' : ''}>
+                <td><strong>{e.exam.name}</strong><br /><span class="small muted">{e.lists.map((l) => l.name).join(', ')}</span></td>
+                <td class="small">{weekdayOf(e.exam.date)}, {shortDate(e.exam.date)}{e.exam.date.slice(0, 4)}<br /><span class="muted">{e.daysLeft >= 0 ? countdown(e.exam.date, e.daysLeft) : 'vorbei'}</span></td>
+                <td>{e.readiness.total}</td>
+                <td class="small"><strong>{e.readiness.secure} sicher</strong>, {e.readiness.almost} fast sicher, {e.readiness.shaky} am Lernen, {e.readiness.unseen} neu<br /><span class="muted">{e.readiness.message}</span></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
 
     {progress.hardest.length > 0 && (
       <>
@@ -90,14 +138,19 @@ const method = schedulers[kid.algorithm];
     <h2>Einstellungen</h2>
     <div class="card stack">
       <div>
-        <strong>Lernmethode: {method.label}</strong><br />
-        <span class="small muted">{method.description}{kid.algorithm === 'leitner' && ` Abstände: ${LEITNER_INTERVALS_DAYS_TEXT}.`}</span>
+        <strong>Lernmethode: {FSRS_LABEL}</strong><br />
+        <span class="small muted">{FSRS_DESCRIPTION} Die Kinder sehen pro Wort eine Stufe: neu, am Lernen, fast sicher, sicher.</span>
       </div>
       <p class="row">
         <span class="pill">Neue Wörter pro Tag: {kid.daily_new_limit}</span>
         <span class="pill">Karten pro Runde: {kid.session_size}</span>
       </p>
-      <p class="small muted">Ändern über Claude, z. B. „Stelle bei {kid.name} die Lernmethode auf FSRS und 10 neue Wörter pro Tag.“</p>
+      <p class="small muted">Ändern über Claude, z. B. „Stelle bei {kid.name} 10 neue Wörter pro Tag ein.“</p>
     </div>
   </main>
 </Layout>
+<style>
+  .plain { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.3rem; }
+  .days th, .days td { text-align: center; }
+  tr.past { opacity: 0.75; }
+</style>

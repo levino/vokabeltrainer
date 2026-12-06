@@ -79,8 +79,9 @@ const payload = { id: test.id, kidName: kid.name, items: test.items, results: te
   </main>
   <script type="application/json" id="test-data" set:html={JSON.stringify(payload).replace(/</g, '\\u003c')} />
   <script>
+    import { onPage } from '../../../../scripts/page';
     import { start } from '../../../../scripts/test';
-    start();
+    onPage('#test-data', start);
   </script>
 </Layout>
 <style>

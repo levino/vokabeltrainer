@@ -31,7 +31,8 @@ export interface CardContext {
   answer: string;
   answerLang: string;
   style: 'written' | 'oral' | 'photo';
-  mode?: 'learn' | 'cram';
+  /** Answer mode: learn | practice | extra | exam (formerly cram). */
+  mode?: string;
   serverVoices?: boolean;
   clips?: CardClip[];
   answerGiven?: string | null;
@@ -187,10 +188,11 @@ export const setupReport = () => {
   let sending = false;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
 
-  document.addEventListener(CARD_EVENT, (e) => {
+  const onCard = (e: Event) => {
     card = (e as CustomEvent<CardContext | null>).detail ?? null;
     openBtn.hidden = !card;
-  });
+  };
+  document.addEventListener(CARD_EVENT, onCard);
 
   const kidFromUrl = () => /^\/k\/([^/]+)/.exec(location.pathname)?.[1] ?? '';
 
@@ -338,5 +340,12 @@ export const setupReport = () => {
   });
 
   void flushReports();
-  window.addEventListener('online', () => void flushReports());
+  const onOnline = () => void flushReports();
+  window.addEventListener('online', onOnline);
+  // Page left (ClientRouter, src/scripts/page.ts): drop the document/window listeners.
+  return () => {
+    document.removeEventListener(CARD_EVENT, onCard);
+    window.removeEventListener('online', onOnline);
+    if (sheet.open) sheet.close();
+  };
 };

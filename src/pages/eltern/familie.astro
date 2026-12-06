@@ -2,12 +2,15 @@
 import Layout from '../../layouts/Layout.astro';
 import { db } from '../../lib/config';
 import { familyParents } from '../../lib/db';
+import { inviteStatus, listInvites } from '../../lib/invites';
 
 // Read-only. Family name and invitations are changed through Claude (MCP).
 const family = Astro.locals.family!;
 const user = Astro.locals.user!;
 const parents = await familyParents(db(), family.id);
 const mcpUrl = `${Astro.url.origin}/mcp`;
+const invites = await listInvites(db(), family.id);
+const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeZone: 'Europe/Berlin' });
 ---
 <Layout title="Familie" back={{ href: '/eltern', label: 'Elternbereich' }}>
   <main>
@@ -25,6 +28,28 @@ const mcpUrl = `${Astro.url.origin}/mcp`;
       <p class="small muted">Weiteres Elternteil einladen: in Claude „Lade papa@example.org in unsere Familie ein.“</p>
     </div>
 
+    <h2 id="einladungen">Einladungslinks</h2>
+    <div class="card stack">
+      {invites.length === 0 ? (
+        <p class="muted">Keine Einladungslinks.</p>
+      ) : (
+        <table>
+          <thead><tr><th>Wohin</th><th>Status</th><th>Genutzt</th><th>Gültig bis</th></tr></thead>
+          <tbody>
+            {invites.map((i) => (
+              <tr class="invite">
+                <td>{i.kind === 'class' ? `Klasse ${i.class_name}` : `Familie ${i.family_name}`}</td>
+                <td><span class="pill">{inviteStatus(i)}</span></td>
+                <td>{i.uses}{i.max_uses ? ` von ${i.max_uses}` : ''}</td>
+                <td class="small">{i.expires_at ? dateFmt.format(i.expires_at) : 'unbegrenzt'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <p class="small muted">Neuen Link erstellen oder einen zurückziehen: in Claude „Erstelle einen Einladungslink für Oma in unsere Familie“ bzw. „Ziehe die Einladung … zurück“. Der Link selbst wird nur einmal angezeigt und nicht gespeichert.</p>
+    </div>
+
     <h2 id="ki">KI-Zugang (MCP)</h2>
     <div class="card stack">
       <p>Kinder, Vokabellisten, Zuweisungen und Einstellungen pflegst du über Claude (oder jeden anderen MCP-Client).
@@ -35,7 +60,7 @@ const mcpUrl = `${Astro.url.origin}/mcp`;
     </div>
 
     <h2>Abmelden</h2>
-    <form method="post" action="/auth/logout" class="card row">
+    <form method="post" action="/auth/logout" class="card row" data-astro-reload>
       <span class="muted">Angemeldet als {user.name ?? user.email}.</span>
       <button class="btn-ghost">Abmelden</button>
     </form>

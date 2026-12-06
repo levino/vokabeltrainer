@@ -82,8 +82,10 @@
 </dialog>
 
 <script>
+  import { onPage } from '../scripts/page';
   import { setupReport } from '../scripts/report';
-  setupReport();
+  // Every visit of the learning page (also client-side navigation); cleans up when it is left.
+  onPage('#report-sheet', setupReport);
 </script>
 
 <style>

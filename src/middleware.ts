@@ -2,6 +2,7 @@ import { defineMiddleware } from 'astro:middleware';
 import { readSession } from './lib/auth/session';
 import { db, sessionSecret } from './lib/config';
 import { familyOf, getUser } from './lib/db';
+import { inviteTokenFromPath, rememberInvite } from './lib/auth/invite-cookie';
 
 // /mcp, /oauth/token, /oauth/register and /.well-known/* never reach Astro:
 // src/worker.ts hands them to the OAuth provider.
@@ -26,6 +27,9 @@ export const onRequest = defineMiddleware(async (ctx, next) => {
   const family = user ? await familyOf(db(), user.id) : null;
   if (!user || !family) {
     if (path.startsWith('/api/')) return new Response('Nicht angemeldet', { status: 401 });
+    // Invite link opened while logged out: keep the token across the login.
+    const invite = inviteTokenFromPath(path);
+    if (invite) rememberInvite(ctx.cookies, ctx.url, invite);
     return ctx.redirect(`/login?next=${encodeURIComponent(path + ctx.url.search)}`);
   }
   ctx.locals.user = user;
