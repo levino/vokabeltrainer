@@ -1,0 +1,367 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as data from '../src/lib/db';
+import * as g from '../src/lib/gamification';
+import { handleMcp } from '../src/lib/mcp/handler';
+import { DAY } from '../src/lib/srs';
+import { freshDb } from './helpers';
+
+const stats = (patch: Partial<g.KidStats> = {}): g.KidStats => ({ ...g.emptyStats(), ...patch });
+const rule = (code: string) => g.achievementByCode(code)!;
+/** 2026-03-02 is a Monday. */
+const MON = Math.floor(Date.UTC(2026, 2, 2) / DAY);
+
+describe('points', () => {
+  it('rewards right answers most and trying a little', () => {
+    expect(g.reviewPoints('good')).toBeGreaterThan(g.reviewPoints('hard'));
+    expect(g.reviewPoints('hard')).toBeGreaterThan(g.reviewPoints('again'));
+    expect(g.reviewPoints('again')).toBeGreaterThan(0);
+  });
+  it('gives a round bonus, more for a perfect round of at least 5 cards', () => {
+    expect(g.roundPoints(0, 0)).toBe(0);
+    expect(g.roundPoints(4, 4)).toBe(g.POINTS.round);
+    expect(g.roundPoints(5, 4)).toBe(g.POINTS.round);
+    expect(g.roundPoints(5, 5)).toBe(g.POINTS.round + g.POINTS.perfectRound);
+    expect(g.isPerfectRound(20, 20)).toBe(true);
+  });
+  it('gives a test bonus, more for a perfect test', () => {
+    expect(g.testPoints(7, 8)).toBe(g.POINTS.test);
+    expect(g.testPoints(8, 8)).toBe(g.POINTS.test + g.POINTS.perfectTest);
+  });
+});
+
+describe('levels', () => {
+  it('starts at level 1 and climbs at the thresholds', () => {
+    expect(g.levelFor(0)).toMatchObject({ level: 1, name: 'Wortsucher', toNext: 100, progress: 0 });
+    expect(g.levelFor(99).level).toBe(1);
+    expect(g.levelFor(100).level).toBe(2);
+    expect(g.levelFor(200)).toMatchObject({ level: 2, progress: 0.5, toNext: 100 });
+    expect(g.levelFor(-5).level).toBe(1);
+  });
+  it('tops out at the last level', () => {
+    const top = g.levelFor(1e9);
+    expect(top.level).toBe(g.LEVELS.length);
+    expect(top).toMatchObject({ next: null, toNext: 0, progress: 1 });
+  });
+  it('has strictly increasing thresholds with German names', () => {
+    for (let i = 1; i < g.LEVELS.length; i++) expect(g.LEVELS[i].min).toBeGreaterThan(g.LEVELS[i - 1].min);
+    expect(new Set(g.LEVELS.map((l) => l.name)).size).toBe(g.LEVELS.length);
+  });
+});
+
+describe('daily goal', () => {
+  it('reports progress and caps the ring at 100 %', () => {
+    expect(g.dailyGoal(5, 20)).toEqual({ goal: 20, done: 5, reached: false, progress: 0.25 });
+    expect(g.dailyGoal(25, 20)).toMatchObject({ reached: true, progress: 1 });
+    expect(g.dailyGoal(0, 0).goal).toBe(1);
+  });
+  it('validates goals', () => {
+    expect(g.isValidDailyGoal(20)).toBe(true);
+    expect(g.isValidDailyGoal(0)).toBe(false);
+    expect(g.isValidDailyGoal(2.5)).toBe(false);
+    expect(g.isValidWeeklyGoal(7)).toBe(true);
+    expect(g.isValidWeeklyGoal(8)).toBe(false);
+  });
+});
+
+describe('streaks and weeks', () => {
+  it('computes best and current streaks', () => {
+    expect(g.bestStreak([])).toBe(0);
+    expect(g.bestStreak([1, 2, 3, 5, 6])).toBe(3);
+    expect(g.currentStreak([1, 2, 3], 3)).toBe(3);
+    expect(g.currentStreak([1, 2, 3], 4)).toBe(3); // today still open
+    expect(g.currentStreak([1, 2, 3], 5)).toBe(0);
+    expect(g.longestPause([1, 2, 10])).toBe(7);
+  });
+  it('knows weekdays (Monday first)', () => {
+    expect(g.weekday(MON)).toBe(0);
+    expect(g.weekday(MON + 6)).toBe(6);
+    expect(g.weekStart(MON + 4)).toBe(MON);
+    expect(g.dayIndex(Date.UTC(2026, 2, 2, 13))).toBe(MON);
+  });
+  it('counts a day as practised with the daily goal or a finished round', () => {
+    const days = g.practisedDaysOf(
+      [
+        [MON, 25],
+        [MON + 1, 3],
+        [MON + 2, 3],
+      ],
+      20,
+      [MON + 2],
+    );
+    expect(days).toEqual([MON, MON + 2]);
+  });
+  it('builds the week view Mo–So without marking missed days', () => {
+    const w = g.weekView(MON + 3, [MON, MON + 2], [MON, MON + 1, MON + 2], 5);
+    expect(w.days.map((d) => d.label)).toEqual(['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']);
+    expect(w.days.map((d) => (d.practised ? 'x' : d.some ? '.' : '-')).join('')).toBe('x.x----');
+    expect(w.days[3].today).toBe(true);
+    expect(w.days[4].future).toBe(true);
+    expect(w).toMatchObject({ practised: 2, goal: 5, reached: false });
+    expect(g.weekView(MON + 6, [MON, MON + 1, MON + 2, MON + 3, MON + 4], [], 5).reached).toBe(true);
+  });
+  it('lists the last 7 days, oldest first', () => {
+    const l = g.lastDays(MON + 2, [MON + 2], [MON + 1, MON + 2]);
+    expect(l).toHaveLength(7);
+    expect(l.at(-1)).toMatchObject({ day: MON + 2, label: 'Mi', practised: true });
+    expect(l.at(-2)).toMatchObject({ label: 'Di', practised: false, some: true });
+  });
+  it('finds weeks with the weekly goal and runs of them', () => {
+    const week = (start: number, n: number) => Array.from({ length: n }, (_, i) => start + i);
+    const days = [...week(MON, 5), ...week(MON + 7, 5), ...week(MON + 14, 2), ...week(MON + 21, 6)];
+    expect(g.weeksReached(days, 5)).toEqual([MON, MON + 7, MON + 21]);
+    expect(g.bestWeekRun(days, 5)).toBe(2);
+    expect(g.bestWeekRun(days, 2)).toBe(4);
+  });
+});
+
+describe('encouraging messages', () => {
+  const msg = (today: number, reviewDays: number[], practised = reviewDays, goal = 5) =>
+    g.encouragement({ today, reviewDays, week: g.weekView(today, practised, reviewDays, goal) });
+  it('invites a beginner', () => {
+    expect(msg(MON, [])).toContain('erste Runde');
+  });
+  it('welcomes the kid back after a pause, never shaming', () => {
+    expect(msg(MON + 10, [MON, MON + 1])).toBe('Schön, dass du wieder da bist! Heute geht’s weiter. 🌈');
+    expect(msg(MON + 10, [MON, MON + 10])).toContain('wieder da');
+  });
+  it('praises a streak', () => {
+    expect(msg(MON + 5, [MON, MON + 1, MON + 2, MON + 3, MON + 4, MON + 5])).toBe('Du hast die letzten 6 Tage super durchgehalten! 🔥');
+    // Today not yet practised: yesterday's streak still counts.
+    expect(msg(MON + 4, [MON + 1, MON + 2, MON + 3])).toContain('3 Tage');
+  });
+  it('praises the week', () => {
+    expect(msg(MON + 4, [MON, MON + 2])).toContain('Super fleißig diese Woche');
+    expect(msg(MON + 6, [MON, MON + 2, MON + 4], undefined, 3)).toContain('Wochenziel geschafft');
+  });
+  it('has something nice for a single day', () => {
+    expect(msg(MON + 1, [MON + 1])).toContain('heute geübt');
+    expect(msg(MON + 1, [MON])).toContain('Jeder Tag zählt');
+  });
+  it('never mentions missing a day', () => {
+    for (const m of [msg(MON + 20, [MON]), msg(MON + 3, [MON]), msg(MON + 2, [MON, MON + 1])])
+      expect(m).not.toMatch(/verpasst|vergessen|schade|leider|nicht geübt/i);
+  });
+});
+
+describe('achievement rules', () => {
+  const cases: [string, Partial<g.KidStats>, Partial<g.KidStats>][] = [
+    ['first-words', { cardsSeen: 10 }, { cardsSeen: 9 }],
+    ['first-round', { rounds: 1 }, {}],
+    ['mastered-50', { cardsMastered: 50 }, { cardsMastered: 49 }],
+    ['mastered-100', { cardsMastered: 100 }, { cardsMastered: 99 }],
+    ['mastered-500', { cardsMastered: 500 }, { cardsMastered: 499 }],
+    ['streak-3', { reviewDays: [1, 2, 3] }, { reviewDays: [1, 2, 4] }],
+    ['streak-7', { reviewDays: [1, 2, 3, 4, 5, 6, 7] }, { reviewDays: [1, 2, 3, 4, 5, 6] }],
+    ['streak-30', { reviewDays: Array.from({ length: 30 }, (_, i) => i) }, { reviewDays: Array.from({ length: 29 }, (_, i) => i) }],
+    ['daily-goal', { goalDays: 1 }, {}],
+    ['daily-goal-10', { goalDays: 10 }, { goalDays: 9 }],
+    ['weekly-goal', { practisedDays: [MON, MON + 1, MON + 2, MON + 3, MON + 4], weeklyGoal: 5 }, { practisedDays: [MON, MON + 1, MON + 2, MON + 3, MON + 7], weeklyGoal: 5 }],
+    [
+      'weekly-goal-4',
+      { practisedDays: [MON, MON + 7, MON + 14, MON + 21], weeklyGoal: 1 },
+      { practisedDays: [MON, MON + 7, MON + 21, MON + 28], weeklyGoal: 1 },
+    ],
+    ['perfect-round', { perfectRounds: 1 }, { rounds: 5 }],
+    ['first-test', { testsFinished: 1 }, {}],
+    ['perfect-test', { perfectTests: 1 }, { testsFinished: 3 }],
+    ['early-bird', { localHours: [7] }, { localHours: [8, 2] }],
+    ['night-owl', { localHours: [19] }, { localHours: [18] }],
+    ['multilingual', { languages: ['en', 'fr'] }, { languages: ['en'] }],
+    ['both-modes', { answerModes: ['learn', 'test', 'oral'] }, { answerModes: ['learn', 'test', 'practice'] }],
+    ['pronunciation-pro', { pronunciationGood: 20 }, { pronunciationGood: 19 }],
+    ['comeback', { reviewDays: [1, 9] }, { reviewDays: [1, 8] }],
+    ['busy-bee', { maxReviewsInDay: 100 }, { maxReviewsInDay: 99 }],
+    ['exam-hero', { examsPrepared: 1 }, {}],
+  ];
+  it.each(cases)('%s', (code, yes, no) => {
+    expect(rule(code).unlocked(stats(yes))).toBe(true);
+    expect(rule(code).unlocked(stats(no))).toBe(false);
+  });
+  it('covers every achievement exactly once, with emoji, name, description and hint', () => {
+    expect(cases.map((c) => c[0]).sort()).toEqual(g.ACHIEVEMENTS.map((a) => a.code).sort());
+    for (const a of g.ACHIEVEMENTS) expect(a.emoji && a.name && a.description && a.hint).toBeTruthy();
+    expect(g.ACHIEVEMENTS.length).toBeGreaterThanOrEqual(15);
+  });
+  it('recognises written and oral modes by name (hook for new learning modes)', () => {
+    expect(g.classifyModes(['written', 'spoken'])).toEqual({ written: true, oral: true });
+    expect(g.classifyModes(['test', 'voice'])).toEqual({ written: true, oral: true });
+    expect(g.classifyModes(['oral_test'])).toEqual({ written: false, oral: true });
+    expect(g.classifyModes(['pronunciation'])).toEqual({ written: false, oral: false });
+  });
+  it('shows progress for counting badges', () => {
+    expect(rule('mastered-50').progress!(stats({ cardsMastered: 12 }))).toEqual({ value: 12, target: 50 });
+    expect(rule('mastered-50').progress!(stats({ cardsMastered: 70 }))).toEqual({ value: 50, target: 50 });
+  });
+  it('early bird and night owl use the hour in Germany', () => {
+    expect(g.localHour(Date.UTC(2026, 0, 15, 6, 30))).toBe(7); // CET
+    expect(g.localHour(Date.UTC(2026, 6, 15, 5, 30))).toBe(7); // CEST
+  });
+});
+
+// ─────────────────────────────── with the database ───────────────────────────────
+
+let db: D1Database;
+let dispose: () => Promise<void>;
+beforeAll(async () => ({ db, dispose } = await freshDb()));
+afterAll(() => dispose());
+
+const setup = async (sub: string, n = 6) => {
+  const user = await data.upsertUserFromOidc(db, { sub, email: `${sub}@example.test`, name: 'Anna Beispiel' });
+  const family = (await data.familyOf(db, user.id))!;
+  const kid = await data.createKid(db, family.id, { name: 'Mia', session_size: 30, daily_new_limit: 30 });
+  const list = await data.createList(db, family.id, { name: 'Unit 1', foreign_lang: 'en' });
+  const { added } = await data.addVocab(
+    db,
+    list,
+    Array.from({ length: n }, (_, i) => ({ foreign: `word${i}`, native: `Wort${i}` })),
+  );
+  await data.assignList(db, kid, list, 'to_native');
+  return { user, family, kid, list, words: added };
+};
+const answer = (kid: data.Kid, vocabId: string, grade: 'good' | 'hard' | 'again', t: number, mode: data.ReviewMode = 'learn') =>
+  data.recordReview(db, kid, { vocabId, direction: 'to_native', grade, mode }, t);
+
+describe('points ledger', () => {
+  it('books every answer via trigger with the values from POINTS', async () => {
+    const { kid, words } = await setup('ledger');
+    const t = Date.UTC(2026, 2, 2, 15);
+    await answer(kid, words[0].id, 'good', t);
+    await answer(kid, words[1].id, 'hard', t);
+    await answer(kid, words[2].id, 'again', t, 'practice');
+    expect(await g.totalPoints(db, kid)).toBe(g.POINTS.review.good + g.POINTS.review.hard + g.POINTS.review.again);
+  });
+
+  it('books test points via trigger, perfect tests extra', async () => {
+    const { kid } = await setup('ledger-test');
+    const t = Date.UTC(2026, 2, 2, 15);
+    const test = await data.createTest(db, kid, t, () => 0.5, 4);
+    await data.finishTest(db, kid, test, { grades: ['good', 'good', 'good', 'good'], source: 'self' }, t + 1000);
+    const answers = 4 * g.POINTS.review.good;
+    expect(await g.totalPoints(db, kid)).toBe(answers + g.testPoints(4, 4));
+    const c = await g.afterTest(db, kid, test.id, t + 2000);
+    expect(c.perfect).toBe(true);
+    expect(c.newAchievements.map((a) => a.code)).toEqual(expect.arrayContaining(['first-test', 'perfect-test']));
+    expect(c.gained).toBe(answers + g.testPoints(4, 4) + c.newAchievements.length * g.POINTS.achievement);
+  });
+
+  it('keeps points and badges when words are deleted or days are missed', async () => {
+    const { kid, family, list, words } = await setup('keep');
+    const t = Date.UTC(2026, 2, 2, 15);
+    for (const w of words) await answer(kid, w.id, 'good', t);
+    await g.finishRound(db, kid, { id: 'round-keep-1', mode: 'learn', cards: words.length, firstTryGood: words.length, startedAt: t - 1000 }, t);
+    const before = await g.kidGamification(db, kid, { t });
+    expect(before.unlockedCount).toBeGreaterThan(0);
+    await data.deleteList(db, (await data.findList(db, family.id, list.id))!);
+    const later = await g.kidGamification(db, kid, { t: t + 30 * DAY, evaluate: true });
+    expect(later.points).toBe(before.points);
+    expect(later.unlockedCount).toBe(before.unlockedCount);
+    expect(later.streak.current).toBe(0);
+  });
+});
+
+describe('rounds and celebrations', () => {
+  it('books a round once, with a perfect bonus, and celebrates new badges and the daily goal', async () => {
+    const { kid, words } = await setup('round', 6);
+    await g.setDailyGoal(db, kid, 5);
+    const start = Date.UTC(2026, 2, 2, 15);
+    for (const [i, w] of words.entries()) await answer(kid, w.id, 'good', start + i * 1000);
+    const t = start + 10_000;
+    const round = { id: 'round-abc-123', mode: 'learn', cards: 6, firstTryGood: 6, startedAt: start };
+    const c = await g.finishRound(db, kid, round, t);
+    const codes = c.newAchievements.map((a) => a.code);
+    expect(codes).toEqual(expect.arrayContaining(['first-round', 'perfect-round', 'daily-goal']));
+    expect(codes).not.toContain('first-words');
+    expect(c.perfect).toBe(true);
+    expect(c.daily).toMatchObject({ done: 6, goal: 5, reached: true, justReached: true });
+    expect(c.gained).toBe(6 * g.POINTS.review.good + g.roundPoints(6, 6) + codes.length * g.POINTS.achievement);
+    expect(c.points).toBe(c.gained);
+    expect(c.levelUp).toBe(c.level.level > 1);
+
+    // Reporting the same round again (a retry) books nothing new.
+    const again = await g.finishRound(db, kid, round, t + 1000);
+    expect(again.points).toBe(c.points);
+    expect(again.gained).toBe(c.gained);
+    expect(again.newAchievements).toEqual([]);
+    const g2 = await g.kidGamification(db, kid, { t });
+    expect(g2.week.practised).toBe(1);
+    expect(g2.newest).not.toBeNull();
+    expect(g2.badges.filter((b) => b.unlockedAt).map((b) => b.code)).toEqual(expect.arrayContaining(codes));
+    expect(g2.badges.some((b) => b.code === 'exam-hero')).toBe(false); // secret until hooked up
+  });
+
+  it('rejects malformed round ids and clamps counts', async () => {
+    const { kid } = await setup('round-bad');
+    await expect(g.recordRound(db, kid, { id: 'x', mode: 'learn', cards: 1, firstTryGood: 1, startedAt: 0 })).rejects.toThrow(data.UserError);
+    const t = Date.UTC(2026, 2, 2, 15);
+    expect((await g.recordRound(db, kid, { id: 'round-zero-0', mode: 'learn', cards: 0, firstTryGood: 0, startedAt: t }, t)).counted).toBe(false);
+    await g.recordRound(db, kid, { id: 'round-big-01', mode: 'learn', cards: 9999, firstTryGood: 99999, startedAt: t }, t);
+    const r = await db.prepare('SELECT cards, first_try_good FROM rounds WHERE id = ?').bind('round-big-01').first();
+    expect(r).toEqual({ cards: g.MAX_ROUND_CARDS, first_try_good: g.MAX_ROUND_CARDS });
+  });
+
+  it('loads stats: hours, days, languages, modes, comeback', async () => {
+    const { kid, words, family } = await setup('stats', 3);
+    const fr = await data.createList(db, family.id, { name: 'Französisch', foreign_lang: 'fr' });
+    const { added } = await data.addVocab(db, fr, [{ foreign: 'chat', native: 'Katze' }]);
+    await data.assignList(db, kid, fr, 'to_native');
+    const d0 = Date.UTC(2026, 0, 12, 6); // 07:00 in Berlin
+    await answer(kid, words[0].id, 'good', d0);
+    await answer(kid, words[1].id, 'good', d0 + 9 * DAY + 13 * 3600_000); // 20:00 in Berlin, after a pause
+    await answer(kid, added[0].id, 'good', d0 + 9 * DAY + 13 * 3600_000, 'test');
+    const s = await g.loadStats(db, kid, 20);
+    expect(s.totalReviews).toBe(3);
+    expect(s.reviewDays).toHaveLength(2);
+    expect(s.localHours).toEqual([7, 20]);
+    expect(s.languages.sort()).toEqual(['en', 'fr']);
+    expect(s.answerModes).toEqual(['learn', 'test']);
+    const earned = g.earnedAchievements(s);
+    expect(earned).toEqual(expect.arrayContaining(['early-bird', 'night-owl', 'multilingual', 'comeback']));
+    expect(earned).not.toContain('both-modes');
+  });
+
+  it('counts a new oral mode via a mode column (tolerant hook)', async () => {
+    const { kid, words } = await setup('oral', 2);
+    const t = Date.UTC(2026, 2, 2, 15);
+    await answer(kid, words[0].id, 'good', t, 'test');
+    // A future learning mode may log reviews.mode = 'oral' (or add an input column).
+    await db
+      .prepare("INSERT INTO reviews (kid_id, vocab_id, direction, grade, mode, reviewed_at) VALUES (?, ?, 'to_native', 'good', 'oral', ?)")
+      .bind(kid.id, words[1].id, t)
+      .run();
+    expect(g.earnedAchievements(await g.loadStats(db, kid, 20))).toContain('both-modes');
+  });
+});
+
+describe('MCP', () => {
+  it('sets daily and weekly goal via update_kid and reports gamification in kid_progress', async () => {
+    const { kid, words, user } = await setup('mcp-gami', 2);
+    await answer(kid, words[0].id, 'good', Date.now());
+    let id = 0;
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const res = await handleMcp(
+        new Request('http://localhost/mcp', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } }),
+        }),
+        db,
+        user.id,
+      );
+      const body = (await res.json()) as { result: { content: { text: string }[]; isError?: boolean } };
+      return body.result;
+    };
+    const upd = await call('update_kid', { kid: kid.id, daily_goal: 30, weekly_goal: 4 });
+    expect(upd.content[0].text).toContain('Tagesziel 30 Karten · Wochenziel 4 Tage');
+    expect(await g.getGoals(db, kid)).toEqual({ daily: 30, weekly: 4 });
+    expect((await call('update_kid', { kid: kid.id, daily_goal: 0 })).isError).toBe(true);
+    expect((await call('update_kid', { kid: kid.id, weekly_goal: 8 })).isError).toBe(true);
+
+    const prog = (await call('kid_progress', { kid: kid.id })).content[0].text;
+    expect(prog).toMatch(/Level 1 „Wortsucher“ 🐣 · 10 Punkte/);
+    expect(prog).toContain('Tagesziel: 1/30 Karten heute');
+    expect(prog).toContain('Wochenziel: 0 von 4 Tagen');
+    expect(prog).toContain('Letzte 7 Tage:');
+    expect(prog).toContain('Serie: aktuell 1 Tag, beste 1 Tag');
+    expect(prog).toContain('Abzeichen (0/');
+  });
+});

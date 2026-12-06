@@ -3,6 +3,7 @@ import { languageName } from '../lib/langs';
 import type { SpokenVerdict } from '../lib/speech';
 import { canSpeak, configureSpeech, speak, stopSpeaking } from './audio';
 import { MicError, micSupported, type Recording, startRecording } from './recorder';
+import { reportRound } from './celebrate';
 
 /** The kid's answer is binary now: right (good) or wrong (again). "hard"
  * stays a valid Grade for stored data and old outbox entries. */
@@ -268,6 +269,7 @@ export const start = () => {
     $('counter').textContent = `${total} / ${total}`;
     $('done-title').textContent = `Super gemacht, ${data.kidName}!`;
     $('done-text').textContent = `${total} ${total === 1 ? 'Karte' : 'Karten'} geschafft, ${firstTryGood} davon gleich beim ersten Mal gewusst.`;
+    void reportRound({ kidId: data.kidId, home: data.home, mode: data.mode, cards: total, firstTryGood, mount: $('done') });
     if (data.mode === 'cram') {
       const btn = $('again-round');
       btn.hidden = false;

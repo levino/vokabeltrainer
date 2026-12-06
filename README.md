@@ -98,6 +98,33 @@ beim ersten Mal, danach aus R2 ≈ 20 ms; Erkennung + Aussprache parallel ≈ 0,
 Antwort (≈ 3 s, zwei Anfragen) ≈ 0,002 $, 100 Karten am Tag ≈ 5 $ im Monat. Claude-Kommentar nur bei
 falsch/schwach, je ≈ 0,002 $. R2 und Queues liegen im kostenlosen Rahmen.
 
+## Punkte, Level & Abzeichen 🏅
+
+- **Punkte** für jede Antwort (✅ 10, 🤔 5, ❌ fürs Probieren 2 – auch beim freien Üben und im Test), +20 für
+  jede geschaffte Runde, +30 extra für eine perfekte Runde (≥ 5 Karten, alle beim ersten Mal), +30 je
+  Test, +50 extra für einen fehlerfreien Test, +25 je Abzeichen. Punkte liegen in einem Ledger
+  (`points_ledger`, Antworten und Tests per SQL-Trigger): Löschen einer Liste oder ein verpasster Tag
+  nimmt nie Punkte oder Abzeichen weg.
+- **12 Level** von 🐣 Wortsucher bis 🐉 Vokabel-Legende.
+- **Tagesziel** (Standard 20 Karten, Ring auf der Startseite) und **Wochenziel** (Standard 5 von 7
+  Tagen, Mo–So). Ein Tag zählt als *geübt*, wenn das Tagesziel erreicht oder eine ganze Runde beendet
+  wurde; ein bisschen Üben zeigt einen kleinen Punkt, ein verpasster Tag bleibt einfach leer.
+  Beides per MCP `update_kid` (`daily_goal`, `weekly_goal`).
+- **Serie**: aktuell und Rekord; freundliche Sprüche („Du hast die letzten 6 Tage super
+  durchgehalten! 🔥“, nach einer Pause „Schön, dass du wieder da bist!“), nie beschämend.
+- **23 Abzeichen** (`src/lib/gamification/rules.ts`, reine Funktionen über Kennzahlen): Erste 10
+  Wörter, Erste Runde, 50/100/500 sicher, 3/7/30 Tage am Stück, Tagesziel, Zielsicher, Wochenziel, 4 Wochen in Folge,
+  Perfekte Runde, Erster/Perfekter Test, Frühaufsteher, Nachteule, Mehrsprachig, Beide Modi,
+  Aussprache-Profi, Comeback, Fleißbiene, Testheld (versteckt bis Klassenarbeiten angebunden sind).
+  „Beide Modi“/„Aussprache-Profi“ erkennen Antwortarten am Namen in `reviews.mode` (oder einer Spalte wie
+  `input`), z. B. `oral`/`spoken` bzw. `pronunciation`.
+- Nach jeder Runde meldet das Tablet `POST /api/rounds` (nachdem alle Antworten übertragen sind), nach
+  einem Test liefert `/api/tests/<id>/finish` dasselbe mit: neue Abzeichen, Level-Aufstieg und
+  geschafftes Tagesziel werden mit CSS-Konfetti gefeiert (ohne Animation bei
+  `prefers-reduced-motion`). Übersicht für das Kind: `/k/<kind>/abzeichen`; Eltern sehen Level, Punkte,
+  letzte 7 Tage und Abzeichen auf der Kind-Seite, Claude in `kid_progress`.
+  Schema: `migrations/0005_gamification.sql`.
+
 ## Lernmethoden (pro Kind einstellbar)
 
 | Methode | Kurz |

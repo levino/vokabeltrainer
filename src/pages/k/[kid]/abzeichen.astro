@@ -1,0 +1,127 @@
+---
+import type { Kid } from '../../../lib/db';
+import Layout from '../../../layouts/Layout.astro';
+import { db } from '../../../lib/config';
+import { findKid, UserError } from '../../../lib/db';
+import { kidGamification, LEVELS } from '../../../lib/gamification';
+import WeekDots from '../../../components/WeekDots.astro';
+
+const family = Astro.locals.family!;
+let kid: Kid;
+try {
+  kid = await findKid(db(), family.id, Astro.params.kid!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect('/');
+  throw e;
+}
+const g = await kidGamification(db(), kid, { evaluate: true });
+const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeZone: 'Europe/Berlin' });
+const unlocked = g.badges.filter((b) => b.unlockedAt);
+const locked = g.badges.filter((b) => !b.unlockedAt);
+---
+<Layout title="Meine Abzeichen" back={{ href: `/k/${kid.id}`, label: kid.name }}>
+  <main style={`--c:${kid.color}`}>
+    <h1>🏅 Meine Abzeichen</h1>
+
+    <div class="card level">
+      <span class="lvl-emoji">{g.level.emoji}</span>
+      <div class="lvl-body">
+        <div class="muted">Level {g.level.level}</div>
+        <div class="lvl-name">{g.level.name}</div>
+        <div class="bar"><span style={`width:${Math.round(g.level.progress * 100)}%; background: var(--c)`}></span></div>
+        <div>
+          <strong class="points">⭐ {g.points} Punkte</strong>
+          <span class="muted">{g.level.next ? ` · noch ${g.level.toNext} bis Level ${g.level.next.level} „${g.level.next.name}“ ${g.level.next.emoji}` : ' · höchstes Level erreicht!'}</span>
+        </div>
+      </div>
+    </div>
+    <div class="card week">
+      <p class="msg">{g.message}</p>
+      <WeekDots days={g.week.days} color={kid.color} />
+      <p class="small">
+        <strong>Diese Woche: {g.week.practised} von 7 Tagen geübt</strong>
+        <span class="muted">{g.week.reached ? ' – Wochenziel geschafft! 🎉' : ` – Wochenziel: ${g.week.goal} Tage`}</span><br />
+        🔥 Serie: {g.streak.current} {g.streak.current === 1 ? 'Tag' : 'Tage'} · Rekord: {g.streak.best} {g.streak.best === 1 ? 'Tag' : 'Tage'}<br />
+        <span class="muted">Ein Tag zählt als geübt, wenn du dein Tagesziel ({g.daily.goal} Karten) schaffst oder eine ganze Runde lernst.</span>
+      </p>
+    </div>
+    <p class="small muted kind">
+      Punkte gibt es für jede Antwort (✅ 10, 🤔 5, fürs Probieren 2), für jede geschaffte Runde und jeden Test – und für jedes Abzeichen.
+      Einen Tag verpasst? Kein Problem: Punkte und Abzeichen bleiben dir immer.
+    </p>
+
+    <h2>Geschafft ({unlocked.length})</h2>
+    {unlocked.length === 0 ? (
+      <p class="muted">Noch keins – lerne eine Runde, dann bekommst du dein erstes Abzeichen!</p>
+    ) : (
+      <ul class="badges">
+        {unlocked.map((b) => (
+          <li class="badge unlocked" data-code={b.code}>
+            <span class="em">{b.emoji}</span>
+            <strong>{b.name}</strong>
+            <span class="desc">{b.description}</span>
+            <span class="date small">🗓️ {dateFmt.format(b.unlockedAt!)}</span>
+          </li>
+        ))}
+      </ul>
+    )}
+
+    {locked.length > 0 && (
+      <>
+        <h2>Noch zu holen ({locked.length})</h2>
+        <ul class="badges">
+          {locked.map((b) => (
+            <li class="badge locked" data-code={b.code}>
+              <span class="em">{b.emoji}</span>
+              <strong>{b.name}</strong>
+              <span class="desc">{b.hint}</span>
+              {b.progress && (
+                <span class="prog small">
+                  <span class="bar"><span style={`width:${Math.round((b.progress.value / b.progress.target) * 100)}%; background: var(--c)`}></span></span>
+                  {b.progress.value} / {b.progress.target}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      </>
+    )}
+
+    <h2>Alle Level</h2>
+    <ol class="levels">
+      {LEVELS.map((l) => (
+        <li class={l.level === g.level.level ? 'current' : l.level < g.level.level ? 'past' : ''}>
+          <span class="em">{l.emoji}</span> <strong>{l.level}. {l.name}</strong> <span class="muted small">ab {l.min} Punkten</span>
+        </li>
+      ))}
+    </ol>
+  </main>
+</Layout>
+<style>
+  .level { display: flex; gap: 1rem; align-items: center; border: 3px solid var(--c); }
+  .lvl-emoji { font-size: 4rem; }
+  .lvl-body { flex: 1; display: grid; gap: 0.4rem; }
+  .lvl-name { font-size: 1.6rem; font-weight: 800; }
+  .points { color: #b45309; font-size: 1.15rem; }
+  .kind { margin-top: 0.6rem; }
+  .week { margin-top: 1rem; display: grid; gap: 0.6rem; }
+  .week p { margin: 0; }
+  .msg { font-size: 1.15rem; font-weight: 650; }
+  .badges { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.8rem; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+  .badge { display: grid; grid-template-columns: 3.4rem 1fr; gap: 0.15rem 0.7rem; align-items: start; background: white; border: 2px solid var(--line); border-radius: var(--radius); padding: 0.8rem; box-shadow: var(--shadow); }
+  .badge .em { grid-row: span 4; font-size: 2.6rem; text-align: center; line-height: 1.2; }
+  .badge strong { font-size: 1.1rem; }
+  .badge .desc { color: #374151; font-size: 0.95rem; }
+  .badge .date { color: var(--muted); }
+  .badge.unlocked { background: #fffbeb; border-color: #fcd34d; }
+  .badge.locked { background: #f6f4ef; box-shadow: none; }
+  .badge.locked .em { filter: grayscale(1); opacity: 0.45; }
+  .badge.locked strong, .badge.locked .desc { color: var(--muted); }
+  .prog { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem; align-items: center; color: var(--muted); margin-top: 0.3rem; }
+  .prog .bar { height: 8px; }
+  .levels { list-style: none; padding: 0; display: grid; gap: 0.3rem; }
+  .levels li { padding: 0.4rem 0.7rem; border-radius: 12px; }
+  .levels li.current { background: color-mix(in srgb, var(--c) 18%, white); border: 2px solid var(--c); }
+  .levels li:not(.current):not(.past) { opacity: 0.6; }
+  .levels .em { font-size: 1.4rem; }
+</style>

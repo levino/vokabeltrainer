@@ -2,6 +2,7 @@
 import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
 import { db, speechFor } from '../../../lib/config';
+import KidStats from '../../../components/KidStats.astro';
 import { buildSession, findKid, kidProgress, languageName, openTest, UserError } from '../../../lib/db';
 
 const family = Astro.locals.family!;
@@ -29,6 +30,8 @@ const oralReady = !!speechFor(Astro.url).recognize;
         </div>
       </div>
     </div>
+
+    <KidStats kid={kid} />
 
     <div class="card start">
       {n > 0 ? (

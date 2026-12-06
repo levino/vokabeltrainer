@@ -1,6 +1,7 @@
 ---
 import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
+import KidGamificationParent from '../../../components/KidGamificationParent.astro';
 import { db } from '../../../lib/config';
 import { findKid, kidProgress, kidTests, UserError } from '../../../lib/db';
 import { LEITNER_INTERVALS_DAYS_TEXT, schedulers } from '../../../lib/srs/labels';
@@ -48,6 +49,8 @@ const method = schedulers[kid.algorithm];
         </table>
       )}
     </div>
+
+    <KidGamificationParent kid={kid} />
 
     {progress.hardest.length > 0 && (
       <>

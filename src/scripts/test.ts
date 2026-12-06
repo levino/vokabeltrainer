@@ -1,4 +1,6 @@
 import type { TestItem, TestResult, TestSource } from '../lib/db';
+import type { Celebration } from '../lib/gamification/store';
+import { celebrate } from './celebrate';
 
 type Grade = 'again' | 'hard' | 'good';
 interface Payload {
@@ -181,7 +183,9 @@ export const start = () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ grades, source }),
     }).catch(() => null);
-    const body = res ? ((await res.json().catch(() => ({}))) as { score?: number; total?: number; error?: string }) : {};
+    const body = res
+      ? ((await res.json().catch(() => ({}))) as { score?: number; total?: number; error?: string; gamification?: Celebration | null })
+      : {};
     if (!res?.ok || body.score === undefined) {
       $('finish-error').textContent = body.error ?? 'Speichern hat nicht geklappt. Tippe noch mal auf „Fertig“.';
       $('finish-error').hidden = false;
@@ -189,6 +193,7 @@ export const start = () => {
       return;
     }
     done(body.score, body.total ?? items.length);
+    if (body.gamification) celebrate(body.gamification, data.home, $('done'));
   };
 
   const done = (score: number, total: number) => {
