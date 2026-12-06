@@ -3,8 +3,12 @@ import Layout from '../../layouts/Layout.astro';
 import { db } from '../../lib/config';
 import { familyParents } from '../../lib/db';
 import { inviteStatus, listInvites } from '../../lib/invites';
+import Notice from '../../components/Notice.astro';
+import { pagePost, refill } from '../../lib/eltern-page';
 
-// Read-only. Family name and invitations are changed through Claude (MCP).
+// Second parent by e-mail (form, like invite_parent); invite links through Claude (MCP).
+const post = await pagePost(Astro);
+if (post.response) return post.response;
 const family = Astro.locals.family!;
 const user = Astro.locals.user!;
 const parents = await familyParents(db(), family.id);
@@ -15,6 +19,7 @@ const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeZone
 <Layout title="Familie" back={{ href: '/eltern', label: 'Elternbereich' }}>
   <main>
     <h1>Familie & KI-Zugang</h1>
+    <Notice flash={post.flash} error={post.error} />
 
     <h2>Familie</h2>
     <div class="card"><strong>{family.name}</strong></div>
@@ -25,7 +30,15 @@ const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeZone
         {parents.members.map((p) => <li>{p.name ?? p.email}{p.email && p.name && <span class="muted small"> · {p.email}</span>}{p.id === user.id && ' (du)'}</li>)}
         {parents.invites.map((e) => <li class="muted">{e} – eingeladen</li>)}
       </ul>
-      <p class="small muted">Weiteres Elternteil einladen: in Claude „Lade papa@example.org in unsere Familie ein.“</p>
+      <form method="post" class="form-grid" data-astro-reload>
+        <input type="hidden" name="action" value="parent.invite" />
+        <div>
+          <label for="email">Weiteres Elternteil einladen</label>
+          <input id="email" name="email" type="email" required autocomplete="off" placeholder="papa@example.org" value={refill(post.form, 'email')} />
+        </div>
+        <div><button>Einladen</button></div>
+      </form>
+      <p class="small muted">Die Person meldet sich mit genau dieser E-Mail-Adresse beim Schul-Login an und landet dann automatisch in eurer Familie.</p>
     </div>
 
     <h2 id="einladungen">Einladungslinks</h2>
@@ -52,7 +65,7 @@ const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeZone
 
     <h2 id="ki">KI-Zugang (MCP)</h2>
     <div class="card stack">
-      <p>Kinder, Vokabellisten, Zuweisungen und Einstellungen pflegst du über Claude (oder jeden anderen MCP-Client).
+      <p>Alles Wichtige geht auch ohne KI unter <a href="/eltern/verwalten">Verwalten</a>. Bequemer – z. B. Wörter aus einem Foto der Vokabelliste übernehmen oder Verben zum Konjugieren anlegen – geht es mit Claude (oder jedem anderen MCP-Client).
         In Claude unter <strong>Einstellungen → Connectors → Benutzerdefinierten Connector hinzufügen</strong> diese URL eintragen:</p>
       <p><code class="url">{mcpUrl}</code></p>
       <p class="small muted">Beim Verbinden öffnet sich ein Fenster, in dem du den Zugriff erlaubst. Danach z. B.: „Hier ist ein Foto von Unit 4 – lege die Liste an und weise sie Mia zu.“</p>

@@ -285,7 +285,7 @@ vor einem Test sind immer frei.
 
 ## Vokabeltests 📅
 
-Eltern tragen über Claude Tests ein (`create_exam`: Name, Datum `JJJJ-MM-TT`, Liste und
+Eltern tragen Tests unter `/eltern/verwalten` oder über Claude ein (`create_exam`: Name, Datum `JJJJ-MM-TT`, Liste und
 Auswahl: ganze Liste, Wörter mit bestimmten **Tags**, einzelne Wörter, Kombinationen inkl.
 `exclude_tags`, optional ein Nummernbereich und die Richtung). Tabellen `exams` und `exam_vocab`
 (`migrations/0006_exams.sql`). Ist die Liste eine **Klassenliste**, wird es ein **Klassentest**
@@ -346,9 +346,34 @@ Familie → Eltern (Zitadel-Accounts), Kinder (ohne eigenen Login), Vokabelliste
 Kind × Wort × Richtung. Datenbank ist **Cloudflare D1** (SQLite) – relational passt hier besser als KV.
 Schema: `migrations/`.
 
-Elternbereich: `/eltern` ist **nur lesend** (Kinder, Listen, Vokabeln, Zuweisungen, Lernstand,
-schwierige Wörter, Einstellungen). Anlegen, Ändern und Löschen läuft ausschließlich über Claude mit dem
-MCP-Connector (siehe unten). Vom Web aus wird nur geschrieben, was die Kinder beim Lernen antworten
+Elternbereich: `/eltern` zeigt Ampel, Lernstand, Listen und Tests (lesend). Unter **`/eltern/verwalten`**
+pflegen Eltern ohne Claude-Abo alles Wichtige im Browser (mobil zuerst, reine HTML-Formulare):
+
+- **Kinder** anlegen (Name, Bild, Farbe), bearbeiten (auch Aufgaben pro Runde, Wochenziel), löschen
+  (Bestätigungsseite mit allem, was verloren geht); Kind einer Klasse zuordnen oder herausnehmen
+  (optional mit allen Listen der Klasse).
+- **Zuweisungen**: eigene und Klassenlisten einem Kind zuweisen, Richtung ändern, pausieren, entfernen.
+- **Listen und Wörter**: Liste anlegen (Sprache; Klasse oder nur Familie – Standard wie `create_list`),
+  umbenennen, löschen (Bestätigung), in eine Klasse verschieben, als eigene Kopie anlegen; Wörter
+  einzeln (Fremdwort, Deutsch, Beispiel, Tags) oder viele auf einmal einfügen (ein Paar pro Zeile,
+  getrennt durch Tab, `;`, `=` oder ` – `), Wort ändern (inkl. Hinweis, Tags) und löschen (Bestätigung).
+- **Vokabeltests** eintragen (Liste, Datum, ganze Klasse oder ein Kind, Wörter: alle, Tags, Bereich oder
+  angekreuzt; Richtung Standard Deutsch → Fremdsprache), ändern, löschen (Bestätigung).
+- **Zweites Elternteil** per E-Mail einladen (`/eltern/familie`, wie `invite_parent`).
+
+Nur über Claude (MCP): Wörter aus einem Foto übernehmen, Ablenker für Multiple Choice selbst vorgeben,
+Tags für viele Wörter auf einmal (`tag_vocab`), Einladungslinks, Problemmeldungen, Tagesziel und
+Konjugation (experimentell).
+
+Technik: Jede Seite postet an sich selbst; `src/lib/eltern-forms.ts` prüft die Eingaben und ruft
+dieselben Funktionen wie die MCP-Tools – was mehr als ein db-Aufruf ist (Klassen-Standard,
+Rechteprüfung, Vorlese- und Ablenker-Jobs in der Queue), liegt in `src/lib/manage.ts` und wird von
+beiden benutzt. Familien- und Klassenrechte prüfen die db-Funktionen. CSRF: Die Middleware lehnt
+Cross-Site-POSTs ab (`Origin`/`Sec-Fetch-Site`), das Session-Cookie ist `SameSite=Lax`; Löschen braucht
+`confirm=ja`, das nur die Bestätigungsseiten senden. Nach dem Speichern: Redirect (303) mit kurzer
+Meldung (Cookie `vt_flash`). Tests: `tests/eltern-forms.test.ts`.
+
+Außerdem wird vom Web aus geschrieben, was die Kinder beim Lernen antworten
 (`POST /api/review`, Rundenende `POST /api/rounds`; `/api/speech` und `/api/audio` schreiben nichts in D1) und im Test (`POST /k/<kind>/test`, `/api/tests/<id>/read|finish`), sowie An- und Abmelden.
 (`POST /api/review`) und im Test (`POST /k/<kind>/test`, `/api/tests/<id>/read|finish`), An- und Abmelden,
 das Annehmen eines Einladungslinks und das Zuordnen eigener Kinder zur Klasse auf dessen Willkommensseite
@@ -430,10 +455,9 @@ wandern mit. Hat die Person schon Kinder oder Listen, wechselt sie nicht automat
 ändert nichts und zählt nicht als Nutzung. Die E-Mail-Einladungen von `invite_parent` funktionieren
 weiter wie bisher.
 
-**Ausnahme vom „nur lesend“**: Auf der Willkommensseite einer Klassen-Einladung gibt es *ein* Formular
-„Ordne dein Kind der Klasse zu“ (optional mit „alle Listen der Klasse zuweisen“), weil neue Eltern meist
-noch keinen MCP-Connector haben. Es macht dasselbe wie das Tool `add_kid_to_class`. Kinder anlegen geht
-weiterhin nur über Claude.
+Auf der Willkommensseite einer Klassen-Einladung gibt es zusätzlich das Formular „Ordne dein Kind der
+Klasse zu“ (optional mit „alle Listen der Klasse zuweisen“); es macht dasselbe wie das Tool
+`add_kid_to_class`. Kinder anlegen und alles Weitere: `/eltern/verwalten`.
 
 ## KI / MCP
 
