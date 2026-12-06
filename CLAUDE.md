@@ -13,3 +13,8 @@
 - Den Zitadel-Admin-Token (id.fws-maschsee-test.de), den Levin per Secretdrop
   schickt, nach Benutzung **behalten** (Datei im Scratchpad, Modus 0600) und
   nicht löschen; nie ausgeben oder committen.
+- Lern- und Übungslogik: bewährte Konzepte etablierter Apps (Anki/FSRS,
+  Duolingo, phase6, cabuu, Quizlet) recherchieren und übernehmen, statt eigene
+  Regeln zu erfinden. Abweichungen nur mit Begründung und Levins OK.
+- Befunde und Entscheidungsfragen an Levin im Fließtext erklären (User-Story,
+  ist das gewollt, was machen andere, was ist üblich), nicht als Abfrage-Fenster.
