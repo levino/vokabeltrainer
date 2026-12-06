@@ -11,6 +11,7 @@
     "build": "wrangler types && astro build",
     "preview": "astro preview",
     "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "deploy:preview": "wrangler d1 migrations apply DB --remote -c scripts/preview-db.wrangler.jsonc && wrangler d1 execute DB --remote -c scripts/preview-db.wrangler.jsonc --yes --file scripts/seed-preview.sql && wrangler preview",
     "check": "wrangler types && astro check",
     "test": "vitest run",
     "e2e": "node tests/e2e.mjs"

@@ -65,6 +65,39 @@ Tools: `overview`, `create_kid`, `update_kid`, `delete_kid`, `create_list`, `upd
 | Login | Zitadel `id.levinkeller.de`, Projekt `vokabeltrainer`, App `vokabeltrainer-web` (Code-Flow, Client-Secret **und** PKCE) |
 | Secrets | `OIDC_CLIENT_SECRET` (Worker-Secret). Der Schlüssel für Session-Cookies erzeugt die App selbst und legt ihn in D1 ab (`app_secrets`). |
 | Deploy | Cloudflare Workers Builds aus `main`: Build `npm run build`, Deploy `npm run deploy` |
+| Previews | Jeder andere Branch: `npm run deploy:preview` → `wrangler preview`, eigene D1 `vokabeltrainer-preview` und KV `vokabeltrainer-preview-oauth`, mit Demodaten |
+
+### Vorschauen (Preview-Deployments)
+
+Branches außer `main` werden als Preview des Workers ausgerollt
+(`https://<branch>-vokabeltrainer.post-505.workers.dev`, `/` im Branchnamen wird `-`).
+Sie berühren keine Produktionsdaten:
+
+- Der `previews`-Block in `wrangler.jsonc` bindet `DB` an die D1
+  `vokabeltrainer-preview` und `OAUTH_KV` an die KV `vokabeltrainer-preview-oauth`
+  und setzt `PREVIEW=1` (Vars und Bindings werden nicht von oben geerbt).
+- `npm run deploy:preview` wendet die Migrationen auf die Preview-DB an
+  (über `scripts/preview-db.wrangler.jsonc`, das nur diese DB kennt), spielt
+  `scripts/seed-preview.sql` ein (idempotent: Familie Demo, Mia 🦊 und Ben 🐼,
+  Listen Englisch Unit 1 und Französisch, etwas Lernfortschritt) und ruft
+  `wrangler preview` auf. Alle Previews teilen sich diese eine Demo-DB.
+- Login: Zitadel kennt die wechselnden Preview-Hostnamen nicht. Deshalb bietet
+  `/login` dort nur den Demo-Login (`/auth/dev-login`) an; er meldet als
+  Test-Elternteil (`dev-parent`) in der Demo-Familie an. Erlaubt nur mit
+  `PREVIEW=1` auf `*.workers.dev` (lokal: `DEV_LOGIN=1` auf localhost), also nie
+  in Produktion.
+- `preview_urls: true` in `wrangler.jsonc` schaltet die workers.dev-URLs der
+  Previews frei; das wird mit dem nächsten Produktions-Deploy wirksam
+  (`workers_dev` bleibt aus).
+
+Einstellungen in Cloudflare (Worker `vokabeltrainer` → Settings → Build):
+
+| | |
+|---|---|
+| Build command | `npm run build` |
+| Deploy command (Produktion, `main`) | `npm run deploy` |
+| Non-production branch deploy command | `npm run deploy:preview` |
+| Builds for non-production branches | an |
 
 Optional `ALLOWED_EMAILS` (kommagetrennt) setzen, um den Login auf bestimmte Konten zu beschränken.
 
@@ -76,7 +109,7 @@ cp .dev.vars.example .dev.vars
 ```bash
 npm install && npm run dev
 ```
-Lokal gibt es unter `/login` einen Test-Login (nur mit `DEV_LOGIN=1` und nur auf localhost).
+Lokal gibt es unter `/login` einen Test-Login (nur mit `DEV_LOGIN=1` und nur auf localhost). Mit `npx wrangler d1 execute DB --local --file scripts/seed-preview.sql` bekommt er dieselben Demodaten wie die Previews.
 
 ```bash
 npm test

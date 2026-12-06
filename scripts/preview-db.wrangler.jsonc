@@ -1,0 +1,15 @@
+// Only for `wrangler d1 ...` against the PREVIEW database (npm run deploy:preview):
+// `d1 migrations apply` only finds databases listed in a config's top-level
+// d1_databases, and the main wrangler.jsonc lists production there. Keep the
+// id in sync with `previews.d1_databases` in ../wrangler.jsonc.
+{
+  "name": "vokabeltrainer-preview-db",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "vokabeltrainer-preview",
+      "database_id": "f759365e-cd53-48c2-a77c-5a1ef11bd577",
+      "migrations_dir": "../migrations"
+    }
+  ]
+}

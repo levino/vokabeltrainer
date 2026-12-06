@@ -1,17 +1,28 @@
 ---
 import Layout from '../layouts/Layout.astro';
 import { safeNext } from '../lib/auth/session';
-import { devLoginEnabled } from '../lib/config';
+import { devLoginEnabled, isPreview } from '../lib/config';
 
 const next = safeNext(Astro.url.searchParams.get('next'));
 const dev = devLoginEnabled(Astro.url);
+const preview = isPreview(Astro.url);
+const devHref = `/auth/dev-login?next=${encodeURIComponent(next)}`;
 ---
 <Layout title="Anmelden" bare>
   <main style="max-width:480px; padding-top:12vh; text-align:center">
     <div style="font-size:4rem">📚</div>
     <h1>Vokabeltrainer</h1>
     <p class="muted">Ein Elternteil meldet sich einmal auf dem Tablet an. Danach wählen die Kinder einfach ihr Profil.</p>
-    <p><a class="btn btn-big" href={`/auth/start?next=${encodeURIComponent(next)}`}>Mit id.levinkeller.de anmelden</a></p>
-    {dev && <p><a href={`/auth/dev-login?next=${encodeURIComponent(next)}`}>Entwicklung: als Test-Elternteil anmelden</a></p>}
+    {preview ? (
+      <>
+        <p><strong>Vorschau-Version</strong> mit eigener Datenbank und Demodaten (Familie mit Mia und Ben).</p>
+        <p><a class="btn btn-big" href={devHref}>Demo-Login als Test-Elternteil</a></p>
+      </>
+    ) : (
+      <>
+        <p><a class="btn btn-big" href={`/auth/start?next=${encodeURIComponent(next)}`}>Mit id.levinkeller.de anmelden</a></p>
+        {dev && <p><a href={devHref}>Entwicklung: als Test-Elternteil anmelden</a></p>}
+      </>
+    )}
   </main>
 </Layout>

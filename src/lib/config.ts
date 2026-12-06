@@ -38,7 +38,23 @@ export const allowedEmails = (): string[] =>
     .map((s: string) => s.trim().toLowerCase())
     .filter(Boolean);
 
-/** /auth/dev-login only works with DEV_LOGIN=1 *and* on localhost. */
-export const devLoginEnabled = (url: URL): boolean =>
-  (env as unknown as { DEV_LOGIN?: string }).DEV_LOGIN === '1' &&
-  (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
+type DevLoginVars = { DEV_LOGIN?: string; PREVIEW?: string };
+
+const isLocalhost = (url: URL) => url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+
+/** Preview deployment (`wrangler preview`): PREVIEW=1 is set only in the
+ * `previews` block of wrangler.jsonc, and previews live on *.workers.dev. */
+export const isPreviewDeployment = (vars: DevLoginVars, url: URL): boolean =>
+  vars.PREVIEW === '1' && url.hostname.endsWith('.workers.dev');
+
+/** /auth/dev-login (log in as a fixed test parent without Zitadel) works
+ * - locally: DEV_LOGIN=1 *and* localhost, or
+ * - on preview deployments (own D1/KV with demo data): PREVIEW=1 *and* a
+ *   *.workers.dev host.
+ * Production has neither var and runs on a custom domain, so never there. */
+export const devLoginAllowed = (vars: DevLoginVars, url: URL): boolean =>
+  (vars.DEV_LOGIN === '1' && isLocalhost(url)) || isPreviewDeployment(vars, url);
+
+export const devLoginEnabled = (url: URL): boolean => devLoginAllowed(env as unknown as DevLoginVars, url);
+
+export const isPreview = (url: URL): boolean => isPreviewDeployment(env as unknown as DevLoginVars, url);

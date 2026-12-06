@@ -10,6 +10,14 @@
   "assets": { "directory": "./dist", "binding": "ASSETS" },
   "observability": { "enabled": true },
   "routes": [{ "pattern": "vokabeltrainer.levinkeller.de", "custom_domain": true }],
+  // Production only on the custom domain (as before). preview_urls enables
+  // the workers.dev URLs of `wrangler preview` deployments
+  // (<branch>-vokabeltrainer.<subdomain>.workers.dev); takes effect with the
+  // next `npm run deploy`. It also gives production versions workers.dev
+  // version URLs, which still need a Zitadel login (the dev login requires
+  // the previews-only PREVIEW var).
+  "workers_dev": false,
+  "preview_urls": true,
   "vars": {
     "OIDC_ISSUER": "https://id.levinkeller.de",
     // Zitadel app "vokabeltrainer-web" (confidential: OIDC_CLIENT_SECRET + PKCE).
@@ -25,5 +33,26 @@
       "migrations_dir": "migrations"
     }
   ],
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "d48f6292185344e781a89470eff0dfe2" }]
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "d48f6292185344e781a89470eff0dfe2" }],
+  // Preview deployments (`wrangler preview`, Workers Builds on non-production
+  // branches). Vars and bindings are NOT inherited from the top level, so
+  // everything is listed again here, pointing at separate preview resources.
+  // The preview DB is seeded with demo data (npm run deploy:preview).
+  "previews": {
+    "vars": {
+      "OIDC_ISSUER": "https://id.levinkeller.de",
+      "OIDC_CLIENT_ID": "402762012213444705",
+      // Enables the demo login (/auth/dev-login) on preview hostnames only.
+      "PREVIEW": "1"
+    },
+    "d1_databases": [
+      {
+        "binding": "DB",
+        "database_name": "vokabeltrainer-preview",
+        "database_id": "f759365e-cd53-48c2-a77c-5a1ef11bd577",
+        "migrations_dir": "migrations"
+      }
+    ],
+    "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "25fe25efec794a54990ab8f5ff12cf50" }]
+  }
 }
