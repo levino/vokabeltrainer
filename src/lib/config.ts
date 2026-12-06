@@ -31,8 +31,9 @@ export const oidcConfig = (origin: string) => ({
   redirectUri: `${origin}/auth/callback`,
 });
 
+/** Optional allow-list (var or secret ALLOWED_EMAILS); unset = everyone. */
 export const allowedEmails = (): string[] =>
-  (env.ALLOWED_EMAILS ?? '')
+  ((env as unknown as { ALLOWED_EMAILS?: string }).ALLOWED_EMAILS ?? '')
     .split(',')
     .map((s: string) => s.trim().toLowerCase())
     .filter(Boolean);

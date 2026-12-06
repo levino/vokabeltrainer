@@ -51,7 +51,9 @@ await shot('03-consent');
 const [req] = await Promise.all([page.waitForRequest((r) => r.url().startsWith(redirect)), page.click('button[value=allow]').catch(() => {})]);
 const cb = new URL(req.url());
 assert(cb.searchParams.get('state') === 's1', 'consent redirects back with state');
-const tokRes = await fetch(`${BASE}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code: cb.searchParams.get('code'), code_verifier: verifier, client_id: reg.client_id, redirect_uri: redirect }) }); const tok = await tokRes.json().catch(() => ({})); if (!tok.access_token) console.error("token response", tokRes.status, JSON.stringify(tok));
+const tokRes = await fetch(`${BASE}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code: cb.searchParams.get('code'), code_verifier: verifier, client_id: reg.client_id, redirect_uri: redirect }) });
+const tok = await tokRes.json().catch(() => ({}));
+if (!tok.access_token) console.error('token response', tokRes.status, JSON.stringify(tok));
 assert(tok.access_token, 'token endpoint issues an access token');
 
 let rpcId = 0;
