@@ -33,9 +33,10 @@ Familie → Eltern (Zitadel-Accounts), Kinder (ohne eigenen Login), Vokabelliste
 Kind × Wort × Richtung. Datenbank ist **Cloudflare D1** (SQLite) – relational passt hier besser als KV.
 Schema: `migrations/`.
 
-Elternbereich: `/eltern` (Kinder, Listen, Vokabeln einzeln oder per Copy-&-Paste, Zuweisungen,
-Lernstand, schwierige Wörter). Optional mit **Eltern-PIN**, damit die Kinder am Tablet nicht
-hineinkommen.
+Elternbereich: `/eltern` ist **nur lesend** (Kinder, Listen, Vokabeln, Zuweisungen, Lernstand,
+schwierige Wörter, Einstellungen). Anlegen, Ändern und Löschen läuft ausschließlich über Claude mit dem
+MCP-Connector (siehe unten). Vom Web aus wird nur geschrieben, was die Kinder beim Lernen antworten
+(`POST /api/review`), sowie An- und Abmelden.
 
 ## KI / MCP
 

@@ -1,54 +1,47 @@
 ---
-import Flash from '../../components/Flash.astro';
 import Layout from '../../layouts/Layout.astro';
 import { db } from '../../lib/config';
-import { createKid, createList, LANGUAGES, languageName, listKids, listLists } from '../../lib/db';
-import { field, handleForm } from '../../lib/forms';
+import { languageName, listKids, listLists } from '../../lib/db';
 import { schedulers } from '../../lib/srs';
 
+// Read-only overview. All changes are made through Claude via the MCP connector.
 const family = Astro.locals.family!;
-const r = await handleForm(Astro.request, {
-  'create-kid': async (f) => {
-    const kid = await createKid(db(), family.id, { name: field(f, 'name'), emoji: field(f, 'emoji') || undefined });
-    return Astro.redirect(`/eltern/kind/${kid.id}?neu=1`, 303);
-  },
-  'create-list': async (f) => {
-    const l = await createList(db(), family.id, { name: field(f, 'name'), foreign_lang: field(f, 'foreign_lang') });
-    return Astro.redirect(`/eltern/liste/${l.id}`, 303);
-  },
-});
-if (r.response) return r.response;
 const [kids, lists] = await Promise.all([listKids(db(), family.id), listLists(db(), family.id)]);
+const mcpUrl = `${Astro.url.origin}/mcp`;
 ---
 <Layout title="Elternbereich">
   <main>
     <div class="row spread">
       <h1>Elternbereich</h1>
-      <a href="/eltern/familie" class="btn btn-ghost btn-small">⚙️ Familie, PIN & KI-Zugang</a>
+      <a href="/eltern/familie" class="btn btn-ghost btn-small">⚙️ Familie & KI-Zugang</a>
     </div>
-    <Flash ok={r.ok} error={r.error} />
+
+    <div class="card stack">
+      <strong>Änderungen macht Claude für dich</strong>
+      <p class="small">Kinder anlegen, Vokabellisten einspielen, Listen zuweisen und Einstellungen ändern geht über Claude
+        mit dem Vokabeltrainer-Connector. Diese Seite zeigt nur den aktuellen Stand.</p>
+      <p class="small">Connector-URL: <code class="url">{mcpUrl}</code> (<a href="/eltern/familie#ki">so verbindest du ihn</a>)</p>
+      <p class="small muted">Beispiel: „Hier ist ein Foto von Unit 3 – lege daraus die Liste <em>Englisch Unit 3</em> an und weise sie Mia zu.“</p>
+    </div>
 
     <h2>Kinder</h2>
-    <div class="grid">
-      {kids.map((k) => (
-        <a class="card kidcard" href={`/eltern/kind/${k.id}`} style={`border-left: 8px solid ${k.color}`}>
-          <span style="font-size:2.2rem">{k.emoji}</span>
-          <span><strong>{k.name}</strong><br /><span class="small muted">{schedulers[k.algorithm].label}</span></span>
-        </a>
-      ))}
-      <form method="post" class="card stack">
-        <input type="hidden" name="_action" value="create-kid" />
-        <strong>Kind hinzufügen</strong>
-        <div class="row" style="flex-wrap:nowrap">
-          <input name="emoji" placeholder="🦊" style="width:4.2rem; text-align:center" maxlength="8" />
-          <input name="name" placeholder="Vorname" required />
-        </div>
-        <button>Anlegen</button>
-      </form>
-    </div>
+    {kids.length === 0 ? (
+      <div class="card muted">Noch keine Kinder. Bitte in Claude: „Lege das Kind Mia an.“</div>
+    ) : (
+      <div class="grid">
+        {kids.map((k) => (
+          <a class="card kidcard" href={`/eltern/kind/${k.id}`} style={`border-left: 8px solid ${k.color}`}>
+            <span style="font-size:2.2rem">{k.emoji}</span>
+            <span><strong>{k.name}</strong><br /><span class="small muted">{schedulers[k.algorithm].label}</span></span>
+          </a>
+        ))}
+      </div>
+    )}
 
     <h2>Vokabellisten</h2>
-    {lists.length > 0 && (
+    {lists.length === 0 ? (
+      <div class="card muted">Noch keine Vokabellisten. Bitte in Claude: „Lege die Liste Englisch Unit 3 mit diesen Wörtern an …“</div>
+    ) : (
       <div class="card">
         <table>
           <thead><tr><th>Liste</th><th>Sprache</th><th>Wörter</th></tr></thead>
@@ -64,28 +57,9 @@ const [kids, lists] = await Promise.all([listKids(db(), family.id), listLists(db
         </table>
       </div>
     )}
-    <form method="post" class="card" style="margin-top:1rem">
-      <input type="hidden" name="_action" value="create-list" />
-      <div class="form-grid">
-        <div><label for="ln">Neue Liste</label><input id="ln" name="name" placeholder="z. B. Englisch Unit 3" required /></div>
-        <div>
-          <label for="fl">Fremdsprache</label>
-          <select id="fl" name="foreign_lang">
-            {Object.entries(LANGUAGES).filter(([c]) => c !== 'de').map(([c, n]) => <option value={c}>{n}</option>)}
-          </select>
-        </div>
-        <div><button>Liste anlegen</button></div>
-      </div>
-    </form>
-
-    <h2>Vokabeln per KI einspielen</h2>
-    <div class="card small">
-      <p>Am schnellsten geht's mit Claude: Foto der Vokabelseite aus dem Schulbuch hochladen und schreiben
-      „Lege daraus die Liste <em>Englisch Unit 3</em> an und weise sie Mia zu“. Wie man den Vokabeltrainer
-      als Connector verbindet, steht unter <a href="/eltern/familie#ki">Familie & KI-Zugang</a>.</p>
-    </div>
   </main>
 </Layout>
 <style>
   .kidcard { display: flex; gap: 0.8rem; align-items: center; text-decoration: none; color: var(--ink); }
+  .url { padding: 0.2rem 0.5rem; background: #f3f4f6; border-radius: 6px; user-select: all; word-break: break-all; }
 </style>

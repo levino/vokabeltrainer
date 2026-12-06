@@ -25,41 +25,83 @@ await shot('01-login');
 await page.goto(`${BASE}/auth/dev-login?as=e2e-${run}&next=/eltern`);
 assert(page.url().endsWith('/eltern'), 'dev login lands in the parent area');
 
-// Kid and list
-await page.fill('input[name=emoji]', '🐼');
-await page.fill('form:has(input[value=create-kid]) input[name=name]', `Mia${run}`);
-await page.click('form:has(input[value=create-kid]) button');
-assert(await page.isVisible(`text=Mia${run} ist angelegt`), 'kid created');
-await page.goto(`${BASE}/eltern`);
-await page.fill('#ln', `Englisch Unit 1 ${run}`);
-await page.selectOption('#fl', 'en');
-await page.click('form:has(input[value=create-list]) button');
-assert(page.url().includes('/eltern/liste/'), 'list created');
-await page.fill('#f', 'the dog');
-await page.fill('#n', 'der Hund');
-await page.click('form#add button');
-await page.click('summary');
-await page.fill('textarea[name=lines]', 'the cat = die Katze\nto run ; rennen; I run fast.\nthe house - das Haus');
-await page.click('form:has(input[value=bulk]) button');
-assert(await page.isVisible('text=3 Wörter hinzugefügt'), 'bulk paste adds 3 words');
-assert((await page.locator('tbody tr').count()) === 4, 'list shows 4 words');
-await shot('03-list');
+// Fresh family: the read-only parent area points to Claude for setup.
+assert(await page.isVisible('text=Noch keine Kinder'), 'empty parent area shows the kids empty state');
+assert(await page.isVisible('text=Lege das Kind Mia an'), 'empty state points to Claude/MCP');
+assert(await page.isVisible(`text=${BASE}/mcp`), 'parent area shows the MCP connector URL');
+await shot('02-parent-empty');
 
-// Assign to kid
-await page.goto(`${BASE}/eltern`);
-await page.click(`a.kidcard:has-text("Mia${run}")`);
-await page.selectOption('#ad', 'to_native');
-await page.click('form:has(input[value=assign]) button');
-assert(await page.isVisible('text=zugewiesen'), 'list assigned');
-await page.click('label.method:has-text("FSRS")');
-await page.click('form:has(input[value=save]) button');
-assert(await page.isVisible('text=Gespeichert'), 'method switched to FSRS');
-await shot('04-kid-settings');
+// MCP without a token is rejected with a pointer to the OAuth metadata.
+const anon = await fetch(`${BASE}/mcp`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+});
+assert(anon.status === 401, `unauthenticated MCP request is rejected (${anon.status})`);
+assert((anon.headers.get('www-authenticate') ?? '').includes('resource_metadata'), 'www-authenticate names resource_metadata');
+
+// MCP OAuth: dynamic registration, consent in the browser, PKCE token.
+const redirect = 'http://localhost:9/callback';
+const reg = await (await fetch(`${BASE}/oauth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'E2E', redirect_uris: [redirect] }) })).json();
+assert(reg.client_id, 'dynamic client registration returns a client_id');
+const verifier = randomBytes(40).toString('base64url');
+const challenge = createHash('sha256').update(verifier).digest('base64url');
+await page.goto(`${BASE}/oauth/authorize?${new URLSearchParams({ client_id: reg.client_id, redirect_uri: redirect, response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256', state: 's1' })}`);
+await shot('03-consent');
+const [req] = await Promise.all([page.waitForRequest((r) => r.url().startsWith(redirect)), page.click('button[value=allow]').catch(() => {})]);
+const cb = new URL(req.url());
+assert(cb.searchParams.get('state') === 's1', 'consent redirects back with state');
+const tok = await (await fetch(`${BASE}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code: cb.searchParams.get('code'), code_verifier: verifier, client_id: reg.client_id, redirect_uri: redirect }) })).json();
+assert(tok.access_token, 'token endpoint issues an access token');
+
+let rpcId = 0;
+const rpc = async (method, params) => {
+  const res = await fetch(`${BASE}/mcp`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${tok.access_token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params }),
+  });
+  const body = await res.text();
+  if (!res.ok) throw new Error(`✗ MCP ${method} → HTTP ${res.status}: ${body}`);
+  // JSON mode normally; tolerate an SSE-framed answer as well.
+  if ((res.headers.get('content-type') ?? '').includes('text/event-stream')) {
+    const data = body.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).filter(Boolean).at(-1);
+    return JSON.parse(data);
+  }
+  return JSON.parse(body);
+};
+const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } });
+assert(init.result?.serverInfo, 'MCP initialize answers with serverInfo');
+const call = async (name, args) => {
+  const r = await rpc('tools/call', { name, arguments: args });
+  const text = r.result?.content?.map((c) => c.text).join('\n') ?? JSON.stringify(r.error);
+  if (!r.result || r.result.isError) throw new Error(`✗ MCP tool ${name} failed: ${text}`);
+  return text;
+};
+
+// Setup via MCP (the web UI is read-only).
+const kidName = `Mia${run}`;
+const listName = `Englisch Unit 1 ${run}`;
+assert((await call('create_kid', { name: kidName, emoji: '🐼' })).includes(kidName), 'MCP create_kid');
+assert((await call('create_list', { name: listName, foreign_lang: 'en' })).includes(listName), 'MCP create_list');
+const added = await call('add_vocab', {
+  list: listName,
+  items: [
+    { foreign: 'the dog', native: 'der Hund' },
+    { foreign: 'the cat', native: 'die Katze' },
+    { foreign: 'to run', native: 'rennen', example: 'I run fast.' },
+    { foreign: 'the house', native: 'das Haus' },
+  ],
+});
+assert(added.includes('4 Wörter'), `MCP add_vocab adds 4 words (${added})`);
+await call('assign_list', { kid: kidName, list: listName, direction: 'to_native' });
+assert(true, 'MCP assign_list (to_native)');
+assert((await call('update_kid', { kid: kidName, algorithm: 'fsrs' })).includes('FSRS'), 'MCP update_kid switches to FSRS');
 
 // Kid view
 await page.goto(`${BASE}/`);
 await shot('05-kid-picker');
-await page.click(`a.kid:has-text("Mia${run}")`);
+await page.click(`a.kid:has-text("${kidName}")`);
 assert(await page.isVisible('text=4 Karten warten'), 'kid home shows 4 waiting cards');
 await shot('06-kid-home');
 await page.click('a.go');
@@ -82,44 +124,48 @@ await page.waitForFunction(() => localStorage.getItem('vt-outbox') === '[]', nul
 assert(true, 'all answers were sent to the server');
 
 await page.goto(`${BASE}/`);
-await page.click(`a.kid:has-text("Mia${run}")`);
+await page.click(`a.kid:has-text("${kidName}")`);
 assert(await page.isVisible('text=Für heute ist alles geschafft'), 'nothing left today');
 await page.click('a:has-text("Pauken (alle Wörter)")');
 await page.waitForSelector('#prompt');
 assert((await page.textContent('#counter')).trim() === '0 / 4', 'cram session contains all 4 words');
 
-// Parent PIN
-await page.goto(`${BASE}/eltern/familie`);
-await page.fill('#pin', '4711');
-await page.click('form:has(input[value=pin]) button');
-await page.click('text=Elternbereich jetzt sperren');
+// Read-only parent area reflects what Claude set up and the kid learned.
+const noForms = async (what) => {
+  const forms = await page.locator('form:not([action="/auth/logout"])').count();
+  assert(forms === 0, `${what} has no forms (read-only)`);
+};
 await page.goto(`${BASE}/eltern`);
-assert(page.url().includes('/eltern/pin'), 'parent area locked behind PIN');
-await page.fill('input[name=pin]', '0000');
-await page.click('button');
-assert(await page.isVisible('text=Falsche PIN'), 'wrong PIN rejected');
-await page.fill('input[name=pin]', '4711');
-await page.click('button');
-assert(page.url().endsWith('/eltern'), 'right PIN opens the parent area');
+assert(await page.isVisible(`a.kidcard:has-text("${kidName}")`), '/eltern lists the kid');
+assert(await page.isVisible(`a:has-text("${listName}")`), '/eltern lists the list');
+await noForms('/eltern');
+await shot('10-parent-overview');
+await page.click(`a.kidcard:has-text("${kidName}")`);
+assert(page.url().includes('/eltern/kind/'), 'kid detail page opens');
+assert(await page.isVisible(`td:has-text("${listName}")`), 'kid page shows the assigned list');
+assert(await page.isVisible('td:has-text("4/4")'), 'kid page shows 4/4 cards seen');
+assert(await page.isVisible('text=Fremdsprache → Deutsch'), 'kid page shows the direction');
+assert(await page.isVisible('text=Lernmethode: FSRS'), 'kid page shows the method');
+await noForms('kid page');
+await shot('11-kid-progress');
+await page.click(`a:has-text("${listName}")`);
+assert(page.url().includes('/eltern/liste/'), 'list detail page opens');
+assert((await page.locator('tbody tr').count()) === 4, 'list page shows 4 words');
+assert(await page.isVisible('text=I run fast.'), 'list page shows the example sentence');
+assert(await page.isVisible(`a:has-text("${kidName}")`), 'list page shows which kid learns it');
+await noForms('list page');
+await shot('12-list');
+await page.goto(`${BASE}/eltern/familie`);
+assert(await page.isVisible(`text=claude mcp add --transport http vokabeln ${BASE}/mcp`), 'family page shows MCP instructions');
+assert((await page.locator('form[action="/auth/logout"]').count()) === 1, 'family page keeps the logout button');
+await noForms('family page');
+const pin = await page.request.get(`${BASE}/eltern/pin`, { maxRedirects: 0 });
+assert(pin.status() === 404, `PIN page is gone (${pin.status()})`);
 
-// MCP: dynamic registration, consent in the browser, PKCE token, tool call.
-const redirect = 'http://localhost:9/callback';
-const reg = await (await fetch(`${BASE}/oauth/register`, { method: 'POST', body: JSON.stringify({ client_name: 'E2E', redirect_uris: [redirect] }) })).json();
-const verifier = randomBytes(40).toString('base64url');
-const challenge = createHash('sha256').update(verifier).digest('base64url');
-await page.goto(`${BASE}/oauth/authorize?${new URLSearchParams({ client_id: reg.client_id, redirect_uri: redirect, response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256', state: 's1' })}`);
-await shot('10-consent');
-const [req] = await Promise.all([page.waitForRequest((r) => r.url().startsWith(redirect)), page.click('button[value=allow]').catch(() => {})]);
-const cb = new URL(req.url());
-assert(cb.searchParams.get('state') === 's1', 'consent redirects back with state');
-const tok = await (await fetch(`${BASE}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code: cb.searchParams.get('code'), code_verifier: verifier, client_id: reg.client_id, redirect_uri: redirect }) })).json();
-assert(tok.access_token, 'token endpoint issues an access token');
-const rpc = async (method, params) =>
-  (await fetch(`${BASE}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${tok.access_token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json();
-const overview = await rpc('tools/call', { name: 'overview', arguments: {} });
-assert(overview.result.content[0].text.includes(`Mia${run}`), 'MCP overview sees the kid created in the UI');
-const prog = await rpc('tools/call', { name: 'kid_progress', arguments: { kid: `Mia${run}` } });
-assert(prog.result.content[0].text.includes('4/4 Karten gesehen'), 'MCP progress reflects the learning session');
+const overview = await call('overview', {});
+assert(overview.includes(kidName), 'MCP overview sees the kid');
+const prog = await call('kid_progress', { kid: kidName });
+assert(prog.includes('4/4 Karten gesehen'), 'MCP progress reflects the learning session');
 
 await browser.close();
 console.log('All e2e checks passed.');

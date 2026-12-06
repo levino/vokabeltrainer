@@ -24,7 +24,9 @@ export const handleMcp = async (request: Request, db: D1Database, userId: string
 
 /** The OAuth provider calls this only with a valid access token. */
 export const mcpHandler = {
-  fetch(request: Request, env: Env, ctx: ExecutionContext & { props?: McpProps }) {
-    return handleMcp(request, env.DB, ctx.props!.userId);
+  fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const props = ctx.props as McpProps | undefined;
+    if (!props?.userId) return new Response('Unauthorized', { status: 401 });
+    return handleMcp(request, env.DB, props.userId);
   },
 };

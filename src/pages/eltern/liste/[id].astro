@@ -1,14 +1,10 @@
 ---
 import type { List } from '../../../lib/db';
-import Flash from '../../../components/Flash.astro';
 import Layout from '../../../layouts/Layout.astro';
 import { db } from '../../../lib/config';
-import {
-  addVocab, deleteList, deleteVocab, findList, LANGUAGES, languageName, listVocab,
-  parseVocabLines, updateList, updateVocab, UserError,
-} from '../../../lib/db';
-import { field, handleForm } from '../../../lib/forms';
+import { findList, languageName, listAssignments, listVocab, UserError } from '../../../lib/db';
 
+// Read-only. Words are added and edited through Claude (MCP).
 const family = Astro.locals.family!;
 let list: List;
 try {
@@ -17,117 +13,52 @@ try {
   if (e instanceof UserError) return Astro.redirect('/eltern');
   throw e;
 }
-const r = await handleForm(Astro.request, {
-  add: async (f) => {
-    const { added, skipped } = await addVocab(db(), list!, [
-      { foreign: field(f, 'foreign'), native: field(f, 'native'), example: field(f, 'example') },
-    ]);
-    return added.length ? `„${added[0].foreign_text}“ hinzugefügt.` : `„${skipped[0].foreign}“ gibt es schon.`;
-  },
-  bulk: async (f) => {
-    const { added, skipped } = await addVocab(db(), list!, parseVocabLines(field(f, 'lines')));
-    return `${added.length} Wörter hinzugefügt${skipped.length ? `, ${skipped.length} Dubletten übersprungen` : ''}.`;
-  },
-  edit: async (f) => {
-    await updateVocab(db(), family.id, field(f, 'id'), {
-      foreign: field(f, 'foreign'),
-      native: field(f, 'native'),
-      example: field(f, 'example'),
-      notes: field(f, 'notes'),
-    });
-    return 'Gespeichert.';
-  },
-  remove: async (f) => {
-    const [v] = await deleteVocab(db(), family.id, [field(f, 'id')]);
-    return `„${v.foreign_text}“ gelöscht.`;
-  },
-  rename: async (f) => {
-    list = await updateList(db(), list!, { name: field(f, 'name'), foreign_lang: field(f, 'foreign_lang') });
-    return 'Gespeichert.';
-  },
-  delete: async (f) => {
-    if (field(f, 'confirm') !== 'löschen') throw new UserError('Zum Löschen bitte „löschen“ eintippen.');
-    await deleteList(db(), list!);
-    return Astro.redirect('/eltern', 303);
-  },
-});
-if (r.response) return r.response;
-const words = await listVocab(db(), list.id);
-const editing = Astro.url.searchParams.get('edit');
+const [words, learners] = await Promise.all([listVocab(db(), list.id), listAssignments(db(), list.id)]);
+const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fremdsprache', both: 'Beide Richtungen' };
 ---
 <Layout title={list.name} back={{ href: '/eltern', label: 'Elternbereich' }}>
   <main>
     <h1>{list.name} <span class="pill">{languageName(list.foreign_lang)} → {languageName(list.native_lang)}</span></h1>
-    <Flash ok={r.ok} error={r.error} />
 
-    <form method="post" class="card" id="add">
-      <input type="hidden" name="_action" value="add" />
-      <div class="form-grid">
-        <div><label for="f">{languageName(list.foreign_lang)}</label><input id="f" name="foreign" required autofocus autocomplete="off" autocapitalize="off" /></div>
-        <div><label for="n">{languageName(list.native_lang)}</label><input id="n" name="native" required autocomplete="off" /></div>
-        <div><label for="x">Beispielsatz (optional)</label><input id="x" name="example" autocomplete="off" /></div>
-        <div><button>+ Hinzufügen</button></div>
-      </div>
-    </form>
-
-    <details class="card" style="margin-top:1rem">
-      <summary><strong>Viele Wörter auf einmal einfügen</strong></summary>
-      <form method="post" class="stack" style="margin-top:.8rem">
-        <input type="hidden" name="_action" value="bulk" />
-        <p class="small muted">Eine Vokabel pro Zeile: <code>Fremdwort = Übersetzung</code> (auch <code>;</code>, Tabulator oder <code> - </code> als Trenner; optional dritte Spalte = Beispielsatz). Ideal zum Einfügen aus einer Tabelle.</p>
-        <textarea name="lines" placeholder={'the dog = der Hund\nto go = gehen; I go to school.'}></textarea>
-        <button>Alle hinzufügen</button>
-      </form>
-    </details>
+    <h2>Wer lernt diese Liste?</h2>
+    <div class="card">
+      {learners.length === 0 ? (
+        <p class="muted">Noch keinem Kind zugewiesen. Bitte in Claude: „Weise Mia die Liste {list.name} zu.“</p>
+      ) : (
+        <ul class="learners">
+          {learners.map((a) => (
+            <li>
+              <a href={`/eltern/kind/${a.kid_id}`}>{a.emoji} {a.name}</a>
+              <span class="small muted"> · {DIR[a.direction]}</span>
+              {!a.active && <span class="pill" style="margin-left:.4rem">pausiert</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
 
     <h2>{words.length} Wörter</h2>
-    {words.length > 0 && (
+    {words.length === 0 ? (
+      <div class="card muted">Noch keine Wörter. Bitte in Claude: „Füge der Liste {list.name} diese Vokabeln hinzu: …“</div>
+    ) : (
       <div class="card">
         <table>
-          <thead><tr><th>{languageName(list.foreign_lang)}</th><th>{languageName(list.native_lang)}</th><th>Beispiel / Hinweis</th><th></th></tr></thead>
+          <thead><tr><th>{languageName(list.foreign_lang)}</th><th>{languageName(list.native_lang)}</th><th>Beispiel / Hinweis</th></tr></thead>
           <tbody>
-            {words.map((w) => editing === w.id ? (
-              <tr>
-                <td colspan="4">
-                  <form method="post" class="form-grid" action={`/eltern/liste/${list.id}`}>
-                    <input type="hidden" name="_action" value="edit" /><input type="hidden" name="id" value={w.id} />
-                    <input name="foreign" value={w.foreign_text} required />
-                    <input name="native" value={w.native_text} required />
-                    <input name="example" value={w.example ?? ''} placeholder="Beispielsatz" />
-                    <input name="notes" value={w.notes ?? ''} placeholder="Hinweis" />
-                    <div class="row"><button class="btn-small">Speichern</button><a href={`/eltern/liste/${list.id}`} class="small">Abbrechen</a></div>
-                  </form>
-                </td>
-              </tr>
-            ) : (
+            {words.map((w) => (
               <tr>
                 <td><strong>{w.foreign_text}</strong></td>
                 <td>{w.native_text}</td>
                 <td class="small muted">{[w.example, w.notes].filter(Boolean).join(' · ')}</td>
-                <td class="row" style="justify-content:flex-end; flex-wrap:nowrap">
-                  <a class="btn btn-ghost btn-small" href={`?edit=${w.id}`}>✏️</a>
-                  <form method="post"><input type="hidden" name="_action" value="remove" /><input type="hidden" name="id" value={w.id} />
-                    <button class="btn-ghost btn-small" aria-label="Löschen">🗑️</button></form>
-                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
     )}
-
-    <h2>Liste bearbeiten</h2>
-    <form method="post" class="card form-grid">
-      <input type="hidden" name="_action" value="rename" />
-      <div><label for="ln">Name</label><input id="ln" name="name" value={list.name} required /></div>
-      <div><label for="fl">Fremdsprache</label>
-        <select id="fl" name="foreign_lang">{Object.entries(LANGUAGES).map(([c, n]) => <option value={c} selected={c === list.foreign_lang}>{n}</option>)}</select></div>
-      <div><button>Speichern</button></div>
-    </form>
-    <form method="post" class="card row" style="margin-top:1rem">
-      <input type="hidden" name="_action" value="delete" />
-      <input name="confirm" placeholder="„löschen“ eintippen" style="max-width:14rem" />
-      <button class="btn-danger">Liste mit allen Wörtern löschen</button>
-    </form>
+    <p class="small muted">Wörter ändern, Liste umbenennen oder löschen geht über Claude mit dem Vokabeltrainer-Connector.</p>
   </main>
 </Layout>
+<style>
+  .learners { margin: 0; padding-left: 1.2rem; }
+</style>

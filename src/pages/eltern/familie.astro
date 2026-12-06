@@ -1,48 +1,20 @@
 ---
-import Flash from '../../components/Flash.astro';
 import Layout from '../../layouts/Layout.astro';
-import { lockParent } from '../../lib/auth/session';
 import { db } from '../../lib/config';
-import { familyParents, inviteParent, updateFamily } from '../../lib/db';
-import { field, handleForm } from '../../lib/forms';
+import { familyParents } from '../../lib/db';
 
+// Read-only. Family name and invitations are changed through Claude (MCP).
 const family = Astro.locals.family!;
 const user = Astro.locals.user!;
-const r = await handleForm(Astro.request, {
-  name: async (f) => {
-    await updateFamily(db(), family.id, { name: field(f, 'name') });
-    return 'Gespeichert.';
-  },
-  pin: async (f) => {
-    const pin = field(f, 'pin');
-    await updateFamily(db(), family.id, { parent_pin: pin || null });
-    return pin ? 'PIN gesetzt. Der Elternbereich ist jetzt geschützt.' : 'PIN entfernt.';
-  },
-  invite: async (f) => {
-    const res = await inviteParent(db(), family.id, field(f, 'email'));
-    return res === 'added' ? 'Hinzugefügt.' : 'Eingeladen – die Person wird beim ersten Login automatisch zugeordnet.';
-  },
-  lock: async () => {
-    lockParent(Astro.cookies);
-    return Astro.redirect('/', 303);
-  },
-});
-if (r.response) return r.response;
-const current = { ...family, ...(await db().prepare('SELECT name, parent_pin FROM families WHERE id = ?').bind(family.id).first<{ name: string; parent_pin: string | null }>()) };
 const parents = await familyParents(db(), family.id);
 const mcpUrl = `${Astro.url.origin}/mcp`;
 ---
 <Layout title="Familie" back={{ href: '/eltern', label: 'Elternbereich' }}>
   <main>
-    <h1>Familie & Zugang</h1>
-    <Flash ok={r.ok} error={r.error} />
+    <h1>Familie & KI-Zugang</h1>
 
     <h2>Familie</h2>
-    <form method="post" class="card form-grid">
-      <input type="hidden" name="_action" value="name" />
-      <div><label for="fn">Name</label><input id="fn" name="name" value={current.name} required /></div>
-      <div><button>Speichern</button></div>
-    </form>
+    <div class="card"><strong>{family.name}</strong></div>
 
     <h2>Eltern</h2>
     <div class="card stack">
@@ -50,33 +22,16 @@ const mcpUrl = `${Astro.url.origin}/mcp`;
         {parents.members.map((p) => <li>{p.name ?? p.email}{p.email && p.name && <span class="muted small"> · {p.email}</span>}{p.id === user.id && ' (du)'}</li>)}
         {parents.invites.map((e) => <li class="muted">{e} – eingeladen</li>)}
       </ul>
-      <form method="post" class="form-grid">
-        <input type="hidden" name="_action" value="invite" />
-        <div><label for="em">Weiteres Elternteil einladen</label><input id="em" name="email" type="email" placeholder="E-Mail bei id.levinkeller.de" required /></div>
-        <div><button>Einladen</button></div>
-      </form>
+      <p class="small muted">Weiteres Elternteil einladen: in Claude „Lade papa@example.org in unsere Familie ein.“</p>
     </div>
-
-    <h2>Eltern-PIN fürs Tablet</h2>
-    <form method="post" class="card stack">
-      <input type="hidden" name="_action" value="pin" />
-      <p class="small muted">Mit PIN kommen die Kinder nicht versehentlich in den Elternbereich. {current.parent_pin ? 'Eine PIN ist gesetzt.' : 'Zurzeit ist keine PIN gesetzt.'} Leer lassen und speichern entfernt die PIN.</p>
-      <div class="form-grid">
-        <div><label for="pin">Neue PIN (4–8 Ziffern)</label><input id="pin" name="pin" inputmode="numeric" pattern="[0-9]{4,8}" autocomplete="off" /></div>
-        <div><button>PIN speichern</button></div>
-      </div>
-    </form>
-    {current.parent_pin && (
-      <form method="post" style="margin-top:.6rem"><input type="hidden" name="_action" value="lock" /><button class="btn-ghost btn-small">🔒 Elternbereich jetzt sperren</button></form>
-    )}
 
     <h2 id="ki">KI-Zugang (MCP)</h2>
     <div class="card stack">
-      <p>Vokabeln, Kinder und Zuweisungen lassen sich über Claude (oder jeden anderen MCP-Client) pflegen.
+      <p>Kinder, Vokabellisten, Zuweisungen und Einstellungen pflegst du über Claude (oder jeden anderen MCP-Client).
         In Claude unter <strong>Einstellungen → Connectors → Benutzerdefinierten Connector hinzufügen</strong> diese URL eintragen:</p>
       <p><code class="url">{mcpUrl}</code></p>
-      <p class="small muted">Beim Verbinden öffnet sich ein Fenster, in dem du den Zugriff erlaubst. Danach z. B.: „Hier ist ein Foto von Unit 4 – lege die Liste an und weise sie Mia zu.“
-        Claude Code: <code>claude mcp add --transport http vokabeln {mcpUrl}</code></p>
+      <p class="small muted">Beim Verbinden öffnet sich ein Fenster, in dem du den Zugriff erlaubst. Danach z. B.: „Hier ist ein Foto von Unit 4 – lege die Liste an und weise sie Mia zu.“</p>
+      <p class="small muted">Claude Code: <code>claude mcp add --transport http vokabeln {mcpUrl}</code></p>
     </div>
 
     <h2>Abmelden</h2>
