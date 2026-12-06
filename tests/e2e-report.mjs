@@ -75,6 +75,10 @@ assert(kidId, 'setup via MCP');
 
 // ── on the card: the button appears once learn.ts announces the card (vt:card)
 await page.goto(`${BASE}/k/${kidId}/lernen?modus=schriftlich`);
+// The round opens with a start screen (no card yet, so no button); start it.
+await page.waitForSelector('#session-data[data-vt-init]', { state: 'attached' });
+assert(await page.isHidden('#report-open'), 'no "Problem melden" button on the start screen');
+await page.click('#start');
 await page.waitForSelector('#report-open', { state: 'visible' });
 assert(true, '"Problem melden" button is shown on the card');
 await page.click('#reveal');
@@ -131,6 +135,29 @@ await page.waitForFunction(() => JSON.parse(localStorage.getItem('vt-report-outb
 list = await call('list_problem_reports');
 assert(list.includes(`offline ${run}`), 'queued report delivered after reconnect');
 assert(/offline [0-9a-f]+\n\s+Nachstellen: Kein Kontext mitgeschickt\.\n\s+Kontext: nicht mitgeschickt/.test(list), 'no context without consent');
+
+// ── oral round: a voice note borrows the microphone; the round listens again afterwards
+await page.goto(`${BASE}/k/${kidId}/lernen?modus=muendlich`);
+await page.waitForSelector('#session-data[data-vt-init]', { state: 'attached' });
+await page.click('#start');
+const listening = () => page.waitForFunction(() => document.getElementById('rec-dot')?.classList.contains('on'), null, { timeout: 8000 });
+await listening();
+await page.click('#report-open');
+await page.waitForSelector('#report-sheet[open]');
+await page.click('#report-mic');
+await page.waitForSelector('#report-mic.on');
+await page.waitForTimeout(1200);
+await page.locator('#report-mic.on').click({ force: true, timeout: 1000 }).catch(() => {});
+await page.waitForFunction(() => !document.getElementById('report-mic')?.classList.contains('on'), null, { timeout: 35000 });
+await page.click('#report-cancel');
+await page.waitForSelector('#report-sheet', { state: 'hidden', timeout: 5000 });
+await listening();
+assert((await page.evaluate(() => window.__vtMic().tracks.filter((t) => t === 'live').length)) === 1, 'the microphone stream is still open (one live track)');
+await page.waitForTimeout(900); // the fake microphone beeps: something to hear
+await page.click('#record');
+await page.waitForFunction(() => !document.getElementById('verdict')?.hidden || document.getElementById('counter')?.textContent?.trim().startsWith('1 /'), null, { timeout: 10000 });
+// Without a new recording the cancelled clip would be empty ("Ich habe nichts gehört").
+assert(!(await page.isVisible('text=Ich habe nichts gehört')), 'the round listens again after the sheet is closed by a tap: the answer is checked');
 
 const id = /• (\S+) ·/.exec(list)?.[1];
 assert((await call('resolve_problem_report', { id, note: 'e2e' })).includes('erledigt'), 'resolve via MCP');

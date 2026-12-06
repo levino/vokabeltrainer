@@ -36,6 +36,14 @@
  * On submit the script adds pageUrl, appBuild (build id), userAgent and at
  * (timestamp). Everything except kidId is sent only if the kid answers "Ja"
  * to "Sollen wir die Infos zu dieser Vokabel mitschicken?".
+ *
+ * ─── Event: `vt:report-closed` ───────────────────────────────────────────────
+ * Dispatched on the document once per close of the sheet, detail
+ * { micUsed, gesture } (type ReportClosed). A voice note cancels the page's
+ * own recording; if the microphone was not open before, it is released again.
+ * learn.ts then listens again – at once if the stream is still open or the
+ * sheet was closed by a tap (the event is dispatched inside that tap, so the
+ * mic may be opened), otherwise after a tap on "🎤 Zuhören".
  */
 ---
 <button type="button" id="report-open" class="report-open" hidden aria-haspopup="dialog" title="Problem melden">⚑ Problem melden</button>

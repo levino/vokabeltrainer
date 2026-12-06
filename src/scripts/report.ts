@@ -1,5 +1,5 @@
 import { audioUrl, voiceFor } from '../lib/voices';
-import { MicError, micSupported, type Recording, releaseMic, startRecording } from './recorder';
+import { MicError, micOpen, micSupported, type Recording, releaseMic, startRecording } from './recorder';
 
 /** "Problem melden" sheet (src/components/ReportProblem.astro, which
  * documents the `vt:card` event contract). Sends to POST /api/reports; when
@@ -42,6 +42,17 @@ export interface CardContext {
 }
 
 export const CARD_EVENT = 'vt:card';
+/** Fired on the document when the sheet closes (see ReportProblem.astro). */
+export const REPORT_CLOSED_EVENT = 'vt:report-closed';
+/** `detail` of the `vt:report-closed` event. */
+export interface ReportClosed {
+  /** The sheet recorded a voice note: a recording of the page was cancelled
+   * and the microphone may have been released (micOpen() tells). */
+  micUsed: boolean;
+  /** Closed by a tap (Abbrechen / backdrop): the listener runs inside the
+   * user gesture and may open the microphone again (iOS Safari needs that). */
+  gesture: boolean;
+}
 const OUTBOX = 'vt-report-outbox';
 /** A voice note may be longer than a one-word answer. */
 const VOICE_LIMITS = { maxMs: 30_000, pauseMs: 3500, noSpeechMs: 8000 };
@@ -187,6 +198,12 @@ export const setupReport = () => {
   let recording: Recording | null = null;
   let sending = false;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** A voice note was started while the sheet was open. */
+  let micUsed = false;
+  /** The microphone was already open (oral round) before the voice note: keep it open. */
+  let micWasOpen = false;
+  /** The close has been handled (cleanup + event) since the sheet opened. */
+  let closed = true;
 
   const onCard = (e: Event) => {
     card = (e as CustomEvent<CardContext | null>).detail ?? null;
@@ -232,20 +249,35 @@ export const setupReport = () => {
     ctx = card ? structuredClone(card) : null;
     clearTimeout(closeTimer);
     reset();
+    micUsed = false;
+    closed = false;
     sheet.showModal();
   };
 
-  const cleanup = () => {
+  /** Runs once per close, synchronously inside the tap if there was one, so a
+   * learning round can open the microphone again in the same user gesture. */
+  const onClosed = (gesture: boolean) => {
+    if (closed) return;
+    closed = true;
     recording?.stop();
     recording = null;
-    releaseMic();
     clearTimeout(closeTimer);
+    // Only give the mic back if the voice note opened it; an oral round keeps its stream.
+    if (micUsed && !micWasOpen) releaseMic();
+    document.dispatchEvent(new CustomEvent<ReportClosed>(REPORT_CLOSED_EVENT, { detail: { micUsed, gesture } }));
+  };
+  const closeSheet = (gesture: boolean) => {
+    if (!sheet.open) return;
+    onClosed(gesture);
+    sheet.close();
   };
 
   const toggleRecording = async () => {
     if (recording) return recording.stop();
     errorBox.hidden = true;
     let rec: Recording;
+    if (!micUsed) micWasOpen = micOpen();
+    micUsed = true;
     try {
       rec = await startRecording((l) => level.firstElementChild?.setAttribute('style', `width:${Math.min(100, l * 600)}%`), VOICE_LIMITS);
     } catch (e) {
@@ -277,7 +309,7 @@ export const setupReport = () => {
     thanksText.textContent = msg;
     main.hidden = true;
     thanks.hidden = false;
-    closeTimer = setTimeout(() => sheet.open && sheet.close(), 2200);
+    closeTimer = setTimeout(() => closeSheet(false), 2200);
   };
 
   const send = async () => {
@@ -328,15 +360,16 @@ export const setupReport = () => {
   );
   mic.addEventListener('click', () => void toggleRecording());
   sendBtn.addEventListener('click', () => void send());
-  $('report-cancel')!.addEventListener('click', () => sheet.close());
-  sheet.addEventListener('close', cleanup);
+  $('report-cancel')!.addEventListener('click', () => closeSheet(true));
+  // Any other close (Escape, page left): no user gesture to rely on.
+  sheet.addEventListener('close', () => onClosed(false));
   // The learning screen listens for Space/Enter/1/2 on the document: typing here must not grade the card.
   sheet.addEventListener('keydown', (e) => e.stopPropagation());
   // Tap on the backdrop closes the sheet.
   sheet.addEventListener('click', (e) => {
     if (e.target !== sheet) return;
     const r = sheet.getBoundingClientRect();
-    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) sheet.close();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSheet(true);
   });
 
   void flushReports();
@@ -346,6 +379,6 @@ export const setupReport = () => {
   return () => {
     document.removeEventListener(CARD_EVENT, onCard);
     window.removeEventListener('online', onOnline);
-    if (sheet.open) sheet.close();
+    closeSheet(false);
   };
 };

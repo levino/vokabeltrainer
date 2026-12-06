@@ -316,8 +316,7 @@ export const weakPhonemes = (p: Pronunciation) =>
 
 // ─────────────────────────────────── decision ───────────────────────────────────
 
-/** Below these the pronunciation counts as weak (Azure HundredMark scale). */
-export const WEAK_WORD = 60;
+/** Below this the pronunciation counts as weak (Azure HundredMark scale). */
 export const WEAK_OVERALL = 70;
 
 export interface SpokenVerdict {
