@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 import { exchangeCode } from '../../lib/auth/oidc';
-import { OIDC_STATE_COOKIE, safeNext, setSession } from '../../lib/auth/session';
+import { OIDC_STATE_COOKIE, readSession, safeNext, setSession } from '../../lib/auth/session';
 import { allowedEmails, db, oidcConfig, sessionSecret } from '../../lib/config';
 import { verifyJwt } from '../../lib/crypto';
 import { upsertUserFromOidc } from '../../lib/db';
@@ -19,7 +19,16 @@ export const GET: APIRoute = async ({ url, cookies, redirect }) => {
   const code = url.searchParams.get('code');
   if (!code) return fail('Kein code.');
 
-  const info = await exchangeCode(oidcConfig(url.origin), code, String(st.verifier));
+  let info;
+  try {
+    info = await exchangeCode(oidcConfig(url.origin), code, String(st.verifier));
+  } catch (e) {
+    // A duplicate callback (the same one-time code sent twice) fails at the
+    // token endpoint although the first one already logged the user in.
+    if (await readSession(cookies, await sessionSecret())) return redirect(safeNext(String(st.next)), 302);
+    console.error(e);
+    return fail('Der Anmeldeserver hat den Code nicht angenommen. Bitte noch einmal anmelden.', 502);
+  }
   const allow = allowedEmails();
   if (allow.length && !(info.email && allow.includes(info.email.toLowerCase())))
     return fail(`${info.email ?? 'Dieses Konto'} ist für den Vokabeltrainer nicht freigeschaltet.`, 403);

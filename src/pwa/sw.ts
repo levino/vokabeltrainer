@@ -127,6 +127,11 @@ sw.addEventListener('fetch', (e) => {
     case 'page':
       return e.respondWith(page(e));
     default:
+      // With navigation preload on, the browser has already sent this page
+      // request; not answering it would make the browser send it a second
+      // time. That double request redeemed the one-time OIDC code twice
+      // (/auth/callback → 500). So bypassed navigations use the preload.
+      if (req.mode === 'navigate') return e.respondWith(e.preloadResponse.catch(() => undefined).then((r) => r ?? fetch(req)));
       return;
   }
 });
