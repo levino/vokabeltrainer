@@ -744,7 +744,7 @@ export const listAssignments = async (db: D1Database, listId: string, familyId: 
 
 // ───────────────────────────────── learning ─────────────────────────────────
 
-interface CardRow {
+export interface CardRow {
   vocab_id: string;
   list_id: string;
   list_name: string;
@@ -805,7 +805,7 @@ export interface SessionCard {
   practice?: boolean;
 }
 
-const toCard = (r: CardRow, direction: Direction, isNew: boolean): SessionCard =>
+export const toCard = (r: CardRow, direction: Direction, isNew: boolean): SessionCard =>
   direction === 'to_native'
     ? {
         vocabId: r.vocab_id,

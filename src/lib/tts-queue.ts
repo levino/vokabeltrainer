@@ -63,7 +63,7 @@ export const enqueueSpeech = async (queue: JobQueue | null | undefined, jobs: Sp
   const unique: SpeechJob[] = [];
   for (const j of jobs) {
     const voice = voiceFor(j.lang);
-    const text = speakableText(j.text);
+    const text = speakableText(j.text, j.lang);
     const key = `${voice?.voice}\n${text}`;
     if (!voice || !text || text.length > MAX_SPEAK_CHARS || seen.has(key)) continue;
     seen.add(key);
@@ -122,7 +122,7 @@ export const consumeSpeech = async (
   const stats = { generated: 0, existing: 0, skipped: 0, retried: 0 };
   for (const m of messages) {
     const job = m.body;
-    if (!isJob(job) || !voiceFor(job.lang) || !speakableText(job.text) || !deps.store || !deps.synth) {
+    if (!isJob(job) || !voiceFor(job.lang) || !speakableText(job.text, job.lang) || !deps.store || !deps.synth) {
       stats.skipped++;
       m.ack();
       continue;

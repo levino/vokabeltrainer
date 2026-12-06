@@ -25,7 +25,7 @@ export const GET: APIRoute = async ({ params, url }) => {
       },
     });
   } catch (e) {
-    if (e instanceof SpeechError) return Response.json({ error: e.message }, { status: 502 });
+    if (e instanceof SpeechError) return Response.json({ error: e.message }, { status: e.reason === 'nothing' ? 400 : 502 });
     throw e;
   }
 };

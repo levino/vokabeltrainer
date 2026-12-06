@@ -31,7 +31,15 @@ export const VOICES: Record<string, Voice> = {
   da: { locale: 'da-DK', voice: 'da-DK-ChristelNeural' },
 };
 
-export const voiceFor = (lang: string): Voice | null => VOICES[lang] ?? null;
+/** Base language of a code: "de", "de-DE", "de_at", " DE " → "de". */
+export const baseLang = (lang: string): string => (lang ?? '').trim().toLowerCase().split(/[-_]/)[0];
+
+/** The voice for a language code. Region variants map to the base language
+ * ("de-de" → German), never to another language's voice. */
+export const voiceFor = (lang: string): Voice | null => {
+  const b = baseLang(lang);
+  return Object.prototype.hasOwnProperty.call(VOICES, b) ? VOICES[b] : null;
+};
 
 /** Locales with Azure pronunciation assessment (learn.microsoft.com, language
  * support → pronunciation assessment). Others are only recognised. */

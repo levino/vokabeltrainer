@@ -9,6 +9,7 @@ import {
   parsePronunciation,
   parseRecognition,
   pronunciationHeader,
+  speakableText,
   speechCacheKey,
   SpeechError,
   ssml,
@@ -179,9 +180,17 @@ describe('judging a spoken answer', () => {
 });
 
 describe('text to speech', () => {
-  it('builds SSML with the voice, a slower rate and escaped text', () => {
+  it('pins the language of HD voices with <lang> (no unsupported <prosody>) and escapes the text', () => {
     expect(ssml('rock & roll <3', en)).toBe(
-      '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-GB"><voice name="en-GB-Sonia:DragonHDLatestNeural"><prosody rate="-10%">rock &amp; roll &lt;3</prosody></voice></speak>',
+      '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-GB"><voice name="en-GB-Sonia:DragonHDLatestNeural"><lang xml:lang="en-GB">rock &amp; roll &lt;3</lang></voice></speak>',
+    );
+    const de = ssml('laufen, rennen', voiceFor('de')!);
+    expect(de).toContain('<voice name="de-DE-Seraphina:DragonHDLatestNeural"><lang xml:lang="de-DE">laufen, rennen</lang>');
+    expect(de).not.toContain('%');
+  });
+  it('gives standard neural voices the slower rate', () => {
+    expect(ssml('hallo', voiceFor('nl')!)).toBe(
+      '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="nl-NL"><voice name="nl-NL-FennaNeural"><prosody rate="-10%">hallo</prosody></voice></speak>',
     );
   });
   it('calls the Azure TTS endpoint for mp3', async () => {
@@ -195,10 +204,10 @@ describe('text to speech', () => {
     expect(calls[0].init.body).toContain('l&apos;arbre');
   });
 
-  it('keys the cache by synthesizer, voice and tidied text', async () => {
+  it('keys the cache by synthesizer, voice and spoken text', async () => {
     const k = await speechCacheKey('azure', en, 'the dog');
     expect(k).toMatch(/^tts\/azure\/en-GB-Sonia:DragonHDLatestNeural\/[0-9a-f]{64}$/);
-    expect(await speechCacheKey('azure', en, '  the   dog ')).toBe(k);
+    expect(await speechCacheKey('azure', en, speakableText('  the   dog ', 'en'))).toBe(k);
     expect(await speechCacheKey('azure', en, 'the Dog')).not.toBe(k);
     expect(await speechCacheKey('stub', en, 'the dog')).not.toBe(k);
     expect(await speechCacheKey('azure', voiceFor('de')!, 'the dog')).not.toBe(k);

@@ -1,4 +1,5 @@
 import { judgeAnswer } from './match';
+import { ttsText } from './tts-text';
 import { hasPronunciation, type Voice, voiceFor } from './voices';
 import { silentWav } from './wav';
 
@@ -27,19 +28,36 @@ export interface Synthesizer {
   synthesize(text: string, voice: Voice): Promise<ArrayBuffer>;
 }
 
-/** Slightly slower than normal: the listeners are learning the word. */
+/** Slightly slower than normal: the listeners are learning the word. Only
+ * for the standard neural voices: DragonHD voices ignore <prosody> (Azure
+ * lists it as unsupported for them). */
 export const SPEAK_RATE = '-10%';
 
-/** What gets read: the card text as shown, with whitespace tidied. Used for
- * the cache key, so the queue (pre-generation) and the play route agree. */
-export const speakableText = (text: string): string => text.normalize('NFC').replace(/\s+/g, ' ').trim();
+/** Bumped when the SSML or the text normalisation changes: new R2 keys, so
+ * clips made the old way are never served again. v2: <lang> pins the
+ * speaking language of the multilingual DragonHD voices (before, they
+ * auto-detected it and read short German words with an English accent, and
+ * got the unsupported <prosody rate="-10%">); ttsText normalisation. */
+const SSML_VERSION = 'v2';
+
+/** What gets read: the card text, normalised for speech in `lang` (tts-text.ts).
+ * Used for the cache key, so the queue (pre-generation) and the play route agree. */
+export const speakableText = (text: string, lang: string): string => ttsText(text, lang);
+
+/** DragonHD (and other HD) voices are multilingual and guess the language of
+ * the text unless told; they take <lang> but not <prosody>. */
+export const isHdVoice = (voice: Voice): boolean => voice.voice.includes(':');
 
 export const escapeXml = (s: string): string =>
   s.replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c]!);
 
 export const ssml = (text: string, voice: Voice): string =>
   `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${voice.locale}">` +
-  `<voice name="${voice.voice}"><prosody rate="${SPEAK_RATE}">${escapeXml(text)}</prosody></voice></speak>`;
+  `<voice name="${voice.voice}">` +
+  (isHdVoice(voice)
+    ? `<lang xml:lang="${voice.locale}">${escapeXml(text)}</lang>`
+    : `<prosody rate="${SPEAK_RATE}">${escapeXml(text)}</prosody>`) +
+  `</voice></speak>`;
 
 export const azureSynthesizer = (key: string, region: string, fetcher: typeof fetch = fetch): Synthesizer => ({
   id: 'azure',
@@ -76,10 +94,11 @@ const sha256Hex = async (s: string) =>
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
 
-/** R2 key of a clip: synthesizer / voice / sha256(voice, rate, text). A
- * changed voice or speaking rate gives new keys, so stale clips are never served. */
+/** R2 key of a clip: synthesizer / voice / sha256(version, voice, rate, spoken
+ * text). A changed voice, speaking rate, SSML or normalisation gives new keys,
+ * so stale clips are never served. `text` is the spoken text (speakableText). */
 export const speechCacheKey = async (synthId: string, voice: Voice, text: string): Promise<string> =>
-  `tts/${synthId}/${voice.voice}/${await sha256Hex(`${voice.voice}\n${SPEAK_RATE}\n${speakableText(text)}`)}`;
+  `tts/${synthId}/${voice.voice}/${await sha256Hex(`${SSML_VERSION}\n${voice.voice}\n${SPEAK_RATE}\n${text}`)}`;
 
 /** The part of R2Bucket the cache needs (a Map-backed fake in tests). */
 export interface AudioStore {
@@ -92,10 +111,12 @@ export interface AudioStore {
 export const cachedSpeech = async (store: AudioStore | null, synth: Synthesizer, text: string, lang: string) => {
   const voice = voiceFor(lang);
   if (!voice) throw new SpeechError('Für diese Sprache gibt es keine Stimme.', 'nothing');
-  const key = await speechCacheKey(synth.id, voice, text);
+  const spoken = speakableText(text, lang);
+  if (!spoken) throw new SpeechError('Hier gibt es nichts vorzulesen.', 'nothing');
+  const key = await speechCacheKey(synth.id, voice, spoken);
   const hit = await store?.get(key);
   if (hit) return { audio: await hit.arrayBuffer(), cached: true };
-  const audio = await synth.synthesize(speakableText(text), voice);
+  const audio = await synth.synthesize(spoken, voice);
   await store?.put(key, audio, { httpMetadata: { contentType: synth.contentType } });
   return { audio, cached: false };
 };
@@ -104,10 +125,11 @@ export const cachedSpeech = async (store: AudioStore | null, synth: Synthesizer,
  * downloading it. Returns false when it was already there. */
 export const ensureSpeech = async (store: AudioStore, synth: Synthesizer, text: string, lang: string) => {
   const voice = voiceFor(lang);
-  if (!voice) return false;
-  const key = await speechCacheKey(synth.id, voice, text);
+  const spoken = speakableText(text, lang);
+  if (!voice || !spoken) return false;
+  const key = await speechCacheKey(synth.id, voice, spoken);
   if (await store.head(key)) return false;
-  const audio = await synth.synthesize(speakableText(text), voice);
+  const audio = await synth.synthesize(spoken, voice);
   await store.put(key, audio, { httpMetadata: { contentType: synth.contentType } });
   return true;
 };
