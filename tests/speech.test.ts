@@ -51,8 +51,8 @@ const en = voiceFor('en')!;
 
 describe('voices', () => {
   it('has a neural voice per language, none for Latin', () => {
-    expect(en).toEqual({ locale: 'en-GB', voice: 'en-GB-SoniaNeural' });
-    expect(voiceFor('fr')?.voice).toBe('fr-FR-DeniseNeural');
+    expect(en).toEqual({ locale: 'en-GB', voice: 'en-GB-Sonia:DragonHDLatestNeural' });
+    expect(voiceFor('fr')?.voice).toBe('fr-FR-Vivienne:DragonHDLatestNeural');
     expect(voiceFor('la')).toBeNull();
     for (const v of Object.values(VOICES)) expect(v.voice.startsWith(v.locale)).toBe(true);
   });
@@ -181,7 +181,7 @@ describe('judging a spoken answer', () => {
 describe('text to speech', () => {
   it('builds SSML with the voice, a slower rate and escaped text', () => {
     expect(ssml('rock & roll <3', en)).toBe(
-      '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-GB"><voice name="en-GB-SoniaNeural"><prosody rate="-10%">rock &amp; roll &lt;3</prosody></voice></speak>',
+      '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-GB"><voice name="en-GB-Sonia:DragonHDLatestNeural"><prosody rate="-10%">rock &amp; roll &lt;3</prosody></voice></speak>',
     );
   });
   it('calls the Azure TTS endpoint for mp3', async () => {
@@ -191,13 +191,13 @@ describe('text to speech', () => {
     expect(calls[0].url).toBe('https://germanywestcentral.tts.speech.microsoft.com/cognitiveservices/v1');
     expect(header(calls[0].init, 'X-Microsoft-OutputFormat')).toBe('audio-24khz-48kbitrate-mono-mp3');
     expect(header(calls[0].init, 'Content-Type')).toBe('application/ssml+xml');
-    expect(calls[0].init.body).toContain('fr-FR-DeniseNeural');
+    expect(calls[0].init.body).toContain('fr-FR-Vivienne:DragonHDLatestNeural');
     expect(calls[0].init.body).toContain('l&apos;arbre');
   });
 
   it('keys the cache by synthesizer, voice and tidied text', async () => {
     const k = await speechCacheKey('azure', en, 'the dog');
-    expect(k).toMatch(/^tts\/azure\/en-GB-SoniaNeural\/[0-9a-f]{64}$/);
+    expect(k).toMatch(/^tts\/azure\/en-GB-Sonia:DragonHDLatestNeural\/[0-9a-f]{64}$/);
     expect(await speechCacheKey('azure', en, '  the   dog ')).toBe(k);
     expect(await speechCacheKey('azure', en, 'the Dog')).not.toBe(k);
     expect(await speechCacheKey('stub', en, 'the dog')).not.toBe(k);

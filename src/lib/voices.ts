@@ -6,23 +6,26 @@
 export interface Voice {
   /** BCP-47 locale for TTS and speech recognition. */
   locale: string;
-  /** Azure neural voice (standard neural: clear, fast, cheap; picked for slow, clear single words). */
+  /** Azure voice. Where available a DragonHD voice: these LLM-based voices
+   * read a lone word in its most likely meaning (French „porter“ = tragen,
+   * /pɔʁte/), while the standard neural voices guessed the loanword
+   * „le porter“ (/pɔʁtɛʁ/). Checked with Azure pronunciation assessment. */
   voice: string;
 }
 
 export const VOICES: Record<string, Voice> = {
-  de: { locale: 'de-DE', voice: 'de-DE-KatjaNeural' },
-  en: { locale: 'en-GB', voice: 'en-GB-SoniaNeural' },
-  fr: { locale: 'fr-FR', voice: 'fr-FR-DeniseNeural' },
-  es: { locale: 'es-ES', voice: 'es-ES-ElviraNeural' },
-  it: { locale: 'it-IT', voice: 'it-IT-ElsaNeural' },
+  de: { locale: 'de-DE', voice: 'de-DE-Seraphina:DragonHDLatestNeural' },
+  en: { locale: 'en-GB', voice: 'en-GB-Sonia:DragonHDLatestNeural' },
+  fr: { locale: 'fr-FR', voice: 'fr-FR-Vivienne:DragonHDLatestNeural' },
+  es: { locale: 'es-ES', voice: 'es-ES-Ximena:DragonHDLatestNeural' },
+  it: { locale: 'it-IT', voice: 'it-IT-Isabella:DragonHDLatestNeural' },
   nl: { locale: 'nl-NL', voice: 'nl-NL-FennaNeural' },
   pt: { locale: 'pt-PT', voice: 'pt-PT-RaquelNeural' },
   ru: { locale: 'ru-RU', voice: 'ru-RU-SvetlanaNeural' },
   pl: { locale: 'pl-PL', voice: 'pl-PL-ZofiaNeural' },
   tr: { locale: 'tr-TR', voice: 'tr-TR-EmelNeural' },
-  zh: { locale: 'zh-CN', voice: 'zh-CN-XiaoxiaoNeural' },
-  ja: { locale: 'ja-JP', voice: 'ja-JP-NanamiNeural' },
+  zh: { locale: 'zh-CN', voice: 'zh-CN-Xiaochen:DragonHDLatestNeural' },
+  ja: { locale: 'ja-JP', voice: 'ja-JP-Nanami:DragonHDLatestNeural' },
   el: { locale: 'el-GR', voice: 'el-GR-AthinaNeural' },
   sv: { locale: 'sv-SE', voice: 'sv-SE-SofieNeural' },
   da: { locale: 'da-DK', voice: 'da-DK-ChristelNeural' },
