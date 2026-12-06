@@ -1,0 +1,63 @@
+---
+// PWA UI: "new version" banner (all pages) and a discreet install button on
+// the kid picker, kid home and parent pages. Logic: src/scripts/pwa.ts.
+const path = Astro.url.pathname;
+const install = path === '/' || /^\/k\/[^/]+\/?$/.test(path) || path.startsWith('/eltern');
+---
+<div id="pwa-update" class="pwa-update" role="status" hidden>
+  <span>✨ Neue Version</span>
+  <button id="pwa-update-btn" type="button">neu laden</button>
+</div>
+{install && (
+  <div id="pwa-install" class="pwa-install" hidden>
+    <button id="pwa-install-btn" type="button" class="pwa-install-btn">📲 App installieren</button>
+    <div id="pwa-ios-hint" class="pwa-ios-hint" role="dialog" aria-label="App installieren" hidden>
+      <p>Tippe unten (iPad: oben) auf <strong>Teilen</strong> <span aria-hidden="true">⬆️</span> und dann auf <strong>„Zum Home-Bildschirm“</strong>.</p>
+      <button id="pwa-ios-close" type="button" class="pwa-ios-close">Okay</button>
+    </div>
+  </div>
+)}
+<script>
+  import '../scripts/pwa';
+</script>
+<style>
+  .pwa-update {
+    position: fixed;
+    z-index: 1000;
+    left: 50%;
+    top: calc(env(safe-area-inset-top, 0px) + 0.6rem);
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.4rem 0.4rem 0.4rem 1rem;
+    background: var(--ink, #1f2933);
+    color: #fff;
+    border-radius: 999px;
+    box-shadow: 0 8px 24px rgba(31, 41, 51, 0.25);
+    font-weight: 650;
+    white-space: nowrap;
+  }
+  .pwa-update button { min-height: 40px; padding: 0.4rem 1rem; border-radius: 999px; }
+  .pwa-install { max-width: 960px; margin: 0 auto; padding: 0 1rem calc(env(safe-area-inset-bottom, 0px) + 1.5rem); text-align: center; }
+  .pwa-install-btn {
+    background: transparent;
+    color: var(--muted, #6b7280);
+    border: 1px solid var(--line, #e7e1d6);
+    font-size: 0.9rem;
+    font-weight: 600;
+    min-height: 40px;
+    padding: 0.4rem 1rem;
+  }
+  .pwa-ios-hint {
+    margin: 0.75rem auto 0;
+    max-width: 22rem;
+    background: var(--card, #fff);
+    border: 1px solid var(--line, #e7e1d6);
+    border-radius: var(--radius, 18px);
+    box-shadow: var(--shadow);
+    padding: 0.9rem 1rem;
+  }
+  .pwa-ios-hint p { margin: 0 0 0.6rem; }
+  .pwa-ios-close { min-height: 40px; padding: 0.4rem 1.2rem; }
+</style>

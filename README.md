@@ -79,6 +79,23 @@ Tools: `overview`, `create_kid`, `update_kid`, `delete_kid`, `create_list`, `upd
 `add_vocab`, `list_vocab`, `update_vocab`, `delete_vocab`, `assign_list`, `pause_list`, `unassign_list`,
 `kid_progress`, `invite_parent`. Löschende Tools liefern ohne `confirm=true` nur eine Vorschau.
 
+## Als App installieren 📲
+
+Der Vokabeltrainer ist eine PWA: einmal installiert startet er wie eine App, ohne Browserleiste.
+
+- **Android / Chrome / Edge:** Auf der Kinder- oder Elternseite unten **„App installieren“** antippen
+  (erscheint, sobald der Browser die Installation anbietet), sonst Browsermenü → *App installieren*.
+- **iPad / iPhone (Safari):** **Teilen** ⬆️ → **„Zum Home-Bildschirm“** (die App zeigt den Hinweis
+  beim Tippen auf „App installieren“).
+
+Offline: Ein Service Worker (`src/pwa/sw.ts`, Regeln in `src/pwa/rules.ts`, gebaut zu `/sw.js` durch
+`src/pwa/integration.ts`) hält die App-Dateien vor und merkt sich besuchte Seiten. Eine angefangene
+Lernrunde lässt sich ohne Netz zu Ende spielen; die Antworten warten im Postausgang des Browsers und
+werden geschickt, sobald wieder Netz da ist. Unbekannte Seiten zeigen offline „Du bist offline …“.
+Anmeldung, OAuth, `/mcp` und die API laufen nie über den Cache; beim Abmelden werden die gemerkten
+Seiten gelöscht. Nach einem Deploy erscheint oben **„Neue Version – neu laden“**. Icons neu erzeugen:
+`node scripts/gen-icons.mjs`.
+
 ## Betrieb
 
 | | |
@@ -140,6 +157,12 @@ npm test
 ```
 ```bash
 BASE_URL=http://localhost:4321 npm run e2e
+```
+PWA-Checks (Service Worker braucht den Build):
+```bash
+npm run build && npx wrangler d1 migrations apply DB --local
+npx wrangler dev -c dist/server/wrangler.json --port 4601 --local-upstream localhost:4601 --persist-to .wrangler/state
+BASE_URL=http://localhost:4601 node tests/e2e-pwa.mjs   # optional: PWA_SW_FILE=dist/client/sw.js testet den Update-Banner
 ```
 
 Stack: Astro 7 (SSR) auf Cloudflare Workers via `@astrojs/cloudflare`, D1, KV, TypeScript, ohne UI-Framework.

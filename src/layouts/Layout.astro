@@ -1,5 +1,6 @@
 ---
 import '../styles/global.css';
+import Pwa from '../components/Pwa.astro';
 
 interface Props {
   title: string;
@@ -15,13 +16,17 @@ const parentArea = Astro.url.pathname.startsWith('/eltern');
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#fdf8f0" />
+    <meta name="theme-color" content="#fdf8f0" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#fdf8f0" media="(prefers-color-scheme: dark)" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="application-name" content="Vokabeltrainer" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Vokabeln" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-    <link rel="apple-touch-icon" href="/icon-180.png" />
+    <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192" />
+    <link rel="apple-touch-icon" href="/icon-180.png" sizes="180x180" />
     <title>{title} · Vokabeltrainer</title>
   </head>
   <body>
@@ -36,5 +41,6 @@ const parentArea = Astro.url.pathname.startsWith('/eltern');
       </header>
     )}
     <slot />
+    <Pwa />
   </body>
 </html>

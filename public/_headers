@@ -1,0 +1,8 @@
+# Cloudflare static-asset headers (merged by @astrojs/cloudflare, which appends
+# the immutable rule for /_astro/* at build time).
+/sw.js
+  Cache-Control: no-cache
+  Service-Worker-Allowed: /
+
+/offline.html
+  Cache-Control: no-cache
