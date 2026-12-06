@@ -226,6 +226,11 @@ describe('exam words per round and coverage', () => {
     expect(examCoverage(12, 6).fits).toBe(true);
     expect(examCoverage(40, 5).fits).toBe(false);
     expect(examCoverage(0, 1).fits).toBe(true);
+    // Less than 4 days alone is no reason: 3 days before, 10 words still fit.
+    expect(examCoverage(10, 3).fits).toBe(true);
+    expect(examCoverage(11, 3).fits).toBe(false);
+    expect(examCoverage(20, 4).fits).toBe(true);
+    expect(examCoverage(1, 2).fits).toBe(false);
   });
 });
 

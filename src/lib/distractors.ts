@@ -106,10 +106,10 @@ export const fallbackDistractors = (word: DistractorWord, pool: readonly Distrac
     .map((c) => c.s);
 };
 
-/** The four options of an MC card (shuffled), or null if there are not enough. */
+/** The four options of an MC card (shuffled): the answer and three distractors, or null if there are not three. */
 export const mcOptions = (answer: string, stored: readonly string[], fallback: readonly string[], rand = Math.random): string[] | null => {
   const picked = cleanDistractors([...shuffle([...stored], rand), ...fallback], answer).slice(0, MC_OPTIONS - 1);
-  if (picked.length < 2) return null;
+  if (picked.length < MC_OPTIONS - 1) return null;
   return shuffle([answer, ...picked], rand);
 };
 

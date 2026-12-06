@@ -14,9 +14,11 @@ import { buildTodos, type TodoExamInput, type TodoItem, type TodoLangInput } fro
  *  - the day's status (all required to-dos done) is read from it – week
  *    points and the streak only read these fixed records, so assigning a new
  *    language never takes back a day that was "geschafft".
- * A list or language assigned during the day extends today's plan (hook in
- * db.ts#extendTodaysPlan): new to-dos are added, nothing is removed, the past
- * stays untouched.
+ * A list, language or test added during the day extends today's plan (hook
+ * in db.ts#extendTodaysPlan): new to-dos are added. A list deleted, unassigned
+ * or paused during the day trims today's plan (db.ts#pruneTodaysPlan): its
+ * still-open required to-dos go, so the day can still be "geschafft". The
+ * past stays untouched.
  * Pure; db.ts collects the inputs (ensureDailyPlan).
  */
 
@@ -115,6 +117,17 @@ export const extendPlan = (stored: DayPlan, fresh: DayPlan): DayPlan => {
       ...fresh.langs.filter((l) => !langs.has(l.lang)),
     ],
   };
+};
+
+/** Today's plan trimmed to a fresh one (hook: a list was deleted, unassigned
+ * or paused during the day): required to-dos that are still open and no
+ * longer in the fresh plan go; done and optional ones stay (the record of the
+ * day). Languages without to-dos left go too. */
+export const prunePlan = (stored: DayPlan, fresh: DayPlan, done: ReadonlySet<string>): DayPlan => {
+  const keys = new Set(fresh.todos.map((t) => t.key));
+  const todos = stored.todos.filter((t) => t.optional || done.has(t.key) || keys.has(t.key));
+  const langs = new Set(todos.map((t) => t.lang));
+  return { ...stored, todos, langs: stored.langs.filter((l) => langs.has(l.lang)) };
 };
 
 export { EXAM_INTRO_DONE_DAYS };

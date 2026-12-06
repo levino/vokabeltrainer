@@ -116,6 +116,8 @@ describe('verb practice for kids', () => {
     const progress = await data.kidProgress(db, kid, t);
     expect(progress.hardest).toEqual([]);
     expect(progress.reviewsToday).toBe(0);
+    // Multiple choice needs at least 4 words of the language.
+    await data.addVocab(db, list, [{ foreign: 'la maison', native: 'das Haus' }, { foreign: 'le chat', native: 'die Katze' }]);
     const vocabRound = await data.buildPackage(db, kid, { mode: 'mc' }, t);
     expect(vocabRound.cards.filter((c) => c.intro).length).toBeGreaterThan(0);
 

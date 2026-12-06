@@ -444,7 +444,7 @@ describe('rounds and celebrations', () => {
 
 describe('MCP', () => {
   it('sets daily and weekly goal via update_kid and reports gamification in kid_progress', async () => {
-    const { kid, words, user } = await setup('mcp-gami', 2);
+    const { kid, words, user } = await setup('mcp-gami', 4);
     await answer(kid, words[0].id, 'good', Date.now());
     let id = 0;
     const call = async (name: string, args: Record<string, unknown>) => {

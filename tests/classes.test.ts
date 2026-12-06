@@ -146,15 +146,22 @@ describe('class lists: ownership and visibility', () => {
     const list = await cls.createClassList(db, a.family.id, c, { name: 'Unit 4', foreign_lang: 'en' });
     const { added } = await data.addVocab(db, list, [{ foreign: 'cat', native: 'Katze' }, { foreign: 'dog', native: 'Hund' }]);
     const own = await data.createList(db, a.family.id, { name: 'Privat', foreign_lang: 'en' });
-    await data.addVocab(db, own, [{ foreign: 'tree', native: 'Baum' }]);
+    await data.addVocab(db, own, [{ foreign: 'tree', native: 'Baum' }, { foreign: 'house', native: 'Haus' }, { foreign: 'car', native: 'Auto' }]);
     const mia = await data.createKid(db, a.family.id, { name: 'Mia' });
+    await data.assignList(db, mia, own, 'both'); // enough English words for multiple choice
     const [ben, eva] = [await data.createKid(db, b.family.id, { name: 'Ben' }), await data.createKid(db, b.family.id, { name: 'Eva' })];
     await cls.addKidToClass(db, mia, c, { assignLists: true });
     await cls.addKidToClass(db, ben, await cls.findClass(db, b.family.id, c.id), { assignLists: true });
 
+    for (const k of [mia, ben]) await data.ensureDailyPlan(db, k, Date.UTC(2026, 11, 6, 8));
     await expect(data.createExam(db, a.family.id, null, { name: 'Falsch', date: '2026-12-11', classId: c.id, list: own.id })).rejects.toThrow(/Klassenliste/);
     const { exam } = await data.createExam(db, a.family.id, null, { name: 'Unit 4 Test', date: '2026-12-11', classId: c.id, list: list.id }, Date.UTC(2026, 11, 6, 9));
     expect(exam).toMatchObject({ class_id: c.id, kid_id: null });
+    // Appended to today's plan of the kids it concerns (plans written earlier in the day).
+    const planExams = async (kid: data.Kid) =>
+      (await data.ensureDailyPlan(db, kid, Date.UTC(2026, 11, 6, 9, 30))).plan.langs.flatMap((l) => l.exams.map((e) => e.id));
+    expect(await planExams(mia)).toEqual([exam.id]);
+    expect(await planExams(eva)).toEqual([]);
 
     const t = Date.UTC(2026, 11, 6, 10);
     const names = async (kid: data.Kid) => (await data.kidExams(db, kid, { t })).map((e) => e.exam.name);

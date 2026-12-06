@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildDayPlan, examIntroToday, extendPlan, type PlanExamInput, type PlanLangInput } from '../src/lib/daily-plan';
+import { buildDayPlan, examIntroToday, extendPlan, prunePlan, type PlanExamInput, type PlanLangInput } from '../src/lib/daily-plan';
 import * as data from '../src/lib/db';
 import * as g from '../src/lib/gamification';
 import { DAY } from '../src/lib/srs';
@@ -37,7 +37,10 @@ describe('day plan (pure)', () => {
     // A French test changes nothing for English.
     const withExam = buildDayPlan({ date: '2026-12-06', t: T, langs: [lang('en', 20), lang('fr', 2)], exams: [exam({ daysLeft: 3, unintroduced: [{ lang: 'fr', word: word('x') }] })] });
     expect(withExam.langs.find((l) => l.lang === 'en')).toEqual(p.langs[0]);
-    expect(withExam.langs.find((l) => l.lang === 'fr')).toMatchObject({ newWords: [], exams: [{ id: 'e1', introduce: [word('x')], fits: false }] });
+    // 3 days before the test one word can still be introduced: no warning.
+    expect(withExam.langs.find((l) => l.lang === 'fr')).toMatchObject({ newWords: [], exams: [{ id: 'e1', introduce: [word('x')], fits: true }] });
+    const late = buildDayPlan({ date: '2026-12-06', t: T, langs: [lang('fr', 2)], exams: [exam({ daysLeft: 2, unintroduced: [{ lang: 'fr', word: word('x') }] })] });
+    expect(late.langs[0].exams[0]).toMatchObject({ introduce: [word('x')], fits: false });
     // Entered in time: no warning.
     const early = buildDayPlan({ date: '2026-12-06', t: T, langs: [lang('fr', 2)], exams: [exam({ daysLeft: 6, unintroduced: [{ lang: 'fr', word: word('x') }] })] });
     expect(early.langs[0].exams[0]).toMatchObject({ introduce: [word('x')], fits: true });
@@ -45,7 +48,8 @@ describe('day plan (pure)', () => {
 
   it('introduces all test words at least 3 days before the test, front-loaded, at most 10 a day', () => {
     expect(examIntroToday(14, 10)).toBe(2);
-    expect(examIntroToday(20, 5)).toBe(10);
+    expect(examIntroToday(20, 5)).toBe(7);
+    expect(examIntroToday(40, 5)).toBe(10);
     expect(examIntroToday(5, 3)).toBe(5);
     expect(examIntroToday(50, 4)).toBe(10);
     for (const [words, days] of [
@@ -54,7 +58,7 @@ describe('day plan (pure)', () => {
       [12, 5],
     ]) {
       let left = words;
-      for (let d = days; d > 3 && left > 0; d--) left -= examIntroToday(left, d);
+      for (let d = days; d >= 3 && left > 0; d--) left -= examIntroToday(left, d);
       expect(left).toBe(0);
     }
   });
@@ -66,6 +70,15 @@ describe('day plan (pure)', () => {
     expect(ext.todos.map((x) => x.key)).toEqual(['en:written', 'en:oral', 'en:mc', 'fr:written', 'fr:oral', 'fr:mc']);
     expect(ext.langs.map((l) => l.lang)).toEqual(['en', 'fr']);
     expect(ext.langs[0]).toEqual(stored.langs[0]);
+  });
+
+  it('prunes a stored plan: open required to-dos of a removed list go, done ones stay', () => {
+    const stored = buildDayPlan({ date: '2026-12-06', t: T, langs: [lang('en', 3), lang('fr', 3)], exams: [] });
+    const fresh = buildDayPlan({ date: '2026-12-06', t: T, langs: [lang('en', 3)], exams: [] });
+    const p = prunePlan(stored, fresh, new Set(['fr:oral']));
+    expect(p.todos.map((x) => x.key)).toEqual(['en:written', 'en:oral', 'en:mc', 'fr:oral']);
+    expect(p.langs.map((l) => l.lang)).toEqual(['en', 'fr']);
+    expect(prunePlan(stored, fresh, new Set()).langs.map((l) => l.lang)).toEqual(['en']);
   });
 });
 
@@ -110,13 +123,19 @@ describe('day plan (stored)', () => {
     const short = await g.recordRound(db, kid, { id: 'round-plan-2', mode: 'learn', cards: 2, firstTryGood: 2, tasks: 10, startedAt: T + 70_000, lang: 'fr', style: 'mc' }, T + 90_000);
     expect(short.counted).toBe(false);
 
-    // Deleting the French list later does not change today's record.
-    await data.deleteList(db, fr);
-    expect((await data.ensureDailyPlan(db, kid, T + 100_000)).plan.todos.map((x) => x.key).sort()).toEqual(['en:mc', 'fr:mc']);
+    // Deleting the French list during the day: its open to-do leaves today's
+    // plan, the day can still be finished ("geschafft").
+    await data.deleteList(db, fr, T + 95_000);
+    expect((await data.ensureDailyPlan(db, kid, T + 100_000)).plan.todos.map((x) => x.key).sort()).toEqual(['en:mc']);
+    expect((await data.kidTodos(db, kid, T + 100_000)).allDone).toBe(true);
     expect(ex.id).toBeTruthy();
-    // Next day: a new plan.
+    // Next day: a new plan; unassigning there leaves the past day untouched.
     await data.ensureDailyPlan(db, kid, T + DAY);
     expect((await rows()).map((r) => r.date).sort()).toEqual(['2026-12-06', '2026-12-07']);
+    const day1 = (await rows()).find((r) => r.date === '2026-12-06');
+    await data.unassignList(db, kid, en, T + DAY);
+    expect((await rows()).find((r) => r.date === '2026-12-06')).toEqual(day1);
+    expect(JSON.parse((await rows()).find((r) => r.date === '2026-12-07')!.plan).todos).toEqual([]);
   });
 
   it('an offline round counts for the day it was played', async () => {

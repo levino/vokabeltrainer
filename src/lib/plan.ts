@@ -29,6 +29,8 @@ export const STYLE_ICON: Record<TodoStyle, string> = { oral: 'ðŸŽ¤', written: 'â
 
 /** A written test needs at least this many known words (fewer: no test that day). */
 export const TEST_MIN = 5;
+/** A language needs this many words for multiple choice (1 answer + 3 distractors). */
+export const MC_MIN_WORDS = 4;
 /** Words in a written test. */
 export const TEST_WORDS = 10;
 
@@ -130,7 +132,8 @@ export const buildTodos = (o: {
     const styles: TodoStyle[] = [];
     if (l.known >= TEST_MIN) styles.push('written');
     if (l.known > 0 && (o.oralLang?.(l.lang) ?? true)) styles.push('oral');
-    if (l.mcOpen > 0) styles.push('mc');
+    // MC needs the answer and three other words of the language as options.
+    if (l.mcOpen > 0 && l.known + l.mcOpen >= MC_MIN_WORDS) styles.push('mc');
     const testDay = upcoming.some((e) => e.daysLeft === 0 && e.langs.includes(l.lang));
     for (const style of styles)
       items.push({

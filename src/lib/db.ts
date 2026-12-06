@@ -5,7 +5,7 @@ import { ASKED, mixDirections, withIntros } from './directions';
 import { languageName } from './langs';
 import { judgeAnswer, type Verdict } from './match';
 import { DEFAULT_ROUND_SIZE, MAX_ROUND_SIZE, newWordBudget, NEW_WORDS_PER_ROUND, type PackageSize, TODO_ROUNDS_PER_DAY, pickKnownRound, pickMcRound, roundCap, roundCounts, roundRobin, seededRand, type WordCandidate } from './packages';
-import { buildDayPlan, type DayPlan, extendPlan, PLAN_VERSION, type PlanExamInput, type PlanLangInput, type PlanWord, requiredKeys } from './daily-plan';
+import { buildDayPlan, type DayPlan, extendPlan, PLAN_VERSION, prunePlan, type PlanExamInput, type PlanLangInput, type PlanWord, requiredKeys } from './daily-plan';
 import { doneKey, sortTodos, TEST_MIN, TEST_WORDS, type TodoItem, type TodoLangInput } from './plan';
 import { voiceFor } from './voices';
 import {
@@ -474,8 +474,13 @@ export const updateList = async (
   return next;
 };
 
-export const deleteList = (db: D1Database, list: List) =>
-  db.prepare('DELETE FROM lists WHERE id = ?').bind(list.id).run();
+/** Deletes a list; today's plan of the kids who learnt it loses its open to-dos (pruneTodaysPlan). */
+export const deleteList = async (db: D1Database, list: List, t = now()) => {
+  const kids = await kidsWhere(db, 'id IN (SELECT kid_id FROM kid_lists WHERE list_id = ?1)', list.id);
+  const r = await db.prepare('DELETE FROM lists WHERE id = ?').bind(list.id).run();
+  for (const kid of kids) await pruneTodaysPlan(db, kid, t);
+  return r;
+};
 
 // ─────────────────────────────────── vocab ──────────────────────────────────
 
@@ -697,8 +702,11 @@ export const assignList = async (db: D1Database, kid: Kid, list: List, _directio
   return r;
 };
 
-export const unassignList = (db: D1Database, kid: Kid, list: List) =>
-  db.prepare('DELETE FROM kid_lists WHERE kid_id = ? AND list_id = ?').bind(kid.id, list.id).run();
+export const unassignList = async (db: D1Database, kid: Kid, list: List, t = now()) => {
+  const r = await db.prepare('DELETE FROM kid_lists WHERE kid_id = ? AND list_id = ?').bind(kid.id, list.id).run();
+  await pruneTodaysPlan(db, kid, t);
+  return r;
+};
 
 export const setAssignmentActive = async (db: D1Database, kid: Kid, list: List, active: boolean, t = now()) => {
   const r = await db
@@ -706,6 +714,7 @@ export const setAssignmentActive = async (db: D1Database, kid: Kid, list: List, 
     .bind(active ? 1 : 0, kid.id, list.id)
     .run();
   if (active) await extendTodaysPlan(db, kid, t);
+  else await pruneTodaysPlan(db, kid, t);
   return r;
 };
 
@@ -1826,7 +1835,11 @@ export const createExam = async (
     .run();
   await batchChunks(db, examVocabStmts(db, exam.id, sel));
   // Today's plan gets the test (and its language, if new) – nothing is removed.
-  if (kid && !classId) await extendTodaysPlan(db, kid, t);
+  // A class test: every kid it concerns (list assigned, not hidden).
+  if (!classId) await extendTodaysPlan(db, kid!, t);
+  else
+    for (const k of await kidsWhere(db, `id IN (SELECT k.id FROM kids k, exams e WHERE e.id = ?1 AND ${examForKidSql('e', 'k.id')})`, exam.id))
+      await extendTodaysPlan(db, k, t);
   return { exam, ...sel };
 };
 
@@ -2136,6 +2149,35 @@ export const extendTodaysPlan = async (db: D1Database, kid: Kid, t = now()) => {
     console.error('extending the day plan failed', kid.id, e);
   }
 };
+
+/** Hook: a list was deleted, unassigned or paused during the day – today's
+ * plan loses the open required to-dos it no longer has (daily-plan.ts#prunePlan),
+ * so the day can still be finished; done ones and other days stay. */
+export const pruneTodaysPlan = async (db: D1Database, kid: Kid, t = now()) => {
+  try {
+    const date = berlinDate(t);
+    const row = await db.prepare('SELECT plan, done FROM daily_plans WHERE kid_id = ? AND date = ?').bind(kid.id, date).first<PlanRow>();
+    const stored = parsePlan(row);
+    if (!stored) return;
+    const [inputs, today] = await Promise.all([planInputs(db, kid, t), roundsToday(db, kid.id, t)]);
+    const fresh = buildDayPlan({ date, t, langs: inputs.planLangs, exams: inputs.examInputs, oralLang });
+    let done: string[] = [];
+    try {
+      done = JSON.parse(row?.done ?? '[]');
+    } catch {
+      done = [];
+    }
+    const pruned = prunePlan(stored, fresh, new Set([...done, ...today.done]));
+    if (pruned.todos.length !== stored.todos.length || pruned.langs.length !== stored.langs.length) await storePlan(db, kid, pruned, t);
+  } catch (e) {
+    // The deletion itself must not fail because of the plan.
+    console.error('pruning the day plan failed', kid.id, e);
+  }
+};
+
+/** Kids matching a SQL condition on the kids table (?1 bound to `arg`). */
+export const kidsWhere = async (db: D1Database, where: string, arg: string) =>
+  (await db.prepare(`SELECT ${KID_COLS} FROM kids WHERE ${where}`).bind(arg).all<Kid>()).results;
 
 /** A finished round is recorded into the plan of its day (created if missing). */
 export const markRoundInPlan = async (db: D1Database, kid: Kid, key: string, at: number) => {

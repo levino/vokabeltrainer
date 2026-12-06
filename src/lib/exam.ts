@@ -99,12 +99,17 @@ export const examWordsPerRound = (daysLeft: number, n = 10): number => {
 export const EXAM_INTRO_DONE_DAYS = 3;
 /** New words a multiple-choice round may introduce at most (test words). */
 export const MAX_NEW_PER_ROUND = 10;
+/** Days left to introduce new test words: today up to and including the day
+ * EXAM_INTRO_DONE_DAYS before the test (0 = that day is past). */
+export const examIntroDays = (daysLeft: number) => Math.max(0, daysLeft - EXAM_INTRO_DONE_DAYS + 1);
 export const examIntroPerDay = (stillNew: number, daysLeft: number) =>
-  stillNew <= 0 ? 0 : Math.ceil(stillNew / Math.max(1, daysLeft - EXAM_INTRO_DONE_DAYS));
-/** Can the still-new words of a test be introduced in time at MAX_NEW_PER_ROUND a day? */
+  stillNew <= 0 ? 0 : Math.ceil(stillNew / Math.max(1, examIntroDays(daysLeft)));
+/** Can the still-new words of a test be introduced in time at MAX_NEW_PER_ROUND a
+ * day, all by EXAM_INTRO_DONE_DAYS before the test? Only then the parents get no
+ * warning – a test less than 4 days away alone is no reason for one. */
 export const examCoverage = (stillNew: number, daysLeft: number) => {
   const perDay = examIntroPerDay(stillNew, daysLeft);
-  const fits = stillNew === 0 || (daysLeft > EXAM_INTRO_DONE_DAYS && perDay <= MAX_NEW_PER_ROUND);
+  const fits = stillNew <= 0 || (examIntroDays(daysLeft) > 0 && perDay <= MAX_NEW_PER_ROUND);
   return { stillNew, perDay, fits };
 };
 /** No new words from the normal vocabulary this many days before a test
