@@ -1,0 +1,161 @@
+---
+/**
+ * Verben üben (experimentell, docs/plans/konjugation.md): written on paper,
+ * revealed, self-graded – a whole table (new verb, or ≥ 3 forms due) with a
+ * tap on each wrong row, or a single form with ❌/✅. Not part of „Heute zu
+ * tun“, no points; reached only via the small link at the bottom of the
+ * kid's start page.
+ */
+import type { Kid } from '../../../lib/db';
+import Layout from '../../../layouts/Layout.astro';
+import { conjugationEnabled, db } from '../../../lib/config';
+import { buildConjRound } from '../../../lib/conj-db';
+import { tenseLabel } from '../../../lib/conjugation';
+import { findKid, languageName, UserError } from '../../../lib/db';
+import { ROUND_TIME_MS } from '../../../lib/packages';
+
+const family = Astro.locals.family!;
+let kid: Kid;
+try {
+  kid = await findKid(db(), family.id, Astro.params.kid!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect('/');
+  throw e;
+}
+if (!conjugationEnabled()) return Astro.redirect(`/k/${kid.id}`);
+const round = await buildConjRound(db(), kid, { lang: Astro.url.searchParams.get('lang') });
+if (!round.lang) return Astro.redirect(`/k/${kid.id}`);
+const langName = languageName(round.lang);
+const tasks = round.tasks.map((t) => ({ ...t, tenseName: tenseLabel(t.tense, round.lang!) }));
+const ROUND_MINUTES = Math.round(ROUND_TIME_MS / 60_000);
+const payload = { kidId: kid.id, tasks, total: round.total, timeMs: ROUND_TIME_MS };
+---
+<Layout title={`Verben ${langName}`} bare>
+  <div class="verbs" style={`--c:${kid.color}`} data-kid={kid.id}>
+    <header class="lt">
+      <a href={`/k/${kid.id}`} class="close" aria-label="Beenden" data-back>✕</a>
+      <div class="bar progress"><span id="v-progress" style="width:0%; background: var(--c)"></span></div>
+      <span id="v-counter" class="pill">0 / {round.total}</span>
+    </header>
+
+    {tasks.length > 0 && (
+      <section id="v-intro" class="intro">
+        <div class="intro-card">
+          <div class="intro-icon">✏️</div>
+          <h1>Verben üben · {langName}</h1>
+          <span class="pill exp">Experimentell</span>
+          <p class="big">{round.total} {round.total === 1 ? 'Aufgabe' : 'Aufgaben'} · höchstens {ROUND_MINUTES} Minuten · schriftlich</p>
+          <p class="muted">Schreib die Formen auf deinen Zettel, deck auf und prüf selbst.</p>
+          {round.langs.length > 1 && (
+            <div class="dirs" role="group" aria-label="Sprache">
+              {round.langs.map((l) => (
+                <a class={`chip${l === round.lang ? ' on' : ''}`} href={`?lang=${l}`} data-astro-history="replace">{languageName(l)}</a>
+              ))}
+            </div>
+          )}
+        </div>
+        <div class="actions">
+          <button type="button" id="v-start" class="btn-big go" disabled>Los geht's ▶</button>
+        </div>
+      </section>
+    )}
+
+    <section id="v-stage" class="stage" hidden>
+      <div class="meta"><span id="v-kind" class="pill"></span><span class="pill exp">Experimentell</span></div>
+      <div class="cardarea">
+        <div class="side prompt" id="v-prompt"></div>
+        <div class="side answer" id="v-answer" hidden></div>
+      </div>
+      <div class="actions">
+        <p class="hint" id="v-hint"></p>
+        <button id="v-reveal" type="button" class="btn-big reveal">Aufdecken 👀</button>
+        <button id="v-copied" type="button" class="btn-big next" hidden>Abgeschrieben ✔</button>
+        <button id="v-finish" type="button" class="btn-big next" hidden>Fertig ▶</button>
+        <div id="v-grades" class="grades" hidden>
+          <button type="button" class="grade again" data-grade="again">❌<span>Falsch</span></button>
+          <button type="button" class="grade good" data-grade="good">✅<span>Richtig</span></button>
+        </div>
+      </div>
+    </section>
+
+    <section id="v-done" class="done" hidden>
+      <div class="trophy">🏆</div>
+      <h1>Geschafft!</h1>
+      <p id="v-done-text" class="big"></p>
+      <a class="btn btn-ghost btn-big" href={`/k/${kid.id}`} data-back>Fertig</a>
+    </section>
+
+    <section id="v-empty" class="done" hidden={tasks.length > 0}>
+      <div class="trophy">🎉</div>
+      <h1>Gerade keine Verben dran</h1>
+      <p class="big">Alles geübt – morgen geht es weiter.</p>
+      <a class="btn btn-big" href={`/k/${kid.id}`} data-back>Zurück</a>
+    </section>
+    <div id="v-offline" class="offline" hidden>Keine Verbindung – Antworten werden gespeichert und später übertragen.</div>
+  </div>
+  <script type="application/json" id="verbs-data" set:html={JSON.stringify(payload).replace(/</g, '\\u003c')} />
+  <script>
+    import { start } from '../../../scripts/verbs';
+    import { onPage } from '../../../scripts/page';
+    onPage('#verbs-data', start);
+  </script>
+</Layout>
+<style>
+  .verbs {
+    height: 100vh;
+    display: flex; flex-direction: column; max-width: 900px; margin: 0 auto;
+    padding: max(0.5rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right)) max(0.6rem, env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
+    overflow: hidden;
+  }
+  @supports (height: 100dvh) { .verbs { height: 100dvh; } }
+  .lt { display: flex; align-items: center; gap: 0.6rem; flex: none; }
+  .close { font-size: 1.5rem; text-decoration: none; color: var(--muted); width: 44px; height: 44px; display: grid; place-items: center; }
+  .progress { flex: 1; height: 12px; }
+  .progress span { transition: width 0.3s; }
+  .exp { background: #ede9fe; color: #5b21b6; }
+  .intro { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: space-between; text-align: center; gap: 1rem; overflow-y: auto; }
+  .intro-card { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 0.6rem; }
+  .intro-card h1 { margin: 0; }
+  .intro-icon { font-size: 4rem; }
+  .dirs { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: center; }
+  .chip { display: inline-flex; align-items: center; padding: 0.55rem 1rem; border: 2px solid var(--line); border-radius: 99px; font-weight: 700; text-decoration: none; color: var(--ink); background: white; min-height: 44px; }
+  .chip.on { border-color: var(--c); background: color-mix(in srgb, var(--c) 18%, white); }
+  .go { background: var(--c); width: 100%; max-width: 26rem; align-self: center; }
+  .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 0.6rem; padding-top: 0.6rem; }
+  .meta { display: flex; gap: 0.5rem; align-items: center; flex: none; flex-wrap: wrap; }
+  .cardarea { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 0.7rem; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  .cardarea:not(:has(#v-answer:not([hidden]))) > .prompt { margin-block: auto; }
+  .side { background: white; border-radius: 24px; border: 3px solid var(--line); box-shadow: var(--shadow); padding: 1.2rem 1rem; text-align: center; flex: none; }
+  .prompt { border-color: var(--c); }
+  .answer { border-color: var(--good); background: #f0fdf4; }
+  .actions { flex: none; display: flex; flex-direction: column; gap: 0.5rem; align-items: stretch; }
+  .hint { text-align: center; color: var(--muted); font-size: 1.05rem; margin: 0.2rem 0 0.4rem; }
+  .reveal, .next { background: var(--c); align-self: center; min-width: min(14rem, 100%); }
+  .grades { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.7rem; }
+  .grade { flex-direction: column; min-height: clamp(72px, 14vh, 110px); font-size: 2rem; border-radius: 22px; color: white; }
+  .grade span { font-size: 1.05rem; }
+  .grade.again { background: var(--again); } .grade.good { background: var(--good); }
+  .done { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 0.5rem; }
+  .trophy { font-size: 5rem; }
+  .big { font-size: 1.25rem; }
+  .offline { flex: none; margin-top: 0.5rem; background: #fef3c7; text-align: center; padding: 0.5rem; border-radius: 12px; font-weight: 600; }
+  @media (max-width: 420px), (max-height: 700px) {
+    .btn-big { min-height: 60px; font-size: 1.2rem; padding: 0.7rem 1.2rem; }
+    .trophy { font-size: 3.6rem; }
+    .intro-icon { font-size: 3rem; }
+  }
+</style>
+<style is:global>
+  .verbs .task-title { font-size: 1rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+  .verbs .task-main { font-size: clamp(1.5rem, 6.5vw, 3rem); font-weight: 800; line-height: 1.2; margin: 0.3rem 0; overflow-wrap: anywhere; }
+  .verbs .task-sub { font-size: 1.15rem; color: var(--muted); }
+  .verbs .task-notes { color: var(--muted); margin-top: 0.4rem; }
+  .verbs .ctable { list-style: none; margin: 0.6rem auto 0; padding: 0; display: grid; gap: 0.45rem; max-width: 28rem; text-align: left; }
+  .verbs .ctable li { font-size: 1.35rem; font-weight: 700; padding: 0.35rem 0.7rem; border-radius: 12px; background: white; border: 2px solid var(--line); }
+  .verbs .ctable button.rowbtn {
+    width: 100%; justify-content: flex-start; gap: 0.7rem; font-size: 1.3rem; min-height: 54px; border-radius: 14px;
+    background: white; color: var(--ink); border: 2px solid color-mix(in srgb, var(--good) 45%, white); text-align: left;
+  }
+  .verbs .ctable button.rowbtn[aria-pressed='true'] { background: #fef2f2; border-color: var(--again); }
+  .verbs .ctable button.rowbtn small { color: var(--muted); font-weight: 600; font-size: 0.85rem; margin-left: auto; }
+</style>

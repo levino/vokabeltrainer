@@ -150,3 +150,8 @@ export const reportAdminEmails = (vars: { REPORT_ADMIN_EMAILS?: string } = env a
 /** Zitadel class sync (src/lib/class-sync.ts); null unless the secret
  * ZITADEL_SYNC_TOKEN is set. */
 export const classSync = (): ClassSyncConfig | null => classSyncConfigFrom(env as unknown as ClassSyncVars);
+
+/** Verbformen üben (experimentell, docs/plans/konjugation.md). On unless the
+ * var CONJUGATION is "off"; kids only see it once a parent entered verb forms
+ * (add_conjugation) for one of their active lists. */
+export const conjugationEnabled = (): boolean => (env as unknown as { CONJUGATION?: string }).CONJUGATION !== 'off';

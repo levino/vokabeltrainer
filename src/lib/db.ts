@@ -907,7 +907,7 @@ const introducedOn = async (db: D1Database, kid: Kid, lang: string | null, t: nu
       .prepare(
         `SELECT COUNT(*) AS n FROM (
            SELECT cs.vocab_id FROM card_state cs JOIN vocab v ON v.id = cs.vocab_id JOIN lists l ON l.id = v.list_id
-           WHERE cs.kid_id = ?1 AND (?3 IS NULL OR l.foreign_lang = ?3)
+           WHERE cs.kid_id = ?1 AND cs.direction NOT LIKE 'conj:%' AND (?3 IS NULL OR l.foreign_lang = ?3)
              AND cs.vocab_id NOT IN (SELECT ev.vocab_id FROM exam_vocab ev JOIN exams e ON e.id = ev.exam_id WHERE ${examForKidSql('e', '?1')} AND e.date >= ?4)
            GROUP BY cs.vocab_id HAVING MIN(cs.first_seen_at) >= ?2)`,
       )
@@ -1266,7 +1266,7 @@ export const kidProgress = async (db: D1Database, kid: Kid, t = now()) => {
     await db
       .prepare(
         `SELECT v.foreign_text, v.native_text, cs.direction, cs.lapses, cs.reps FROM card_state cs
-         JOIN vocab v ON v.id = cs.vocab_id WHERE cs.kid_id = ? AND cs.lapses > 0
+         JOIN vocab v ON v.id = cs.vocab_id WHERE cs.kid_id = ? AND cs.lapses > 0 AND cs.direction NOT LIKE 'conj:%'
          ORDER BY cs.lapses DESC, cs.reps DESC LIMIT 10`,
       )
       .bind(kid.id)
