@@ -1,0 +1,105 @@
+---
+import type { Exam, List } from '../../../../lib/db';
+import Layout from '../../../../layouts/Layout.astro';
+import Notice from '../../../../components/Notice.astro';
+import ExamWordPicker from '../../../../components/ExamWordPicker.astro';
+import { db } from '../../../../lib/config';
+import { canModifyOwned, examWords, findExam, findKid, findList, languageName, listLists, listTaggedVocab, listTags, UserError } from '../../../../lib/db';
+import { classLabel, classLists, findClass, myClasses } from '../../../../lib/classes';
+import { shortDate, weekdayOf } from '../../../../lib/exam';
+import { examLists } from '../../../../lib/manage';
+import { pagePost, refill } from '../../../../lib/eltern-page';
+
+const post = await pagePost(Astro);
+if (post.response) return post.response;
+const family = Astro.locals.family!;
+let exam: Exam;
+try {
+  exam = await findExam(db(), family.id, Astro.params.id!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect('/eltern/verwalten#tests');
+  throw e;
+}
+const [words, lists, canModify] = await Promise.all([examWords(db(), exam.id), examLists(db(), exam.id), canModifyOwned(db(), family.id, exam)]);
+const cls = exam.class_id ? await findClass(db(), family.id, exam.class_id).catch(() => null) : null;
+const kid = exam.kid_id ? await findKid(db(), family.id, exam.kid_id).catch(() => null) : null;
+// Lists a new word selection may come from: the class's lists for a class test, else all visible ones.
+const choices = exam.class_id
+  ? await classLists(db(), exam.class_id, family.id)
+  : [
+      ...(await listLists(db(), family.id)),
+      ...(await Promise.all((await myClasses(db(), family.id)).map((c) => classLists(db(), c.id, family.id)))).flat(),
+    ];
+const f = post.form;
+const action = f?.get('action');
+let list: List | null = null;
+const listRef = (action === 'exam.update' && f?.get('list')?.toString()) || Astro.url.searchParams.get('liste') || lists[0]?.id;
+if (listRef) list = await findList(db(), family.id, listRef).catch(() => null);
+const [listWords, tags] = list ? await Promise.all([listTaggedVocab(db(), list.id), listTags(db(), list.id)]) : [[], []];
+const self = `/eltern/verwalten/test/${exam.id}`;
+---
+<Layout title={exam.name} back={{ href: '/eltern/verwalten#tests', label: 'Verwalten' }}>
+  <main>
+    <h1>{exam.name}</h1>
+    <Notice flash={post.flash} error={post.error} />
+    <div class="card stack">
+      <p><strong>{weekdayOf(exam.date)}, {shortDate(exam.date)}{exam.date.slice(0, 4)}</strong> · {cls ? `🎒 Klassentest ${classLabel(cls)}` : kid ? `für ${kid.emoji} ${kid.name}` : ''}</p>
+      <p class="small">{words.length} Wörter aus {lists.map((l) => `„${l.name}“`).join(', ') || '–'}</p>
+      <details>
+        <summary class="small">Wörter anzeigen</summary>
+        <ul class="small">{words.map((w) => <li>{w.foreign_text} = {w.native_text}</li>)}</ul>
+      </details>
+      {!canModify && <p class="small muted">Das ist ein Vokabeltest der Klasse. Ändern oder löschen dürfen ihn nur die Familie, die ihn eingetragen hat, und die Admins der Klasse.</p>}
+    </div>
+
+    {canModify && (
+      <>
+        <h2>Name und Datum</h2>
+        <form method="post" class="card form-grid" data-astro-reload>
+          <input type="hidden" name="action" value="exam.update" />
+          <input type="hidden" name="exam" value={exam.id} />
+          <div>
+            <label for="name">Name</label>
+            <input id="name" name="name" required maxlength="80" value={action === 'exam.update' && !f?.has('list') ? refill(f, 'name') : exam.name} />
+          </div>
+          <div>
+            <label for="date">Datum</label>
+            <input id="date" name="date" type="date" required value={action === 'exam.update' && !f?.has('list') ? refill(f, 'date') : exam.date} />
+          </div>
+          <div><button>Speichern</button></div>
+        </form>
+
+        <h2>Wörter neu auswählen</h2>
+        {choices.length > 0 && (
+          <form method="get" class="card form-grid" data-astro-reload>
+            <div>
+              <label for="liste">Liste</label>
+              <select id="liste" name="liste">{choices.map((l) => <option value={l.id} selected={l.id === list?.id}>{l.name} ({languageName(l.foreign_lang)})</option>)}</select>
+            </div>
+            <div><button class="btn-ghost">Liste wählen</button></div>
+          </form>
+        )}
+        {list && listWords.length > 0 && (
+          <form method="post" class="card pick" data-astro-reload>
+            <input type="hidden" name="action" value="exam.update" />
+            <input type="hidden" name="exam" value={exam.id} />
+            <ExamWordPicker list={list} words={listWords} tags={tags} form={action === 'exam.update' ? f : null} />
+            <label class="chk"><input type="checkbox" name="add" value="ja" /> Zu den bisherigen Wörtern hinzufügen (statt sie zu ersetzen)</label>
+            <button>Wörter speichern</button>
+          </form>
+        )}
+
+        <div class="card row spread danger">
+          <span class="small muted">Test löschen (der Lernstand bleibt).</span>
+          <a class="btn btn-danger btn-small" href={`${self}/loeschen`}>Löschen …</a>
+        </div>
+      </>
+    )}
+  </main>
+</Layout>
+<style>
+  .pick { margin-top: 1rem; }
+  .chk { display: flex; align-items: center; gap: 0.45rem; font-weight: 500; margin: 0 0 0.9rem; }
+  .chk input { width: auto; }
+  .danger { margin-top: 2rem; }
+</style>

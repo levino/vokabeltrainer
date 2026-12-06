@@ -1,0 +1,36 @@
+---
+import type { Exam } from '../../../../../lib/db';
+import Layout from '../../../../../layouts/Layout.astro';
+import Notice from '../../../../../components/Notice.astro';
+import { db } from '../../../../../lib/config';
+import { examWords, findExam, UserError } from '../../../../../lib/db';
+import { pagePost } from '../../../../../lib/eltern-page';
+
+const post = await pagePost(Astro);
+if (post.response) return post.response;
+let exam: Exam;
+try {
+  exam = await findExam(db(), Astro.locals.family!.id, Astro.params.id!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect('/eltern/verwalten#tests');
+  throw e;
+}
+const words = await examWords(db(), exam.id);
+const back = `/eltern/verwalten/test/${exam.id}`;
+---
+<Layout title="Test löschen" back={{ href: back, label: exam.name }}>
+  <main>
+    <h1>Vokabeltest „{exam.name}“ löschen?</h1>
+    <Notice error={post.error} />
+    <div class="card stack">
+      <p>Der Test am {exam.date.split('-').reverse().join('.')} mit {words.length} Wörtern verschwindet{exam.class_id ? ' für alle Kinder der Klasse' : ''}: kein Countdown mehr, keine Testwörter in den Runden. Der Lernstand bleibt.</p>
+      <form method="post" class="row" data-astro-reload>
+        <input type="hidden" name="action" value="exam.delete" />
+        <input type="hidden" name="exam" value={exam.id} />
+        <input type="hidden" name="confirm" value="ja" />
+        <button class="btn-danger">Ja, löschen</button>
+        <a class="btn btn-ghost" href={back}>Abbrechen</a>
+      </form>
+    </div>
+  </main>
+</Layout>

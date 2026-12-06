@@ -1,0 +1,99 @@
+---
+import type { List } from '../../../../lib/db';
+import Layout from '../../../../layouts/Layout.astro';
+import Notice from '../../../../components/Notice.astro';
+import ExamWordPicker from '../../../../components/ExamWordPicker.astro';
+import { db } from '../../../../lib/config';
+import { findList, languageName, listKids, listLists, listTaggedVocab, listTags, UserError } from '../../../../lib/db';
+import { classLabel, classLists, myClasses } from '../../../../lib/classes';
+import { berlinDate } from '../../../../lib/exam';
+import { pagePost, refill } from '../../../../lib/eltern-page';
+
+// Step 1 (GET ?liste=): pick the list. Step 2: who, when, which words.
+const post = await pagePost(Astro);
+if (post.response) return post.response;
+const family = Astro.locals.family!;
+const f = post.form;
+const listRef = refill(f, 'list', Astro.url.searchParams.get('liste'));
+const [kids, ownLists, classes] = await Promise.all([listKids(db(), family.id), listLists(db(), family.id), myClasses(db(), family.id)]);
+const byClass = await Promise.all(classes.map((c) => classLists(db(), c.id, family.id)));
+let list: List | null = null;
+if (listRef) {
+  try {
+    list = await findList(db(), family.id, listRef);
+  } catch (e) {
+    if (!(e instanceof UserError)) throw e;
+  }
+}
+const [words, tags] = list ? await Promise.all([listTaggedVocab(db(), list.id), listTags(db(), list.id)]) : [[], []];
+const listClass = list?.class_id ? classes.find((c) => c.id === list.class_id) : undefined;
+const targets = [
+  ...(listClass ? [{ value: `class:${listClass.id}`, label: `🎒 Die ganze Klasse ${classLabel(listClass)}` }] : []),
+  ...kids.map((k) => ({ value: `kid:${k.id}`, label: `${k.emoji} Nur ${k.name}` })),
+];
+const target = refill(f, 'for', targets[0]?.value);
+const hasLists = ownLists.length > 0 || byClass.some((l) => l.length > 0);
+---
+<Layout title="Vokabeltest eintragen" back={{ href: '/eltern/verwalten#tests', label: 'Verwalten' }}>
+  <main>
+    <h1>Vokabeltest eintragen</h1>
+    <Notice flash={post.flash} error={post.error} />
+    <p class="small muted">Bis zum Test mischen die täglichen Runden die Testwörter dazu; am Vortag wird die schriftliche Runde ein Probetest auf Papier.</p>
+
+    {!hasLists ? (
+      <div class="card muted">Erst eine <a href="/eltern/verwalten/liste/neu">Vokabelliste anlegen</a>.</div>
+    ) : (
+      <form method="get" class="card form-grid" data-astro-reload>
+        <div>
+          <label for="liste">Aus welcher Liste?</label>
+          <select id="liste" name="liste">
+            {classes.map((c, i) => byClass[i].length > 0 && (
+              <optgroup label={`Klasse ${classLabel(c)}`}>
+                {byClass[i].map((l) => <option value={l.id} selected={l.id === list?.id}>{l.name} ({languageName(l.foreign_lang)})</option>)}
+              </optgroup>
+            ))}
+            {ownLists.length > 0 && (
+              <optgroup label="Eigene Listen">
+                {ownLists.map((l) => <option value={l.id} selected={l.id === list?.id}>{l.name} ({languageName(l.foreign_lang)})</option>)}
+              </optgroup>
+            )}
+          </select>
+        </div>
+        <div><button class={list ? 'btn-ghost' : ''}>{list ? 'Andere Liste' : 'Weiter'}</button></div>
+      </form>
+    )}
+
+    {list && (
+      words.length === 0 ? (
+        <div class="card muted">„{list.name}“ hat noch keine Wörter. <a href={`/eltern/verwalten/liste/${list.id}#neu`}>Wörter eintragen</a></div>
+      ) : targets.length === 0 ? (
+        <div class="card muted">Erst ein <a href="/eltern/verwalten/kind/neu">Kind anlegen</a>.</div>
+      ) : (
+        <form method="post" class="card step2" data-astro-reload>
+          <input type="hidden" name="action" value="exam.create" />
+          <div class="form-grid">
+            <div>
+              <label for="name">Name des Tests</label>
+              <input id="name" name="name" required maxlength="80" placeholder="z. B. Englisch Unit 3" value={refill(f, 'name', list.name)} />
+            </div>
+            <div>
+              <label for="date">Datum</label>
+              <input id="date" name="date" type="date" required min={berlinDate(Date.now())} value={refill(f, 'date')} />
+            </div>
+          </div>
+          <div class="field for">
+            <label for="for">Für wen?</label>
+            <select id="for" name="for">{targets.map((t) => <option value={t.value} selected={t.value === target}>{t.label}</option>)}</select>
+            {listClass && <p class="small muted">Ein Klassentest gilt für alle Kinder der Klasse; jedes Kind hat seinen eigenen Stand.</p>}
+          </div>
+          <ExamWordPicker list={list} words={words} tags={tags} form={f} />
+          <button>Test eintragen</button>
+        </form>
+      )
+    )}
+  </main>
+</Layout>
+<style>
+  .step2 { margin-top: 1rem; }
+  .for { margin-top: 0.75rem; }
+</style>

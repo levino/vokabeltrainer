@@ -246,3 +246,78 @@ describe('parent forms: lists and words', () => {
     expect((await data.findList(db, a.family.id, list.id)).class_id).toBe(c.id);
   });
 });
+
+describe('parent forms: vocabulary tests', () => {
+  const future = (days: number) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+
+  it('enters a test for a kid with tags, a range or picked words, then edits and deletes it', async () => {
+    const p = await parent('forms-exam');
+    const kid = await data.createKid(db, p.family.id, { name: 'Ben' });
+    ok(await run(p, { action: 'list.create', name: 'Unit 4', foreign_lang: 'en', target: 'family' }));
+    const list = await data.findList(db, p.family.id, 'Unit 4');
+    ok(await run(p, { action: 'vocab.bulk', list: list.id, text: 'red; rot\nblue; blau', tags: 'Seite 5' }));
+    ok(await run(p, { action: 'vocab.bulk', list: list.id, text: 'green; grün\nyellow; gelb', tags: 'Seite 6' }));
+    const words = await data.listVocab(db, list.id);
+
+    const base = { action: 'exam.create', for: `kid:${kid.id}`, name: 'Farben', date: future(5), list: list.id };
+    const r = ok(await run(p, { ...base, mode: 'tags', tags: ['Seite 6'] }));
+    expect(r.flash).toContain('2 Wörter aus „Unit 4“ (Deutsch → Fremdsprache)');
+    expect(r.flash).toContain('Ben übt „Unit 4“ sonst nicht');
+    const exam = await data.findExam(db, p.family.id, 'Farben');
+    expect(exam).toMatchObject({ kid_id: kid.id, class_id: null });
+    expect((await data.examWords(db, exam.id)).map((w) => w.foreign_text)).toEqual(['green', 'yellow']);
+
+    expect(err(await run(p, { ...base, mode: 'tags' }))).toContain('Tag');
+    expect(err(await run(p, { ...base, mode: 'range', from: '3', to: '9' }))).toContain('passt nicht');
+    expect(err(await run(p, { ...base, date: 'Freitag', mode: 'all' }))).toContain('kein Datum');
+    expect(err(await run(p, { ...base, for: 'kid:nobody', mode: 'all' }))).toContain('Kein Kind');
+
+    // Edit: name and date, then replace the words with a range, then add picked words.
+    ok(await run(p, { action: 'exam.update', exam: exam.id, name: 'Farben-Test', date: future(6) }));
+    expect(await data.findExam(db, p.family.id, exam.id)).toMatchObject({ name: 'Farben-Test', date: future(6) });
+    ok(await run(p, { action: 'exam.update', exam: exam.id, list: list.id, mode: 'range', from: '1', to: '2', direction: 'both' }));
+    expect((await data.examWords(db, exam.id)).map((w) => w.foreign_text)).toEqual(['red', 'blue']);
+    ok(await run(p, { action: 'exam.update', exam: exam.id, list: list.id, mode: 'words', words: [words[3].id], add: 'ja' }));
+    expect((await data.examWords(db, exam.id)).map((w) => w.foreign_text)).toEqual(['red', 'blue', 'yellow']);
+
+    expect(ok(await run(p, { action: 'exam.delete', exam: exam.id })).redirect).toBe(`/eltern/verwalten/test/${exam.id}/loeschen`);
+    ok(await run(p, { action: 'exam.delete', exam: exam.id, confirm: 'ja' }));
+    expect(err(await run(p, { action: 'exam.delete', exam: exam.id, confirm: 'ja' }))).toContain('Kein Vokabeltest');
+  });
+
+  it('enters a class test for a class list; other families may not change it', async () => {
+    const a = await parent('forms-cexam-a');
+    const b = await parent('forms-cexam-b');
+    const c = await cls.createClass(db, a.user, a.family, { name: '5e Forms' });
+    const { token } = await inv.createInvite(db, a, { kind: 'class', cls: c });
+    expect((await inv.redeemInvite(db, token, b.user)).ok).toBe(true);
+    ok(await run(a, { action: 'list.create', name: 'Unit 5', foreign_lang: 'en', target: c.id }));
+    const list = await data.findList(db, a.family.id, 'Unit 5');
+    ok(await run(a, { action: 'vocab.bulk', list: list.id, text: 'cat; Katze\ndog; Hund' }));
+
+    ok(await run(a, { action: 'exam.create', for: `class:${c.id}`, name: 'Klassentest', date: future(3), list: list.id, mode: 'all' }));
+    const exam = await data.findExam(db, b.family.id, 'Klassentest');
+    expect(exam).toMatchObject({ class_id: c.id, kid_id: null });
+    expect(err(await run(b, { action: 'exam.update', exam: exam.id, name: 'Anders' }))).toContain('Vokabeltest der Klasse');
+    expect(err(await run(b, { action: 'exam.delete', exam: exam.id, confirm: 'ja' }))).toContain('Vokabeltest der Klasse');
+
+    const own = await data.createList(db, b.family.id, { name: 'Privat', foreign_lang: 'en' });
+    await data.addVocab(db, own, [{ foreign: 'a', native: 'b' }]);
+    expect(err(await run(b, { action: 'exam.create', for: `class:${c.id}`, name: 'X', date: future(3), list: own.id, mode: 'all' }))).toContain('keine Liste dieser Klasse');
+  });
+});
+
+describe('parent forms: second parent', () => {
+  it('invites by e-mail like invite_parent', async () => {
+    const p = await parent('forms-invite');
+    const r = ok(await run(p, { action: 'parent.invite', email: 'Papa@Example.test' }));
+    expect(r.redirect).toBe('/eltern/familie');
+    expect(r.flash).toContain('eingeladen');
+    expect((await data.familyParents(db, p.family.id)).invites).toEqual(['papa@example.test']);
+    expect(err(await run(p, { action: 'parent.invite', email: 'kein-mail' }))).toContain('keine E-Mail');
+    // An existing user with an empty family moves over right away.
+    await parent('forms-invite-existing');
+    const moved = ok(await run(p, { action: 'parent.invite', email: 'forms-invite-existing@example.test' }));
+    expect(moved.flash).toContain('gehört jetzt zu');
+  });
+});

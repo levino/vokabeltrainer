@@ -174,3 +174,15 @@ export const DIRECTION_LABEL: Record<ListDirection, string> = {
   to_foreign: 'Deutsch → Fremdsprache',
   both: 'beide Richtungen',
 };
+
+/** The lists an exam's words come from. */
+export const examLists = async (db: D1Database, examId: string) =>
+  (
+    await db
+      .prepare(
+        `SELECT DISTINCT l.id, l.name, l.foreign_lang FROM exam_vocab ev JOIN vocab v ON v.id = ev.vocab_id JOIN lists l ON l.id = v.list_id
+         WHERE ev.exam_id = ? ORDER BY l.created_at`,
+      )
+      .bind(examId)
+      .all<{ id: string; name: string; foreign_lang: string }>()
+  ).results;
