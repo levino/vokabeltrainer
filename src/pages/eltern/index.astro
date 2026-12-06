@@ -6,7 +6,7 @@ import { classLabel, classLists, myClasses } from '../../lib/classes';
 import { kidOverview } from '../../lib/gamification';
 import KidStatus from '../../components/KidStatus.astro';
 
-// Read-only overview. All changes are made through Claude via the MCP connector.
+// Overview (traffic lights). Changes: /eltern/verwalten or Claude via the MCP connector.
 const family = Astro.locals.family!;
 const [kids, lists, classes] = await Promise.all([listKids(db(), family.id), listLists(db(), family.id), myClasses(db(), family.id)]);
 const listsByClass = await Promise.all(classes.map((c) => classLists(db(), c.id, family.id)));
@@ -17,19 +17,22 @@ const overviews = await Promise.all(kids.map((k) => kidOverview(db(), k, { oral 
   <main>
     <div class="row spread">
       <h1>Elternbereich</h1>
-      <a href="/eltern/familie" class="btn btn-ghost btn-small">⚙️ Familie & KI-Zugang</a>
+      <span class="row topbtns">
+        <a href="/eltern/verwalten" class="btn btn-small">✏️ Verwalten</a>
+        <a href="/eltern/familie" class="btn btn-ghost btn-small">⚙️ Familie</a>
+      </span>
     </div>
 
     <h2>Kinder</h2>
     {kids.length === 0 ? (
-      <div class="card muted">Noch keine Kinder. Bitte in Claude: „Lege das Kind Mia an.“</div>
+      <div class="card muted">Noch keine Kinder. <a href="/eltern/verwalten/kind/neu">Kind anlegen</a></div>
     ) : (
       <div class="kids">
         {kids.map((k, i) => (
-          <a class="card kidcard" href={`/eltern/kind/${k.id}`} style={`border-left: 6px solid ${k.color}`}>
-            <span class="kidname"><span class="em">{k.emoji}</span> <strong>{k.name}</strong> <span class="more muted small">Details ›</span></span>
-            <KidStatus o={overviews[i]} />
-          </a>
+          <div class="card kidcard" style={`border-left: 6px solid ${k.color}`}>
+            <span class="kidname"><a href={`/eltern/kind/${k.id}`}><span class="em">{k.emoji}</span> <strong>{k.name}</strong></a> <a class="more small" href={`/eltern/verwalten/kind/${k.id}`}>Bearbeiten</a></span>
+            <a class="statuslink" href={`/eltern/kind/${k.id}`}><KidStatus o={overviews[i]} /><span class="muted small">Details ›</span></a>
+          </div>
         ))}
       </div>
     )}
@@ -38,7 +41,7 @@ const overviews = await Promise.all(kids.map((k) => kidOverview(db(), k, { oral 
     <summary>Listen &amp; Klassen</summary>
     <h2>Klassen</h2>
     {classes.length === 0 ? (
-      <div class="card muted">Noch in keiner Klasse. In einer Klasse teilen sich Familien die Vokabellisten. Bitte in Claude: „Lege die Klasse 5a Englisch an und gib mir einen Einladungslink für die anderen Eltern.“</div>
+      <div class="card muted">Noch in keiner Klasse. In einer Klasse teilen sich Familien die Vokabellisten; Klassen kommen aus dem Schul-Login, sobald die Schule euch dort freischaltet.</div>
     ) : (
       classes.map((c, i) => (
         <div class="card stack classcard">
@@ -69,7 +72,7 @@ const overviews = await Promise.all(kids.map((k) => kidOverview(db(), k, { oral 
 
     <h2>{classes.length ? 'Eigene Vokabellisten' : 'Vokabellisten'}</h2>
     {lists.length === 0 ? (
-      <div class="card muted">Noch keine Vokabellisten. Bitte in Claude: „Lege die Liste Englisch Unit 3 mit diesen Wörtern an …“</div>
+      <div class="card muted">Noch keine Vokabellisten. <a href="/eltern/verwalten/liste/neu">Liste anlegen</a></div>
     ) : (
       <div class="card">
         <table>
@@ -87,7 +90,7 @@ const overviews = await Promise.all(kids.map((k) => kidOverview(db(), k, { oral 
       </div>
     )}
     </details>
-    <p class="small muted hint">Änderungen (Kinder, Listen, Tests) machst du über Claude – <a href="/eltern/familie#ki">so geht’s</a>.</p>
+    <p class="small muted hint">Kinder, Listen, Wörter und Vokabeltests änderst du unter <a href="/eltern/verwalten">Verwalten</a> – oder bequem per Claude (<a href="/eltern/familie#ki">so geht’s</a>).</p>
   </main>
 </Layout>
 <style>
@@ -95,7 +98,11 @@ const overviews = await Promise.all(kids.map((k) => kidOverview(db(), k, { oral 
   .kids { display: grid; gap: 0.8rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); }
   .kidcard { display: grid; gap: 0.6rem; text-decoration: none; color: var(--ink); min-width: 0; }
   .kidname { display: flex; align-items: center; gap: 0.4rem; }
+  .kidname a:first-child { text-decoration: none; color: var(--ink); }
   .kidname .em { font-size: 1.6rem; }
+  .statuslink { display: grid; gap: 0.3rem; text-decoration: none; color: var(--ink); }
+  .statuslink > .small { justify-self: end; }
+  .topbtns { gap: 0.4rem; }
   .kidname .more { margin-left: auto; }
   .more-box { margin-top: 1.5rem; }
   .more-box summary { cursor: pointer; font-weight: 700; padding: 0.4rem 0; }

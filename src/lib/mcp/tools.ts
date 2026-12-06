@@ -8,7 +8,8 @@ import { berlinDate, countdown, shortDate, weekdayOf } from '../exam';
 import { gamificationLines, getGoals, kidOverview, statusLines, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from '../gamification';
 import { NEW_WORDS_PER_ROUND } from '../packages';
 import { levelSummary } from '../srs';
-import { enqueueDistractors, enqueueSpeech, type JobQueue, vocabJobs } from '../tts-queue';
+import type { JobQueue } from '../tts-queue';
+import { addVocabWithJobs, createExamFor, createListIn, DIRECTION_LABEL, updateListChecked, updateVocabWithJobs } from '../manage';
 import { classLabel, classListImpact, myClasses, classLists } from '../classes';
 import { registerClassTools } from './class-tools';
 import { CONJ_INSTRUCTIONS, registerConjTools } from './conj-tools';
@@ -36,11 +37,6 @@ Klassen: Familien einer Schulklasse teilen sich Listen (list_classes, share_list
 Nichts erfinden: Wörter nur aus Unterlagen des Menschen übernehmen; bei Unklarheit nachfragen. Löschen nur nach ausdrücklicher Zustimmung (erst Vorschau, dann confirm=true).
 ${CONJ_INSTRUCTIONS}`;
 
-const DIRECTION_LABEL: Record<data.ListDirection, string> = {
-  to_native: 'Fremdsprache → Deutsch',
-  to_foreign: 'Deutsch → Fremdsprache',
-  both: 'beide Richtungen',
-};
 const kidLine = (k: Kid) =>
   `${k.emoji} ${k.name} (id ${k.id}) · bis ${NEW_WORDS_PER_ROUND} neue Wörter/Runde · ${k.session_size} Aufgaben/Runde`;
 
@@ -113,7 +109,7 @@ export type RegisterTool = ReturnType<typeof toolRegistrar>;
 
 /** Registers all parent-facing tools on the given server. */
 export const registerTools = (server: McpServer, ctx: ToolContext) => {
-  const { db, user, family, speechQueue, reportAdmin = false } = ctx;
+  const { db, user, family, reportAdmin = false } = ctx;
   const tool = toolRegistrar(server);
 
   tool(
@@ -232,16 +228,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       },
     },
     async ({ class: classRef, family_only, ...a }) => {
-      if (classRef && family_only) throw new UserError('Bitte entweder class oder family_only angeben, nicht beides.');
-      const classes = family_only ? [] : await myClasses(db, family.id);
-      let cls = classRef ? classes.find((c) => c.id === classRef.trim() || c.name.toLowerCase() === classRef.trim().toLowerCase()) : undefined;
-      if (classRef && !cls) throw new UserError(`Keine Klasse „${classRef}“. Klassen: ${classes.map((c) => c.name).join(', ') || 'keine'}.`);
-      if (!classRef && classes.length > 1)
-        throw new UserError(
-          `Ihr seid in mehreren Klassen (${classes.map((c) => `„${c.name}“`).join(', ')}). Bitte mit class angeben, wohin die Liste gehört, oder family_only=true für eine private Liste.`,
-        );
-      if (!classRef && classes.length === 1) cls = classes[0];
-      const l = await data.createList(db, family.id, { ...a, class_id: cls?.id ?? null });
+      const { list: l, cls } = await createListIn(ctx, { ...a, classRef, familyOnly: family_only });
       return `Liste „${l.name}“ angelegt (id ${l.id}, ${languageName(l.foreign_lang)} → ${languageName(l.native_lang)})${
         cls ? ` in der Klasse „${cls.name}“ – alle Familien der Klasse sehen sie` : ' – privat für eure Familie'
       }.`;
@@ -257,11 +244,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       annotations: { idempotentHint: true },
     },
     async ({ list, ...patch }) => {
-      const l = await data.findList(db, family.id, list);
-      await data.assertCanModifyList(db, family.id, l);
-      const n = await data.updateList(db, l, patch);
-      if (n.foreign_lang !== l.foreign_lang || n.native_lang !== l.native_lang)
-        await enqueueSpeech(speechQueue, vocabJobs(await data.listVocab(db, n.id), n));
+      const n = await updateListChecked(ctx, await data.findList(db, family.id, list), patch);
       return `Gespeichert: „${n.name}“ (${languageName(n.foreign_lang)} → ${languageName(n.native_lang)}).`;
     },
   );
@@ -299,17 +282,8 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     },
     async (a) => {
       const l = await data.findList(db, family.id, a.list);
-      const { added, skipped } = await data.addVocab(db, l, a.items);
-      await enqueueSpeech(speechQueue, vocabJobs(added, l));
       // Multiple-choice distractors: given ones are stored, the others made in the queue.
-      const auto: string[] = [];
-      for (const v of added) {
-        const given = a.items.find((it) => it.foreign.trim() === v.foreign_text && it.native.trim() === v.native_text)?.distractors;
-        if (given && (given.to_foreign?.length || given.to_native?.length))
-          await data.saveDistractors(db, v, { toForeign: given.to_foreign ?? [], toNative: given.to_native ?? [] }, 'parent');
-        else auto.push(v.id);
-      }
-      await enqueueDistractors(speechQueue, await data.markDistractorsNeeded(db, auto));
+      const { added, skipped } = await addVocabWithJobs(ctx, l, a.items);
       return `${added.length} Wörter zu „${l.name}“ hinzugefügt${skipped.length ? `, ${skipped.length} Dubletten übersprungen` : ''}.`;
     },
   );
@@ -406,11 +380,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       annotations: { idempotentHint: true },
     },
     async ({ id, distractors, ...patch }) => {
-      const v = await data.updateVocab(db, family.id, id, patch);
-      if (patch.foreign || patch.native) await enqueueSpeech(speechQueue, vocabJobs([v], await data.findList(db, family.id, v.list_id)));
-      if (distractors && (distractors.to_foreign?.length || distractors.to_native?.length))
-        await data.saveDistractors(db, v, { toForeign: distractors.to_foreign ?? [], toNative: distractors.to_native ?? [] }, 'parent');
-      else if (patch.foreign || patch.native) await enqueueDistractors(speechQueue, await data.markDistractorsNeeded(db, [v.id]));
+      const v = await updateVocabWithJobs(ctx, id, patch, distractors);
       return `Gespeichert: ${v.foreign_text} = ${v.native_text}`;
     },
   );
@@ -589,23 +559,9 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       },
     },
     async ({ class: classRef, family_only, ...a }) => {
-      if (classRef && family_only) throw new UserError('Bitte entweder class oder family_only angeben, nicht beides.');
-      const kid = a.kid ? await data.findKid(db, family.id, a.kid) : null;
-      let classId: string | null = null;
-      if (!family_only) {
-        const classes = await myClasses(db, family.id);
-        if (classRef) {
-          const cls = classes.find((c) => c.id === classRef.trim() || c.name.toLowerCase() === classRef.trim().toLowerCase());
-          if (!cls) throw new UserError(`Keine Klasse „${classRef}“. Klassen: ${classes.map((c) => c.name).join(', ') || 'keine'}.`);
-          classId = cls.id;
-        } else {
-          // Like create_list: a class list makes a class test (the family's class, or the list's class).
-          const list = await data.findList(db, family.id, a.list);
-          if (list.class_id && classes.some((c) => c.id === list.class_id)) classId = list.class_id;
-        }
-      }
-      if (!classId && !kid) throw new UserError('Bitte mit kid angeben, für welches Kind der Test ist (oder mit class für welche Klasse).');
-      const r = await data.createExam(db, family.id, classId ? null : kid, { name: a.name, date: a.date, classId, ...selectionOf(a) });
+      // Like create_list: a class list makes a class test (the family's class, or the list's class).
+      const r = await createExamFor(ctx, { kidRef: a.kid, classRef, familyOnly: family_only, name: a.name, date: a.date, ...selectionOf(a) });
+      const { classId, kid } = r;
       const past = r.exam.date < berlinToday() ? ' Achtung: das Datum liegt in der Vergangenheit.' : '';
       const who = classId ? 'die ganze Klasse' : kid!.name;
       const hint = !classId && !r.assigned ? ` Hinweis: ${kid!.name} lernt „${r.list.name}“ sonst nicht – die Wörter kommen nur über „Für den Test üben“ dran.` : '';

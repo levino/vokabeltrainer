@@ -1,0 +1,26 @@
+---
+import Layout from '../../../../layouts/Layout.astro';
+import Notice from '../../../../components/Notice.astro';
+import KidLook from '../../../../components/KidLook.astro';
+import { pagePost, refill } from '../../../../lib/eltern-page';
+
+const post = await pagePost(Astro);
+if (post.response) return post.response;
+const f = post.form;
+---
+<Layout title="Kind anlegen" back={{ href: '/eltern/verwalten', label: 'Verwalten' }}>
+  <main>
+    <h1>Kind anlegen</h1>
+    <Notice flash={post.flash} error={post.error} />
+    <form method="post" class="card" data-astro-reload>
+      <input type="hidden" name="action" value="kid.create" />
+      <div class="field">
+        <label for="name">Vorname</label>
+        <input id="name" name="name" required maxlength="40" autocomplete="off" value={refill(f, 'name')} />
+      </div>
+      <KidLook emoji={refill(f, 'emoji', '🦊')} color={refill(f, 'color')} />
+      <p class="small muted">Kinder haben keinen eigenen Login: Sie tippen am Tablet oder Handy auf ihr Bild.</p>
+      <button>Anlegen</button>
+    </form>
+  </main>
+</Layout>

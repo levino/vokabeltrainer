@@ -1,0 +1,184 @@
+---
+import type { Kid } from '../../../../lib/db';
+import Layout from '../../../../layouts/Layout.astro';
+import Notice from '../../../../components/Notice.astro';
+import KidLook from '../../../../components/KidLook.astro';
+import { db } from '../../../../lib/config';
+import { findKid, kidAssignments, languageName, LIST_DIRECTIONS, listLists, UserError } from '../../../../lib/db';
+import { classLabel, classLists, myClasses } from '../../../../lib/classes';
+import { getGoals } from '../../../../lib/gamification';
+import { DIRECTION_LABEL } from '../../../../lib/manage';
+import { MAX_ROUND_SIZE } from '../../../../lib/packages';
+import { pagePost, refill } from '../../../../lib/eltern-page';
+
+const post = await pagePost(Astro);
+if (post.response) return post.response;
+const family = Astro.locals.family!;
+let kid: Kid;
+try {
+  kid = await findKid(db(), family.id, Astro.params.id!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect('/eltern/verwalten');
+  throw e;
+}
+const [assignments, classes, ownLists, goals] = await Promise.all([
+  kidAssignments(db(), kid.id),
+  myClasses(db(), family.id),
+  listLists(db(), family.id),
+  getGoals(db(), kid),
+]);
+const classListsAll = await Promise.all(classes.map((c) => classLists(db(), c.id, family.id)));
+const assigned = new Set(assignments.map((a) => a.list_id));
+const groups = [
+  ...classes.map((c, i) => ({ label: `Klasse ${classLabel(c)}`, lists: classListsAll[i].filter((l) => !assigned.has(l.id)) })),
+  { label: classes.length ? 'Eigene Listen' : 'Listen', lists: ownLists.filter((l) => !assigned.has(l.id)) },
+].filter((g) => g.lists.length);
+const f = post.form;
+const self = `/eltern/verwalten/kind/${kid.id}`;
+---
+<Layout title={`${kid.name} bearbeiten`} back={{ href: '/eltern/verwalten', label: 'Verwalten' }}>
+  <main>
+    <h1>{kid.emoji} {kid.name}</h1>
+    <Notice flash={post.flash} error={post.error} />
+    <p class="small"><a href={`/eltern/kind/${kid.id}`}>Lernstand ansehen ›</a></p>
+
+    <h2>Listen, die {kid.name} übt</h2>
+    <div class="card">
+      {assignments.length === 0 ? <p class="muted">Noch keine Liste zugewiesen.</p> : (
+        <ul class="rows">
+          {assignments.map((a) => (
+            <li>
+              <div><strong>{a.name}</strong> <span class="small muted">· {languageName(a.foreign_lang)}</span>{!a.active && <span class="pill">pausiert</span>}</div>
+              <div class="row actions">
+                <form method="post" class="row" data-astro-reload>
+                  <input type="hidden" name="action" value="assign" />
+                  <input type="hidden" name="kid" value={kid.id} />
+                  <input type="hidden" name="list" value={a.list_id} />
+                  <select name="direction" aria-label="Richtung">
+                    {LIST_DIRECTIONS.map((d) => <option value={d} selected={d === a.direction}>{DIRECTION_LABEL[d]}</option>)}
+                  </select>
+                  <button class="btn-ghost btn-small">Speichern</button>
+                </form>
+                <form method="post" data-astro-reload>
+                  <input type="hidden" name="action" value="pause" />
+                  <input type="hidden" name="kid" value={kid.id} />
+                  <input type="hidden" name="list" value={a.list_id} />
+                  <input type="hidden" name="active" value={a.active ? 'nein' : 'ja'} />
+                  <button class="btn-ghost btn-small">{a.active ? 'Pausieren' : 'Fortsetzen'}</button>
+                </form>
+                <form method="post" data-astro-reload>
+                  <input type="hidden" name="action" value="unassign" />
+                  <input type="hidden" name="kid" value={kid.id} />
+                  <input type="hidden" name="list" value={a.list_id} />
+                  <button class="btn-ghost btn-small">Entfernen</button>
+                </form>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p class="small muted">Pausierte Listen kommen nicht in die tägliche Runde, können aber weiter geübt werden. Entfernen behält den Lernstand.</p>
+      {groups.length > 0 ? (
+        <form method="post" class="stack addlist" data-astro-reload>
+          <input type="hidden" name="action" value="assign" />
+          <input type="hidden" name="kid" value={kid.id} />
+          <div class="form-grid">
+            <div>
+              <label for="list">Liste hinzufügen</label>
+              <select id="list" name="list" required>
+                {groups.map((g) => (
+                  <optgroup label={g.label}>
+                    {g.lists.map((l) => <option value={l.id}>{l.name} ({languageName(l.foreign_lang)}, {l.word_count} Wörter)</option>)}
+                  </optgroup>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label for="direction">Richtung</label>
+              <select id="direction" name="direction">
+                {LIST_DIRECTIONS.map((d) => <option value={d} selected={d === 'both'}>{DIRECTION_LABEL[d]}</option>)}
+              </select>
+            </div>
+            <div><button>Zuweisen</button></div>
+          </div>
+        </form>
+      ) : (
+        <p class="small muted">Alle Listen sind zugewiesen. <a href="/eltern/verwalten/liste/neu">Neue Liste anlegen</a></p>
+      )}
+    </div>
+
+    <h2>Klassen</h2>
+    <div class="card">
+      {classes.length === 0 ? (
+        <p class="muted">Eure Familie ist noch in keiner Klasse. Klassen kommen aus dem Schul-Login, sobald die Schule euch dort freischaltet.</p>
+      ) : (
+        <ul class="rows">
+          {classes.map((c) => {
+            const inClass = c.my_kids.some((k) => k.id === kid.id);
+            return (
+              <li>
+                <div><strong>🎒 {classLabel(c)}</strong>{inClass && <span class="pill">{kid.name} ist dabei</span>}</div>
+                <form method="post" class="row" data-astro-reload>
+                  <input type="hidden" name="kid" value={kid.id} />
+                  <input type="hidden" name="class" value={c.id} />
+                  {inClass ? (
+                    <>
+                      <input type="hidden" name="action" value="kid.class.remove" />
+                      <button class="btn-ghost btn-small">Aus der Klasse nehmen</button>
+                    </>
+                  ) : (
+                    <>
+                      <input type="hidden" name="action" value="kid.class.add" />
+                      <label class="check small"><input type="checkbox" name="assign_lists" value="ja" checked /> alle Listen der Klasse zuweisen</label>
+                      <button class="btn-small">In die Klasse</button>
+                    </>
+                  )}
+                </form>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p class="small muted">Welche Klassen es gibt, kommt aus dem Schul-Login. Hier legt ihr fest, welches Kind in welcher Klasse ist – dann sieht es die Vokabeltests der Klasse.</p>
+    </div>
+
+    <h2>Name, Bild und Runden</h2>
+    <form method="post" class="card" data-astro-reload>
+      <input type="hidden" name="action" value="kid.update" />
+      <input type="hidden" name="kid" value={kid.id} />
+      <div class="field">
+        <label for="name">Vorname</label>
+        <input id="name" name="name" required maxlength="40" autocomplete="off" value={refill(f, 'name', kid.name)} />
+      </div>
+      <KidLook emoji={refill(f, 'emoji', kid.emoji)} color={refill(f, 'color', kid.color)} />
+      <div class="form-grid">
+        <div>
+          <label for="session_size">Aufgaben pro Runde</label>
+          <input id="session_size" name="session_size" type="number" min="1" max={MAX_ROUND_SIZE} inputmode="numeric" value={refill(f, 'session_size', String(kid.session_size))} />
+        </div>
+        <div>
+          <label for="weekly_goal">Wochenziel (Tage)</label>
+          <input id="weekly_goal" name="weekly_goal" type="number" min="1" max="7" inputmode="numeric" value={refill(f, 'weekly_goal', String(goals.weekly))} />
+        </div>
+      </div>
+      <p><button>Speichern</button></p>
+    </form>
+
+    <h2>Kind löschen</h2>
+    <div class="card row spread">
+      <span class="small muted">Löscht {kid.name} mit dem gesamten Lernstand.</span>
+      <a class="btn btn-danger btn-small" href={`${self}/loeschen`}>Löschen …</a>
+    </div>
+  </main>
+</Layout>
+<style>
+  .rows { list-style: none; margin: 0 0 0.6rem; padding: 0; }
+  .rows li { display: grid; gap: 0.4rem; padding: 0.7rem 0; border-bottom: 1px solid var(--line); min-width: 0; }
+  .rows .pill { margin-left: 0.4rem; }
+  .actions { gap: 0.4rem; }
+  .actions form { margin: 0; }
+  .actions select { width: auto; }
+  .addlist { margin-top: 1rem; }
+  .check { display: inline-flex; align-items: center; gap: 0.3rem; font-weight: 500; margin: 0; }
+  .check input { width: auto; }
+</style>

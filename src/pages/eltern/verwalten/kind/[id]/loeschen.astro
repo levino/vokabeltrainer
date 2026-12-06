@@ -1,0 +1,44 @@
+---
+import type { Kid } from '../../../../../lib/db';
+import Layout from '../../../../../layouts/Layout.astro';
+import Notice from '../../../../../components/Notice.astro';
+import { db } from '../../../../../lib/config';
+import { findKid, UserError } from '../../../../../lib/db';
+import { kidDeletePreview } from '../../../../../lib/manage';
+import { pagePost } from '../../../../../lib/eltern-page';
+
+const post = await pagePost(Astro);
+if (post.response) return post.response;
+let kid: Kid;
+try {
+  kid = await findKid(db(), Astro.locals.family!.id, Astro.params.id!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect('/eltern/verwalten');
+  throw e;
+}
+const p = await kidDeletePreview(db(), kid);
+---
+<Layout title={`${kid.name} löschen`} back={{ href: `/eltern/verwalten/kind/${kid.id}`, label: kid.name }}>
+  <main>
+    <h1>{kid.emoji} {kid.name} löschen?</h1>
+    <Notice error={post.error} />
+    <div class="card stack">
+      <p>Das kann nicht rückgängig gemacht werden. Verloren geht:</p>
+      <ul>
+        <li>das Profil von {kid.name} am Tablet</li>
+        <li>der Lernstand: {p.cards} geübte Karten, {p.answers} Antworten</li>
+        <li>{p.lists} Listen-Zuweisungen (die Listen selbst bleiben)</li>
+        {p.tests > 0 && <li>{p.tests} geschriebene Tests mit Ergebnissen</li>}
+        {p.exams > 0 && <li>{p.exams} eingetragene Vokabeltests nur für {kid.name}</li>}
+        <li>Punkte, Serie und Abzeichen</li>
+      </ul>
+      <form method="post" class="row" data-astro-reload>
+        <input type="hidden" name="action" value="kid.delete" />
+        <input type="hidden" name="kid" value={kid.id} />
+        <input type="hidden" name="confirm" value="ja" />
+        <button class="btn-danger">Ja, {kid.name} endgültig löschen</button>
+        <a class="btn btn-ghost" href={`/eltern/verwalten/kind/${kid.id}`}>Abbrechen</a>
+      </form>
+    </div>
+  </main>
+</Layout>

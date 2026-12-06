@@ -10,7 +10,7 @@ import { countdown, shortDate, weekdayOf } from '../../../lib/exam';
 import { NEW_WORDS_PER_ROUND } from '../../../lib/packages';
 import { FSRS_DESCRIPTION, FSRS_LABEL, LEVEL_LABEL, levelSummary } from '../../../lib/srs';
 
-// Read-only. Settings and assignments are changed through Claude (MCP).
+// Read-only; changes: /eltern/verwalten/kind/[id] or Claude (MCP).
 const family = Astro.locals.family!;
 let kid: Kid;
 try {
@@ -37,7 +37,10 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 ---
 <Layout title={kid.name} back={{ href: '/eltern', label: 'Elternbereich' }}>
   <main>
-    <h1>{kid.emoji} {kid.name}</h1>
+    <div class="row spread">
+      <h1>{kid.emoji} {kid.name}</h1>
+      <a class="btn btn-ghost btn-small" href={`/eltern/verwalten/kind/${kid.id}`}>✏️ Bearbeiten</a>
+    </div>
     <div class="card" style={`border-left: 6px solid ${kid.color}`}>
       <KidStatus o={overview} />
     </div>
@@ -58,7 +61,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 
       <h3>Listen</h3>
       {progress.lists.length === 0 ? (
-        <p class="muted">Noch keine Listen zugewiesen. Bitte in Claude: „Weise {kid.name} die Liste … zu.“</p>
+        <p class="muted">Noch keine Listen zugewiesen. <a href={`/eltern/verwalten/kind/${kid.id}`}>Liste zuweisen</a></p>
       ) : (
         <>
           <ul class="lists">
@@ -82,7 +85,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 
       <h3>Vokabeltests</h3>
       {exams.length === 0 ? (
-        <p class="muted">Keine Vokabeltests eingetragen. In Claude z. B.: „{kid.name} schreibt am Freitag einen Test über Unit 3.“</p>
+        <p class="muted">Keine Vokabeltests eingetragen. <a href="/eltern/verwalten/test/neu">Vokabeltest eintragen</a></p>
       ) : (
         <ul class="plain exams">
           {exams.map((e) => (
@@ -124,7 +127,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
       <p class="small">Bis {NEW_WORDS_PER_ROUND} neue Wörter pro Runde · {kid.session_size} Aufgaben pro Runde · Lernmethode: {FSRS_LABEL}</p>
       <p class="small muted">So wird geübt: Schriftlich (auf Papier) nur Deutsch → Fremdsprache – richtig ist es nur, wenn es genau so dasteht, mit Artikel und Akzenten. Mündlich 70 % Deutsch → Fremdsprache und 30 % Hören → Deutsch. Ein neues Wort wird zuerst einmal gezeigt, vorgelesen und abgeschrieben (ohne Bewertung), ein paar Aufgaben später abgefragt.</p>
       <p class="small muted">Vor einem Vokabeltest mischen die Runden Testwörter und übrigen Wortschatz: mehr als 7 Tage vorher 2 von 10 Aufgaben, 4–7 Tage vorher 5, 2–3 Tage vorher 6, am Vortag 7 – dann ist die schriftliche Runde ein Probetest auf Papier mit allen Testwörtern. Am Testtag gelten die Aufgaben als erledigt; Aufwärmen ist freiwillig.</p>
-      <p class="small muted">{FSRS_DESCRIPTION} Ändern über Claude, z. B. „Stelle bei {kid.name} 15 Aufgaben pro Runde ein.“</p>
+      <p class="small muted">{FSRS_DESCRIPTION} Ändern unter <a href={`/eltern/verwalten/kind/${kid.id}`}>Bearbeiten</a>.</p>
     </details>
   </main>
 </Layout>

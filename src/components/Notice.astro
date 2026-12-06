@@ -1,0 +1,10 @@
+---
+/** Message after a saved form (flash) or the error of a failed one. */
+interface Props {
+  flash?: string | null;
+  error?: string | null;
+}
+const { flash, error } = Astro.props;
+---
+{flash && <p class="notice" role="status">{flash}</p>}
+{error && <p class="error" role="alert">{error}</p>}
