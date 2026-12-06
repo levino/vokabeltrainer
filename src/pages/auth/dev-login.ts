@@ -11,6 +11,6 @@ export const GET: APIRoute = async ({ url, cookies, redirect }) => {
     email: `${url.searchParams.get('as') ?? 'parent'}@example.test`,
     name: 'Test Elternteil',
   });
-  await setSession(cookies, url, sessionSecret(), user.id);
+  await setSession(cookies, url, await sessionSecret(), user.id);
   return redirect(safeNext(url.searchParams.get('next')), 302);
 };

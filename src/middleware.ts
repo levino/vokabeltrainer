@@ -1,9 +1,11 @@
 import { defineMiddleware } from 'astro:middleware';
-import { isParentUnlocked, readSession } from './lib/auth/session';
+import { readSession } from './lib/auth/session';
 import { db, sessionSecret } from './lib/config';
 import { familyOf, getUser } from './lib/db';
 
-const PUBLIC = [/^\/login$/, /^\/auth\//, /^\/oauth\/(register|token)$/, /^\/\.well-known\//, /^\/mcp$/, /^\/manifest\.webmanifest$/];
+// /mcp, /oauth/token, /oauth/register and /.well-known/* never reach Astro:
+// src/worker.ts hands them to the OAuth provider.
+const PUBLIC = [/^\/login$/, /^\/auth\//, /^\/manifest\.webmanifest$/];
 
 export const onRequest = defineMiddleware(async (ctx, next) => {
   const path = ctx.url.pathname;
@@ -19,7 +21,7 @@ export const onRequest = defineMiddleware(async (ctx, next) => {
       return new Response('Cross-site request blocked', { status: 403 });
   }
 
-  const uid = await readSession(ctx.cookies, sessionSecret());
+  const uid = await readSession(ctx.cookies, await sessionSecret());
   const user = uid ? await getUser(db(), uid) : null;
   const family = user ? await familyOf(db(), user.id) : null;
   if (!user || !family) {
@@ -29,10 +31,6 @@ export const onRequest = defineMiddleware(async (ctx, next) => {
   ctx.locals.user = user;
   ctx.locals.family = family;
 
-  if (path.startsWith('/eltern') && path !== '/eltern/pin' && family.parent_pin) {
-    if (!(await isParentUnlocked(ctx.cookies, sessionSecret(), family.id)))
-      return ctx.redirect(`/eltern/pin?next=${encodeURIComponent(path + ctx.url.search)}`);
-  }
   const res = await next();
   res.headers.set('x-frame-options', 'DENY');
   res.headers.set('referrer-policy', 'same-origin');

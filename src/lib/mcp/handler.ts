@@ -1,0 +1,30 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+import { familyOf, getUser } from '../db';
+import type { McpProps } from './provider';
+import { INSTRUCTIONS, registerTools, type ToolContext } from './tools';
+
+/** Builds the MCP server for one authenticated parent. */
+export const buildServer = (ctx: ToolContext) => {
+  const server = new McpServer({ name: 'vokabeltrainer', title: 'Vokabeltrainer', version: '0.2.0' }, { instructions: INSTRUCTIONS });
+  registerTools(server, ctx);
+  return server;
+};
+
+/** Stateless Streamable HTTP: one server and transport per request. */
+export const handleMcp = async (request: Request, db: D1Database, userId: string) => {
+  const user = await getUser(db, userId);
+  const family = user ? await familyOf(db, user.id) : null;
+  if (!user || !family) return new Response('Unknown user', { status: 403 });
+  const server = buildServer({ db, user, family });
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  await server.connect(transport);
+  return transport.handleRequest(request);
+};
+
+/** The OAuth provider calls this only with a valid access token. */
+export const mcpHandler = {
+  fetch(request: Request, env: Env, ctx: ExecutionContext & { props?: McpProps }) {
+    return handleMcp(request, env.DB, ctx.props!.userId);
+  },
+};

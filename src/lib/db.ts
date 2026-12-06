@@ -26,7 +26,6 @@ export interface User {
 export interface Family {
   id: string;
   name: string;
-  parent_pin: string | null;
 }
 export interface Kid {
   id: string;
@@ -122,7 +121,7 @@ export const upsertUserFromOidc = async (
 export const familyOf = (db: D1Database, userId: string) =>
   db
     .prepare(
-      `SELECT f.id, f.name, f.parent_pin FROM families f
+      `SELECT f.id, f.name FROM families f
        JOIN family_members m ON m.family_id = f.id
        WHERE m.user_id = ? ORDER BY m.created_at LIMIT 1`,
     )
@@ -175,20 +174,11 @@ export const inviteParent = async (db: D1Database, familyId: string, email: stri
   return 'invited' as const;
 };
 
-export const updateFamily = async (
-  db: D1Database,
-  familyId: string,
-  patch: { name?: string; parent_pin?: string | null },
-) => {
+export const updateFamily = async (db: D1Database, familyId: string, patch: { name?: string }) => {
   if (patch.name !== undefined) {
     const name = patch.name.trim();
     if (!name) throw new UserError('Der Familienname darf nicht leer sein.');
     await db.prepare('UPDATE families SET name = ? WHERE id = ?').bind(name, familyId).run();
-  }
-  if (patch.parent_pin !== undefined) {
-    const pin = patch.parent_pin?.trim() || null;
-    if (pin !== null && !/^\d{4,8}$/.test(pin)) throw new UserError('Die PIN muss aus 4 bis 8 Ziffern bestehen.');
-    await db.prepare('UPDATE families SET parent_pin = ? WHERE id = ?').bind(pin, familyId).run();
   }
 };
 
@@ -500,6 +490,18 @@ export const kidAssignments = async (db: D1Database, kidId: string) =>
       )
       .bind(kidId)
       .all<Assignment & { name: string; foreign_lang: string; native_lang: string }>()
+  ).results;
+
+/** Which kids learn a list (read-only view for the parent area). */
+export const listAssignments = async (db: D1Database, listId: string) =>
+  (
+    await db
+      .prepare(
+        `SELECT kl.kid_id, kl.list_id, kl.direction, kl.active, k.name, k.emoji, k.color
+         FROM kid_lists kl JOIN kids k ON k.id = kl.kid_id WHERE kl.list_id = ? ORDER BY k.created_at`,
+      )
+      .bind(listId)
+      .all<Assignment & { name: string; emoji: string; color: string }>()
   ).results;
 
 // ───────────────────────────────── learning ─────────────────────────────────

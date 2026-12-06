@@ -12,8 +12,6 @@ CREATE TABLE users (
 CREATE TABLE families (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
-  -- Optional 4–8 digit PIN guarding the parent area on the kids' tablet.
-  parent_pin TEXT,
   created_at INTEGER NOT NULL
 );
 
@@ -111,20 +109,10 @@ CREATE TABLE reviews (
 );
 CREATE INDEX reviews_kid ON reviews(kid_id, reviewed_at);
 
--- OAuth 2.1 authorization server for MCP clients (Claude.ai etc.).
-CREATE TABLE oauth_clients (
-  client_id TEXT PRIMARY KEY,
-  client_name TEXT,
-  redirect_uris TEXT NOT NULL,
+-- Secrets the app generates itself (e.g. the session cookie signing key), so
+-- no manual `wrangler secret put` is needed.
+CREATE TABLE app_secrets (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
   created_at INTEGER NOT NULL
-);
-
-CREATE TABLE oauth_codes (
-  code TEXT PRIMARY KEY,
-  client_id TEXT NOT NULL,
-  user_id TEXT NOT NULL,
-  redirect_uri TEXT NOT NULL,
-  code_challenge TEXT NOT NULL,
-  resource TEXT,
-  expires_at INTEGER NOT NULL
 );

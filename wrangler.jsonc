@@ -1,26 +1,30 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "vokabeltrainer",
-  "main": "@astrojs/cloudflare/entrypoints/server",
+  // Custom entry: the OAuth provider for MCP wraps Astro's handler.
+  "main": "./src/worker.ts",
   "compatibility_date": "2026-11-01",
-  "compatibility_flags": ["nodejs_compat"],
+  // global_fetch_strictly_public: required by the OAuth provider for
+  // Client ID Metadata Documents (it fetches client metadata URLs).
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": { "directory": "./dist", "binding": "ASSETS" },
   "observability": { "enabled": true },
+  "routes": [{ "pattern": "vokabeltrainer.levinkeller.de", "custom_domain": true }],
   "vars": {
     "OIDC_ISSUER": "https://id.levinkeller.de",
-    "OIDC_CLIENT_ID": "",
+    // Zitadel app "vokabeltrainer-web" (PKCE, no client secret).
+    "OIDC_CLIENT_ID": "402762012213444705",
     // Optional comma-separated allow-list of e-mail addresses. Empty = every
     // account on id.levinkeller.de may log in (each gets its own family).
-    "ALLOWED_EMAILS": ""
+    "ALLOWED_EMAILS": "post@levinkeller.de,luzlottakeller@gmail.com"
   },
-  // Secrets (wrangler secret put …): SESSION_SECRET, OIDC_CLIENT_SECRET
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "vokabeltrainer",
-      // Replace with the id from `wrangler d1 create vokabeltrainer`.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "64aafd3e-144d-4ef8-b7b1-34654ad1074e",
       "migrations_dir": "migrations"
     }
-  ]
+  ],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "d48f6292185344e781a89470eff0dfe2" }]
 }

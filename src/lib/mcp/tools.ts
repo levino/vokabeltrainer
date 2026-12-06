@@ -1,3 +1,7 @@
+import type { McpServer, ToolCallback } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { ShapeOutput, ZodRawShapeCompat } from '@modelcontextprotocol/sdk/server/zod-compat.js';
+import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
 import * as data from '../db';
 import { type Family, type Kid, languageName, type User, UserError } from '../db';
 import { ALGORITHMS, schedulers } from '../srs';
@@ -7,41 +11,11 @@ export interface ToolContext {
   db: D1Database;
   user: User;
   family: Family;
-  origin: string;
 }
 
-type JsonSchema = Record<string, unknown>;
-interface Tool {
-  name: string;
-  title: string;
-  description: string;
-  inputSchema: JsonSchema;
-  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean };
-  run(args: Record<string, unknown>, ctx: ToolContext): Promise<string>;
-}
-
-const str = (desc: string): JsonSchema => ({ type: 'string', description: desc });
-const obj = (properties: Record<string, JsonSchema>, required: string[] = []): JsonSchema => ({
-  type: 'object',
-  properties,
-  required,
-  additionalProperties: false,
-});
-
-const need = (args: Record<string, unknown>, key: string): string => {
-  const v = args[key];
-  if (typeof v !== 'string' || !v.trim()) throw new UserError(`Parameter „${key}“ fehlt.`);
-  return v;
-};
-const opt = (args: Record<string, unknown>, key: string): string | undefined =>
-  typeof args[key] === 'string' ? (args[key] as string) : undefined;
-const optInt = (args: Record<string, unknown>, key: string): number | undefined => {
-  const v = args[key];
-  if (v === undefined || v === null) return undefined;
-  const n = typeof v === 'string' ? Number(v) : v;
-  if (typeof n !== 'number' || !Number.isInteger(n)) throw new UserError(`${key} muss eine ganze Zahl sein.`);
-  return n;
-};
+export const INSTRUCTIONS = `Vokabeltrainer für Kinder. Eltern pflegen hier Vokabellisten und weisen sie ihren Kindern zu; die Kinder lernen am Tablet (Wort sehen, auf Papier schreiben oder sagen, aufdecken, selbst bewerten).
+Typischer Ablauf: overview → create_list → add_vocab (z. B. aus einem Foto der Schulbuchseite) → assign_list.
+Nichts erfinden: Wörter nur aus Unterlagen des Menschen übernehmen; bei Unklarheit nachfragen. Löschen nur nach ausdrücklicher Zustimmung (erst Vorschau, dann confirm=true).`;
 
 const DIRECTION_LABEL: Record<data.ListDirection, string> = {
   to_native: 'Fremdsprache → Deutsch',
@@ -51,32 +25,57 @@ const DIRECTION_LABEL: Record<data.ListDirection, string> = {
 const kidLine = (k: Kid) =>
   `${k.emoji} ${k.name} (id ${k.id}) · Methode: ${schedulers[k.algorithm].label} · ${k.daily_new_limit} neue/Tag · ${k.session_size} Karten/Runde`;
 
-const kidRef = str('Name oder ID des Kindes');
-const listRef = str('Name oder ID der Vokabelliste');
-const directionSchema: JsonSchema = {
-  type: 'string',
-  enum: ['to_native', 'to_foreign', 'both'],
-  description: 'Abfragerichtung: to_native = Fremdwort zeigen, deutsche Bedeutung nennen; to_foreign = umgekehrt; both = beides (Standard).',
-};
-const vocabItem = obj(
-  {
-    foreign: str('Wort/Ausdruck in der Fremdsprache, z. B. "the dog" oder "avoir faim"'),
-    native: str('Übersetzung in der Muttersprache, z. B. "der Hund"'),
-    example: str('Optional: Beispielsatz in der Fremdsprache'),
-    notes: str('Optional: Hinweis, z. B. "unregelmäßig: went, gone"'),
-  },
-  ['foreign', 'native'],
-);
+/** A required, non-blank string (blank strings are rejected like missing ones). */
+const required = (desc: string) => z.string().refine((s) => s.trim() !== '', 'darf nicht leer sein').describe(desc);
+const optStr = (desc?: string) => (desc ? z.string().describe(desc) : z.string()).optional();
+const optInt = (desc?: string) => (desc ? z.number().int().describe(desc) : z.number().int()).optional();
 
-export const tools: Tool[] = [
-  {
-    name: 'overview',
-    title: 'Überblick',
-    description:
-      'Zeigt die Familie mit allen Kindern, Vokabellisten und wer welche Liste lernt. Zuerst aufrufen, um Namen und IDs zu kennen.',
-    inputSchema: obj({}),
-    annotations: { readOnlyHint: true },
-    async run(_a, { db, family }) {
+const algorithm = z.enum(ALGORITHMS as [data.Kid['algorithm'], ...data.Kid['algorithm'][]]);
+const kidRef = required('Name oder ID des Kindes');
+const listRef = required('Name oder ID der Vokabelliste');
+const direction = z
+  .enum(data.LIST_DIRECTIONS as [data.ListDirection, ...data.ListDirection[]])
+  .describe('Abfragerichtung: to_native = Fremdwort zeigen, deutsche Bedeutung nennen; to_foreign = umgekehrt; both = beides (Standard).');
+const vocabItem = z.object({
+  foreign: z.string().describe('Wort/Ausdruck in der Fremdsprache, z. B. "the dog" oder "avoir faim"'),
+  native: z.string().describe('Übersetzung in der Muttersprache, z. B. "der Hund"'),
+  example: optStr('Optional: Beispielsatz in der Fremdsprache'),
+  notes: optStr('Optional: Hinweis, z. B. "unregelmäßig: went, gone"'),
+});
+
+interface ToolConfig<S extends ZodRawShapeCompat> {
+  title: string;
+  description: string;
+  inputSchema: S;
+  annotations?: ToolAnnotations;
+}
+
+/** Registers all parent-facing tools on the given server. */
+export const registerTools = (server: McpServer, { db, family }: ToolContext) => {
+  const tool = <S extends ZodRawShapeCompat>(name: string, config: ToolConfig<S>, run: (args: ShapeOutput<S>) => Promise<string>) => {
+    const handler = async (args: ShapeOutput<S>): Promise<CallToolResult> => {
+      try {
+        return { content: [{ type: 'text', text: await run(args) }] };
+      } catch (e) {
+        if (e instanceof UserError) return { content: [{ type: 'text', text: e.message }], isError: true };
+        console.error('tool failed', name, e);
+        return { content: [{ type: 'text', text: 'Interner Fehler.' }], isError: true };
+      }
+    };
+    // The SDK's conditional callback type cannot be resolved for a generic shape.
+    server.registerTool(name, config as ToolConfig<ZodRawShapeCompat>, handler as ToolCallback<ZodRawShapeCompat>);
+  };
+
+  tool(
+    'overview',
+    {
+      title: 'Überblick',
+      description:
+        'Zeigt die Familie mit allen Kindern, Vokabellisten und wer welche Liste lernt. Zuerst aufrufen, um Namen und IDs zu kennen.',
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    async () => {
       const [kids, lists] = await Promise.all([data.listKids(db, family.id), data.listLists(db, family.id)]);
       const lines = [`Familie: ${family.name}`, '', `Kinder (${kids.length}):`];
       for (const k of kids) {
@@ -89,146 +88,140 @@ export const tools: Tool[] = [
         lines.push(`- „${l.name}“ (id ${l.id}) · ${languageName(l.foreign_lang)} → ${languageName(l.native_lang)} · ${l.word_count} Wörter`);
       return lines.join('\n');
     },
-  },
-  {
-    name: 'create_kid',
-    title: 'Kind anlegen',
-    description: 'Legt ein Kind (Lernprofil) in der Familie an. Kinder haben keinen eigenen Login; sie wählen ihr Profil am Tablet.',
-    inputSchema: obj(
-      {
-        name: str('Vorname des Kindes'),
-        emoji: str('Optional: Emoji als Avatar, z. B. 🦊'),
-        algorithm: { type: 'string', enum: [...ALGORITHMS], description: 'Lernmethode, Standard leitner' },
-        daily_new_limit: { type: 'integer', description: 'Neue Wörter pro Tag (Standard 10)' },
-        session_size: { type: 'integer', description: 'Karten pro Lernrunde (Standard 20)' },
+  );
+
+  tool(
+    'create_kid',
+    {
+      title: 'Kind anlegen',
+      description: 'Legt ein Kind (Lernprofil) in der Familie an. Kinder haben keinen eigenen Login; sie wählen ihr Profil am Tablet.',
+      inputSchema: {
+        name: required('Vorname des Kindes'),
+        emoji: optStr('Optional: Emoji als Avatar, z. B. 🦊'),
+        algorithm: algorithm.describe('Lernmethode, Standard leitner').optional(),
+        daily_new_limit: optInt('Neue Wörter pro Tag (Standard 10)'),
+        session_size: optInt('Karten pro Lernrunde (Standard 20)'),
       },
-      ['name'],
-    ),
-    async run(a, { db, family }) {
-      const kid = await data.createKid(db, family.id, {
-        name: need(a, 'name'),
-        emoji: opt(a, 'emoji'),
-        algorithm: opt(a, 'algorithm'),
-        daily_new_limit: optInt(a, 'daily_new_limit'),
-        session_size: optInt(a, 'session_size'),
-      });
-      return `Angelegt: ${kidLine(kid)}`;
     },
-  },
-  {
-    name: 'update_kid',
-    title: 'Kind ändern',
-    description: `Ändert Name, Avatar, Lernmethode oder Limits eines Kindes. Methoden: ${ALGORITHMS.map((n) => `${n} = ${schedulers[n].description}`).join(' | ')}`,
-    inputSchema: obj(
-      {
+    async (a) => `Angelegt: ${kidLine(await data.createKid(db, family.id, a))}`,
+  );
+
+  tool(
+    'update_kid',
+    {
+      title: 'Kind ändern',
+      description: `Ändert Name, Avatar, Lernmethode oder Limits eines Kindes. Methoden: ${ALGORITHMS.map((n) => `${n} = ${schedulers[n].description}`).join(' | ')}`,
+      inputSchema: {
         kid: kidRef,
-        name: str('Neuer Name'),
-        emoji: str('Neues Emoji'),
-        algorithm: { type: 'string', enum: [...ALGORITHMS] },
-        daily_new_limit: { type: 'integer' },
-        session_size: { type: 'integer' },
+        name: optStr('Neuer Name'),
+        emoji: optStr('Neues Emoji'),
+        algorithm: algorithm.optional(),
+        daily_new_limit: optInt(),
+        session_size: optInt(),
       },
-      ['kid'],
-    ),
-    annotations: { idempotentHint: true },
-    async run(a, { db, family }) {
-      const kid = await data.findKid(db, family.id, need(a, 'kid'));
-      const next = await data.updateKid(db, kid, {
-        name: opt(a, 'name'),
-        emoji: opt(a, 'emoji'),
-        algorithm: opt(a, 'algorithm'),
-        daily_new_limit: optInt(a, 'daily_new_limit'),
-        session_size: optInt(a, 'session_size'),
-      });
-      return `Gespeichert: ${kidLine(next)}`;
+      annotations: { idempotentHint: true },
     },
-  },
-  {
-    name: 'delete_kid',
-    title: 'Kind löschen',
-    description:
-      'Löscht ein Kind mit seinem gesamten Lernfortschritt. Ohne confirm=true nur Vorschau. Nur nach ausdrücklicher Zustimmung des Menschen mit confirm=true aufrufen.',
-    inputSchema: obj({ kid: kidRef, confirm: { type: 'boolean' } }, ['kid']),
-    annotations: { destructiveHint: true },
-    async run(a, { db, family }) {
-      const kid = await data.findKid(db, family.id, need(a, 'kid'));
+    async ({ kid: ref, ...patch }) => {
+      const kid = await data.findKid(db, family.id, ref);
+      return `Gespeichert: ${kidLine(await data.updateKid(db, kid, patch))}`;
+    },
+  );
+
+  tool(
+    'delete_kid',
+    {
+      title: 'Kind löschen',
+      description:
+        'Löscht ein Kind mit seinem gesamten Lernfortschritt. Ohne confirm=true nur Vorschau. Nur nach ausdrücklicher Zustimmung des Menschen mit confirm=true aufrufen.',
+      inputSchema: { kid: kidRef, confirm: z.boolean().optional() },
+      annotations: { destructiveHint: true },
+    },
+    async (a) => {
+      const kid = await data.findKid(db, family.id, a.kid);
       if (a.confirm !== true)
         return `Vorschau: ${kid.name} und der komplette Lernfortschritt würden gelöscht. Zum Löschen erneut mit confirm=true aufrufen.`;
       await data.deleteKid(db, kid);
       return `${kid.name} wurde gelöscht.`;
     },
-  },
-  {
-    name: 'create_list',
-    title: 'Vokabelliste anlegen',
-    description:
-      'Legt eine Vokabelliste an, z. B. „Englisch Unit 3“ oder „Französisch – Tiere“. Sprachen als ISO-Code (en, fr, es, la, …). Danach Wörter mit add_vocab hinzufügen und mit assign_list einem Kind zuweisen.',
-    inputSchema: obj(
-      {
-        name: str('Name der Liste'),
-        foreign_lang: str('Sprachcode der Fremdsprache, z. B. en, fr, la'),
-        native_lang: str('Sprachcode der Muttersprache (Standard de)'),
+  );
+
+  tool(
+    'create_list',
+    {
+      title: 'Vokabelliste anlegen',
+      description:
+        'Legt eine Vokabelliste an, z. B. „Englisch Unit 3“ oder „Französisch – Tiere“. Sprachen als ISO-Code (en, fr, es, la, …). Danach Wörter mit add_vocab hinzufügen und mit assign_list einem Kind zuweisen.',
+      inputSchema: {
+        name: required('Name der Liste'),
+        foreign_lang: required('Sprachcode der Fremdsprache, z. B. en, fr, la'),
+        native_lang: optStr('Sprachcode der Muttersprache (Standard de)'),
       },
-      ['name', 'foreign_lang'],
-    ),
-    async run(a, { db, family }) {
-      const l = await data.createList(db, family.id, {
-        name: need(a, 'name'),
-        foreign_lang: need(a, 'foreign_lang'),
-        native_lang: opt(a, 'native_lang'),
-      });
+    },
+    async (a) => {
+      const l = await data.createList(db, family.id, a);
       return `Liste „${l.name}“ angelegt (id ${l.id}, ${languageName(l.foreign_lang)} → ${languageName(l.native_lang)}).`;
     },
-  },
-  {
-    name: 'update_list',
-    title: 'Vokabelliste ändern',
-    description: 'Benennt eine Liste um oder ändert ihre Sprachen.',
-    inputSchema: obj({ list: listRef, name: str('Neuer Name'), foreign_lang: str('Sprachcode'), native_lang: str('Sprachcode') }, ['list']),
-    annotations: { idempotentHint: true },
-    async run(a, { db, family }) {
-      const l = await data.findList(db, family.id, need(a, 'list'));
-      const n = await data.updateList(db, l, { name: opt(a, 'name'), foreign_lang: opt(a, 'foreign_lang'), native_lang: opt(a, 'native_lang') });
+  );
+
+  tool(
+    'update_list',
+    {
+      title: 'Vokabelliste ändern',
+      description: 'Benennt eine Liste um oder ändert ihre Sprachen.',
+      inputSchema: { list: listRef, name: optStr('Neuer Name'), foreign_lang: optStr('Sprachcode'), native_lang: optStr('Sprachcode') },
+      annotations: { idempotentHint: true },
+    },
+    async ({ list, ...patch }) => {
+      const l = await data.findList(db, family.id, list);
+      const n = await data.updateList(db, l, patch);
       return `Gespeichert: „${n.name}“ (${languageName(n.foreign_lang)} → ${languageName(n.native_lang)}).`;
     },
-  },
-  {
-    name: 'delete_list',
-    title: 'Vokabelliste löschen',
-    description:
-      'Löscht eine Liste mit allen Wörtern und dem Lernfortschritt aller Kinder daran. Ohne confirm=true nur Vorschau; confirm=true nur nach ausdrücklicher Zustimmung.',
-    inputSchema: obj({ list: listRef, confirm: { type: 'boolean' } }, ['list']),
-    annotations: { destructiveHint: true },
-    async run(a, { db, family }) {
-      const l = await data.findList(db, family.id, need(a, 'list'));
+  );
+
+  tool(
+    'delete_list',
+    {
+      title: 'Vokabelliste löschen',
+      description:
+        'Löscht eine Liste mit allen Wörtern und dem Lernfortschritt aller Kinder daran. Ohne confirm=true nur Vorschau; confirm=true nur nach ausdrücklicher Zustimmung.',
+      inputSchema: { list: listRef, confirm: z.boolean().optional() },
+      annotations: { destructiveHint: true },
+    },
+    async (a) => {
+      const l = await data.findList(db, family.id, a.list);
       const words = await data.listVocab(db, l.id);
       if (a.confirm !== true)
         return `Vorschau: „${l.name}“ mit ${words.length} Wörtern und allem Lernfortschritt daran würde gelöscht. Zum Löschen erneut mit confirm=true aufrufen.`;
       await data.deleteList(db, l);
       return `„${l.name}“ wurde gelöscht.`;
     },
-  },
-  {
-    name: 'add_vocab',
-    title: 'Vokabeln hinzufügen',
-    description:
-      'Fügt einer Liste Vokabeln hinzu (beliebig viele auf einmal, z. B. aus einem Foto der Vokabelliste im Schulbuch). Exakte Dubletten werden übersprungen. Artikel bei Nomen mit angeben ("der Hund", "le chien").',
-    inputSchema: obj({ list: listRef, items: { type: 'array', items: vocabItem, minItems: 1, maxItems: 500 } }, ['list', 'items']),
-    async run(a, { db, family }) {
-      const l = await data.findList(db, family.id, need(a, 'list'));
-      if (!Array.isArray(a.items)) throw new UserError('items muss eine Liste sein.');
-      const { added, skipped } = await data.addVocab(db, l, a.items as data.VocabInput[]);
+  );
+
+  tool(
+    'add_vocab',
+    {
+      title: 'Vokabeln hinzufügen',
+      description:
+        'Fügt einer Liste Vokabeln hinzu (beliebig viele auf einmal, z. B. aus einem Foto der Vokabelliste im Schulbuch). Exakte Dubletten werden übersprungen. Artikel bei Nomen mit angeben ("der Hund", "le chien").',
+      inputSchema: { list: listRef, items: z.array(vocabItem).min(1).max(500) },
+    },
+    async (a) => {
+      const l = await data.findList(db, family.id, a.list);
+      const { added, skipped } = await data.addVocab(db, l, a.items);
       return `${added.length} Wörter zu „${l.name}“ hinzugefügt${skipped.length ? `, ${skipped.length} Dubletten übersprungen` : ''}.`;
     },
-  },
-  {
-    name: 'list_vocab',
-    title: 'Vokabeln anzeigen',
-    description: 'Zeigt alle Wörter einer Liste mit ihren IDs (für update_vocab / delete_vocab).',
-    inputSchema: obj({ list: listRef }, ['list']),
-    annotations: { readOnlyHint: true },
-    async run(a, { db, family }) {
-      const l = await data.findList(db, family.id, need(a, 'list'));
+  );
+
+  tool(
+    'list_vocab',
+    {
+      title: 'Vokabeln anzeigen',
+      description: 'Zeigt alle Wörter einer Liste mit ihren IDs (für update_vocab / delete_vocab).',
+      inputSchema: { list: listRef },
+      annotations: { readOnlyHint: true },
+    },
+    async (a) => {
+      const l = await data.findList(db, family.id, a.list);
       const words = await data.listVocab(db, l.id);
       if (!words.length) return `„${l.name}“ ist noch leer.`;
       return [
@@ -239,96 +232,100 @@ export const tools: Tool[] = [
         ),
       ].join('\n');
     },
-  },
-  {
-    name: 'update_vocab',
-    title: 'Vokabel korrigieren',
-    description: 'Korrigiert eine einzelne Vokabel. Der Lernfortschritt bleibt erhalten.',
-    inputSchema: obj(
-      { id: str('ID der Vokabel (aus list_vocab)'), foreign: str(''), native: str(''), example: str(''), notes: str('') },
-      ['id'],
-    ),
-    annotations: { idempotentHint: true },
-    async run(a, { db, family }) {
-      const v = await data.updateVocab(db, family.id, need(a, 'id'), {
-        foreign: opt(a, 'foreign'),
-        native: opt(a, 'native'),
-        example: opt(a, 'example'),
-        notes: opt(a, 'notes'),
-      });
+  );
+
+  tool(
+    'update_vocab',
+    {
+      title: 'Vokabel korrigieren',
+      description: 'Korrigiert eine einzelne Vokabel. Der Lernfortschritt bleibt erhalten.',
+      inputSchema: { id: required('ID der Vokabel (aus list_vocab)'), foreign: optStr(), native: optStr(), example: optStr(), notes: optStr() },
+      annotations: { idempotentHint: true },
+    },
+    async ({ id, ...patch }) => {
+      const v = await data.updateVocab(db, family.id, id, patch);
       return `Gespeichert: ${v.foreign_text} = ${v.native_text}`;
     },
-  },
-  {
-    name: 'delete_vocab',
-    title: 'Vokabeln löschen',
-    description: 'Löscht einzelne Vokabeln (IDs aus list_vocab) samt Lernfortschritt. Ohne confirm=true nur Vorschau.',
-    inputSchema: obj({ ids: { type: 'array', items: { type: 'string' }, minItems: 1 }, confirm: { type: 'boolean' } }, ['ids']),
-    annotations: { destructiveHint: true },
-    async run(a, { db, family }) {
-      const ids = Array.isArray(a.ids) ? a.ids.filter((x): x is string => typeof x === 'string') : [];
-      if (!ids.length) throw new UserError('ids fehlt.');
-      if (a.confirm !== true) {
+  );
+
+  tool(
+    'delete_vocab',
+    {
+      title: 'Vokabeln löschen',
+      description: 'Löscht einzelne Vokabeln (IDs aus list_vocab) samt Lernfortschritt. Ohne confirm=true nur Vorschau.',
+      inputSchema: { ids: z.array(z.string()).min(1), confirm: z.boolean().optional() },
+      annotations: { destructiveHint: true },
+    },
+    async ({ ids, confirm }) => {
+      if (confirm !== true) {
         const found = await Promise.all(ids.map((id) => data.getVocabInFamily(db, family.id, id)));
         return `Vorschau, würde löschen:\n${found.map((v) => `- ${v.foreign_text} = ${v.native_text}`).join('\n')}\nZum Löschen erneut mit confirm=true aufrufen.`;
       }
       const deleted = await data.deleteVocab(db, family.id, ids);
       return `${deleted.length} Wörter gelöscht.`;
     },
-  },
-  {
-    name: 'assign_list',
-    title: 'Liste einem Kind zuweisen',
-    description: 'Ein Kind soll eine Liste lernen. Erneut aufrufen ändert die Richtung bzw. reaktiviert eine pausierte Liste.',
-    inputSchema: obj({ kid: kidRef, list: listRef, direction: directionSchema }, ['kid', 'list']),
-    annotations: { idempotentHint: true },
-    async run(a, { db, family }) {
-      const kid = await data.findKid(db, family.id, need(a, 'kid'));
-      const l = await data.findList(db, family.id, need(a, 'list'));
-      const direction = (opt(a, 'direction') ?? 'both') as data.ListDirection;
-      await data.assignList(db, kid, l, direction);
-      return `${kid.name} lernt jetzt „${l.name}“ (${DIRECTION_LABEL[direction]}).`;
+  );
+
+  tool(
+    'assign_list',
+    {
+      title: 'Liste einem Kind zuweisen',
+      description: 'Ein Kind soll eine Liste lernen. Erneut aufrufen ändert die Richtung bzw. reaktiviert eine pausierte Liste.',
+      inputSchema: { kid: kidRef, list: listRef, direction: direction.optional() },
+      annotations: { idempotentHint: true },
     },
-  },
-  {
-    name: 'pause_list',
-    title: 'Liste pausieren / fortsetzen',
-    description:
-      'Pausiert eine Liste für ein Kind (z. B. nach der Klassenarbeit) oder setzt sie fort. Der Fortschritt bleibt erhalten; pausierte Listen kommen nicht in die tägliche Runde, können aber gepaukt werden.',
-    inputSchema: obj({ kid: kidRef, list: listRef, active: { type: 'boolean', description: 'false = pausieren, true = fortsetzen' } }, [
-      'kid',
-      'list',
-      'active',
-    ]),
-    annotations: { idempotentHint: true },
-    async run(a, { db, family }) {
-      const kid = await data.findKid(db, family.id, need(a, 'kid'));
-      const l = await data.findList(db, family.id, need(a, 'list'));
-      await data.setAssignmentActive(db, kid, l, a.active === true);
-      return `„${l.name}“ ist für ${kid.name} jetzt ${a.active === true ? 'aktiv' : 'pausiert'}.`;
+    async (a) => {
+      const kid = await data.findKid(db, family.id, a.kid);
+      const l = await data.findList(db, family.id, a.list);
+      const dir = a.direction ?? 'both';
+      await data.assignList(db, kid, l, dir);
+      return `${kid.name} lernt jetzt „${l.name}“ (${DIRECTION_LABEL[dir]}).`;
     },
-  },
-  {
-    name: 'unassign_list',
-    title: 'Liste entfernen',
-    description: 'Ein Kind lernt eine Liste nicht mehr. Der bisherige Lernfortschritt bleibt gespeichert (für erneutes Zuweisen).',
-    inputSchema: obj({ kid: kidRef, list: listRef }, ['kid', 'list']),
-    annotations: { idempotentHint: true },
-    async run(a, { db, family }) {
-      const kid = await data.findKid(db, family.id, need(a, 'kid'));
-      const l = await data.findList(db, family.id, need(a, 'list'));
+  );
+
+  tool(
+    'pause_list',
+    {
+      title: 'Liste pausieren / fortsetzen',
+      description:
+        'Pausiert eine Liste für ein Kind (z. B. nach der Klassenarbeit) oder setzt sie fort. Der Fortschritt bleibt erhalten; pausierte Listen kommen nicht in die tägliche Runde, können aber gepaukt werden.',
+      inputSchema: { kid: kidRef, list: listRef, active: z.boolean().describe('false = pausieren, true = fortsetzen') },
+      annotations: { idempotentHint: true },
+    },
+    async (a) => {
+      const kid = await data.findKid(db, family.id, a.kid);
+      const l = await data.findList(db, family.id, a.list);
+      await data.setAssignmentActive(db, kid, l, a.active);
+      return `„${l.name}“ ist für ${kid.name} jetzt ${a.active ? 'aktiv' : 'pausiert'}.`;
+    },
+  );
+
+  tool(
+    'unassign_list',
+    {
+      title: 'Liste entfernen',
+      description: 'Ein Kind lernt eine Liste nicht mehr. Der bisherige Lernfortschritt bleibt gespeichert (für erneutes Zuweisen).',
+      inputSchema: { kid: kidRef, list: listRef },
+      annotations: { idempotentHint: true },
+    },
+    async (a) => {
+      const kid = await data.findKid(db, family.id, a.kid);
+      const l = await data.findList(db, family.id, a.list);
       await data.unassignList(db, kid, l);
       return `${kid.name} lernt „${l.name}“ nicht mehr.`;
     },
-  },
-  {
-    name: 'kid_progress',
-    title: 'Lernstand eines Kindes',
-    description: 'Lernstand: pro Liste gesehen/sicher/fällig, heute geübt, Serie (Tage in Folge) und die schwierigsten Wörter.',
-    inputSchema: obj({ kid: kidRef }, ['kid']),
-    annotations: { readOnlyHint: true },
-    async run(a, { db, family }) {
-      const kid = await data.findKid(db, family.id, need(a, 'kid'));
+  );
+
+  tool(
+    'kid_progress',
+    {
+      title: 'Lernstand eines Kindes',
+      description: 'Lernstand: pro Liste gesehen/sicher/fällig, heute geübt, Serie (Tage in Folge) und die schwierigsten Wörter.',
+      inputSchema: { kid: kidRef },
+      annotations: { readOnlyHint: true },
+    },
+    async (a) => {
+      const kid = await data.findKid(db, family.id, a.kid);
       const p = await data.kidProgress(db, kid);
       const lines = [
         `${kid.emoji} ${kid.name} · Methode ${schedulers[kid.algorithm].label}`,
@@ -343,19 +340,22 @@ export const tools: Tool[] = [
         lines.push('', 'Schwierigste Wörter:', ...p.hardest.map((h) => `- ${h.foreign_text} = ${h.native_text} (${h.lapses}× nicht gewusst)`));
       return lines.join('\n');
     },
-  },
-  {
-    name: 'invite_parent',
-    title: 'Elternteil einladen',
-    description:
-      'Gibt einem weiteren Erwachsenen Zugriff auf die Familie. Die Person meldet sich mit dieser E-Mail-Adresse bei id.levinkeller.de an.',
-    inputSchema: obj({ email: str('E-Mail-Adresse') }, ['email']),
-    annotations: { idempotentHint: true },
-    async run(a, { db, family }) {
-      const r = await data.inviteParent(db, family.id, need(a, 'email'));
-      return r === 'added'
-        ? `${a.email} gehört jetzt zur Familie ${family.name}.`
-        : `${a.email} ist eingeladen und wird beim ersten Login automatisch der Familie ${family.name} zugeordnet.`;
+  );
+
+  tool(
+    'invite_parent',
+    {
+      title: 'Elternteil einladen',
+      description:
+        'Gibt einem weiteren Erwachsenen Zugriff auf die Familie. Die Person meldet sich mit dieser E-Mail-Adresse bei id.levinkeller.de an.',
+      inputSchema: { email: required('E-Mail-Adresse') },
+      annotations: { idempotentHint: true },
     },
-  },
-];
+    async ({ email }) => {
+      const r = await data.inviteParent(db, family.id, email);
+      return r === 'added'
+        ? `${email} gehört jetzt zur Familie ${family.name}.`
+        : `${email} ist eingeladen und wird beim ersten Login automatisch der Familie ${family.name} zugeordnet.`;
+    },
+  );
+};

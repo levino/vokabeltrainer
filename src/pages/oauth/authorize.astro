@@ -1,41 +1,67 @@
 ---
+import { AuthorizationError, CimdFetchError, getOAuthApi } from '@cloudflare/workers-oauth-provider';
+import { env } from 'cloudflare:workers';
 import Layout from '../../layouts/Layout.astro';
-import { db } from '../../lib/config';
-import { issueCode, OAuthError, parseAuthorizeRequest } from '../../lib/mcp/oauth';
+import { providerOptions } from '../../lib/mcp/provider';
 
-// Reached only with a web session (middleware); the parent confirms access.
+// The middleware has already required the web login (id.levinkeller.de).
+// Here the parent confirms that an MCP client (Claude, …) may act for them.
 const user = Astro.locals.user!;
 const family = Astro.locals.family!;
-const params = Astro.request.method === 'POST'
-  ? new URLSearchParams((await Astro.request.formData()) as unknown as Record<string, string>)
-  : Astro.url.searchParams;
-let req;
+const oauth = getOAuthApi(providerOptions(Astro.url.origin), env);
+
+const copyHeaders = (h: Headers) => h.forEach((v, k) => Astro.response.headers.append(k, v));
+const fail = (message: string) =>
+  new Response(`Anmeldung für die KI nicht möglich: ${message}`, { status: 400, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+
+let details;
+let handle = '';
 try {
-  req = await parseAuthorizeRequest(db(), params);
-} catch (e) {
-  if (e instanceof OAuthError) {
-    Astro.response.status = 400;
-    return new Response(`Ungültige Anfrage: ${e.message}`, { status: 400, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  if (Astro.request.method === 'POST') {
+    const form = await Astro.request.formData();
+    const h = String(form.get('handle') ?? '');
+    if (form.get('decision') !== 'allow') {
+      const denied = await oauth.denyConsent(Astro.request, h);
+      return new Response(null, { status: 302, headers: denied.headers });
+    }
+    const approved = await oauth.approveConsent(Astro.request, h);
+    const { redirectTo } = await oauth.completeAuthorization({
+      request: approved.request,
+      userId: user.id,
+      metadata: { family: family.id },
+      scope: approved.request.scope,
+      props: { userId: user.id },
+    });
+    approved.headers.set('Location', redirectTo);
+    return new Response(null, { status: 302, headers: approved.headers });
   }
+  const request = await oauth.parseAuthRequest(Astro.request);
+  details = await oauth.describeConsent(request);
+  const consent = await oauth.beginConsent(request);
+  handle = consent.handle;
+  consent.headers.delete('content-type');
+  copyHeaders(consent.headers);
+} catch (e) {
+  if (e instanceof AuthorizationError && e.redirectTo) return Response.redirect(e.redirectTo, 302);
+  if (e instanceof AuthorizationError) return fail(e.description);
+  if (e instanceof CimdFetchError) return fail('Das Programm konnte nicht überprüft werden.');
   throw e;
 }
-if (Astro.request.method === 'POST') {
-  if (params.get('decision') === 'allow') return Astro.redirect(await issueCode(db(), req, user.id), 303);
-  const deny = new URL(req.redirectUri);
-  deny.searchParams.set('error', 'access_denied');
-  if (req.state !== null) deny.searchParams.set('state', req.state);
-  return Astro.redirect(deny.toString(), 303);
-}
-const host = new URL(req.redirectUri).host || req.redirectUri;
 ---
 <Layout title="Zugriff erlauben" bare>
-  <main style="max-width:520px; padding-top:10vh">
+  <main style="max-width:560px; padding-top:10vh">
     <div class="card stack">
       <h1>Zugriff erlauben?</h1>
-      <p><strong>{req.clientName ?? 'Ein KI-Programm'}</strong> <span class="muted">({host})</span> möchte im Namen von
-        <strong>{user.name ?? user.email}</strong> die Vokabeln, Kinder und Lernstände der <strong>{family.name}</strong> lesen und bearbeiten.</p>
+      <p><strong>{details.clientName}</strong>
+        {details.clientDomain ? <span> von <strong>{details.clientDomain}</strong></span> : <span class="muted small"> (Name nicht überprüft)</span>}
+        möchte im Namen von <strong>{user.name ?? user.email}</strong> die Kinder, Vokabellisten und Lernstände der
+        <strong>{family.name}</strong> lesen und bearbeiten.</p>
+      <p class="small muted">Der Zugang wird an <strong>{details.redirectHost}</strong> geschickt.</p>
+      {details.redirectIsLoopback && (
+        <div class="error">Der Zugang geht an ein Programm auf deinem Computer. Nur erlauben, wenn du die Anmeldung gerade selbst dort gestartet hast.</div>
+      )}
       <form method="post" class="row">
-        {[...params.entries()].filter(([k]) => k !== 'decision').map(([k, v]) => <input type="hidden" name={k} value={v} />)}
+        <input type="hidden" name="handle" value={handle} />
         <button name="decision" value="allow">Erlauben</button>
         <button name="decision" value="deny" class="btn-ghost">Ablehnen</button>
       </form>

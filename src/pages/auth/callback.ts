@@ -12,7 +12,7 @@ const fail = (msg: string, status = 400) =>
 export const GET: APIRoute = async ({ url, cookies, redirect }) => {
   const raw = cookies.get(OIDC_STATE_COOKIE)?.value;
   cookies.delete(OIDC_STATE_COOKIE, { path: '/auth' });
-  const st = raw ? await verifyJwt(sessionSecret(), raw, { typ: 'oidc' }) : null;
+  const st = raw ? await verifyJwt(await sessionSecret(), raw, { typ: 'oidc' }) : null;
   if (!st) return fail('Sitzung abgelaufen, bitte noch einmal versuchen.');
   if (url.searchParams.get('error')) return fail(url.searchParams.get('error_description') ?? url.searchParams.get('error')!);
   if (url.searchParams.get('state') !== st.state) return fail('Ungültiger state.');
@@ -29,6 +29,6 @@ export const GET: APIRoute = async ({ url, cookies, redirect }) => {
     email: info.email,
     name: info.name ?? info.given_name ?? null,
   });
-  await setSession(cookies, url, sessionSecret(), user.id);
+  await setSession(cookies, url, await sessionSecret(), user.id);
   return redirect(safeNext(String(st.next)), 302);
 };

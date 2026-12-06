@@ -1,38 +1,63 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { sha256b64url } from '../src/lib/crypto';
 import * as data from '../src/lib/db';
-import { exchangeToken, issueCode, parseAuthorizeRequest, registerClient, verifyAccessToken } from '../src/lib/mcp/oauth';
-import { handleRpc } from '../src/lib/mcp/server';
-import type { ToolContext } from '../src/lib/mcp/tools';
+import { handleMcp } from '../src/lib/mcp/handler';
 import { freshDb } from './helpers';
 
 let db: D1Database;
 let dispose: () => Promise<void>;
-let ctx: ToolContext;
+let userId: string;
 beforeAll(async () => {
   ({ db, dispose } = await freshDb());
   const user = await data.upsertUserFromOidc(db, { sub: 'mcp-parent', email: 'mcp@example.test', name: 'Levin' });
-  ctx = { db, user, family: (await data.familyOf(db, user.id))!, origin: 'https://vokabeln.test' };
+  userId = user.id;
 });
 afterAll(() => dispose());
 
 let id = 0;
+const post = (method: string, params: Record<string, unknown> = {}, asUser = userId) =>
+  handleMcp(
+    new Request('http://localhost/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }),
+    }),
+    db,
+    asUser,
+  );
+
+const rpc = async (method: string, params?: Record<string, unknown>): Promise<any> => {
+  const res = await post(method, params);
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as { result?: unknown; error?: unknown };
+  expect(body.error).toBeUndefined();
+  return body.result;
+};
+
 const call = async (name: string, args: Record<string, unknown> = {}) => {
-  const r = (await handleRpc({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } }, ctx)) as {
-    result: { content: { text: string }[]; isError?: boolean };
-  };
-  return { text: r.result.content[0].text, isError: !!r.result.isError };
+  const r = (await rpc('tools/call', { name, arguments: args })) as { content: { text: string }[]; isError?: boolean };
+  return { text: r.content[0].text, isError: !!r.isError };
 };
 
 describe('mcp protocol', () => {
-  it('initializes and lists tools', async () => {
-    const init = (await handleRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } }, ctx)) as {
-      result: { protocolVersion: string; capabilities: object };
-    };
-    expect(init.result.protocolVersion).toBe('2025-06-18');
-    expect(await handleRpc({ jsonrpc: '2.0', method: 'notifications/initialized' }, ctx)).toBeNull();
-    const list = (await handleRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, ctx)) as { result: { tools: { name: string }[] } };
-    expect(list.result.tools.map((t) => t.name)).toContain('add_vocab');
+  it('initializes with server info and instructions', async () => {
+    const init = await rpc('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'test', version: '1.0.0' },
+    });
+    expect(init.protocolVersion).toBe('2025-06-18');
+    expect(init.serverInfo).toMatchObject({ name: 'vokabeltrainer', title: 'Vokabeltrainer' });
+    expect(init.instructions).toContain('Vokabeltrainer für Kinder');
+    expect(init.capabilities.tools).toBeDefined();
+  });
+
+  it('lists tools with input schemas', async () => {
+    const { tools } = (await rpc('tools/list')) as { tools: { name: string; inputSchema: { properties: Record<string, unknown>; required?: string[] } }[] };
+    const add = tools.find((t) => t.name === 'add_vocab')!;
+    expect(add).toBeDefined();
+    expect(Object.keys(add.inputSchema.properties)).toEqual(['list', 'items']);
+    expect(add.inputSchema.required).toEqual(['list', 'items']);
+    expect(tools.map((t) => t.name)).toContain('kid_progress');
   });
 
   it('runs the typical parent workflow', async () => {
@@ -63,49 +88,15 @@ describe('mcp protocol', () => {
     const r = await call('assign_list', { kid: 'Nobody', list: 'English Unit 3' });
     expect(r).toEqual({ text: 'Kein Kind „Nobody“ in dieser Familie.', isError: true });
   });
-});
 
-describe('oauth', () => {
-  it('registers, authorizes with PKCE and issues verifiable tokens', async () => {
-    const origin = 'https://vokabeln.test';
-    const secret = 'test-secret-0123456789abcdef0123456789';
-    const client = await registerClient(db, { client_name: 'Claude', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] });
-    const verifier = 'v'.repeat(64);
-    const params = new URLSearchParams({
-      client_id: client.client_id,
-      redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
-      response_type: 'code',
-      code_challenge: await sha256b64url(verifier),
-      code_challenge_method: 'S256',
-      state: 'xyz',
-    });
-    const req = await parseAuthorizeRequest(db, params);
-    const redirect = new URL(await issueCode(db, req, ctx.user.id));
-    expect(redirect.searchParams.get('state')).toBe('xyz');
-    const code = redirect.searchParams.get('code')!;
-
-    const bad = new URLSearchParams({ grant_type: 'authorization_code', code, code_verifier: 'wrong', client_id: client.client_id });
-    await expect(exchangeToken(db, secret, origin, bad)).rejects.toThrow('PKCE');
-    // The code is single-use: the failed attempt consumed it.
-    const form = new URLSearchParams({ grant_type: 'authorization_code', code, code_verifier: verifier, client_id: client.client_id });
-    await expect(exchangeToken(db, secret, origin, form)).rejects.toThrow('invalid or expired');
-
-    const code2 = new URL(await issueCode(db, req, ctx.user.id)).searchParams.get('code')!;
-    form.set('code', code2);
-    const tokens = await exchangeToken(db, secret, origin, form);
-    expect(await verifyAccessToken(secret, origin, `Bearer ${tokens.access_token}`)).toBe(ctx.user.id);
-    expect(await verifyAccessToken(secret, 'https://other.test', `Bearer ${tokens.access_token}`)).toBeNull();
-    expect(await verifyAccessToken(secret, origin, `Bearer ${tokens.refresh_token}`)).toBeNull();
-
-    const refreshed = await exchangeToken(db, secret, origin, new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token }));
-    expect(await verifyAccessToken(secret, origin, `Bearer ${refreshed.access_token}`)).toBe(ctx.user.id);
+  it('rejects invalid arguments as tool errors', async () => {
+    const r = await call('delete_vocab', { ids: [42] });
+    expect(r.isError).toBe(true);
+    expect((await call('create_kid', { name: '  ' })).isError).toBe(true);
   });
 
-  it('rejects unregistered redirect URIs and non-https redirects', async () => {
-    await expect(registerClient(db, { redirect_uris: ['http://evil.example/cb'] })).rejects.toThrow();
-    const c = await registerClient(db, { redirect_uris: ['https://ok.example/cb'] });
-    await expect(
-      parseAuthorizeRequest(db, new URLSearchParams({ client_id: c.client_id, redirect_uri: 'https://evil.example/cb', response_type: 'code' })),
-    ).rejects.toThrow('redirect_uri');
+  it('rejects unknown users', async () => {
+    const res = await post('tools/list', {}, 'no-such-user');
+    expect(res.status).toBe(403);
   });
 });

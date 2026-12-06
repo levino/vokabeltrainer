@@ -39,9 +39,13 @@ hineinkommen.
 
 ## KI / MCP
 
-`https://<host>/mcp` ist ein MCP-Server (Streamable HTTP). Die App bringt – wie go-ranking – einen
-eigenen OAuth-2.1-Authorization-Server mit Dynamic Client Registration und PKCE mit, weil Zitadel kein
-DCR kann; wer zustimmt, ist über den normalen Web-Login bei `id.levinkeller.de` identifiziert.
+`https://vokabeltrainer.levinkeller.de/mcp` ist ein MCP-Server (Streamable HTTP, offizielles
+`@modelcontextprotocol/sdk`, zustandslos). Davor sitzt Cloudflares
+[`@cloudflare/workers-oauth-provider`](https://github.com/cloudflare/workers-oauth-provider)
+(`src/worker.ts` umhüllt Astro): Discovery, Dynamic Client Registration, Client ID Metadata Documents,
+PKCE, Token-Endpoint mit Refresh-Token-Rotation und Widerruf. Tokens liegen nur gehasht in KV
+(`OAUTH_KV`). Die Zustimmungsseite `/oauth/authorize` gehört der App und setzt den normalen Login über
+`id.levinkeller.de` voraus – Zitadel selbst kann kein DCR, deshalb gibt die App die MCP-Tokens aus.
 
 In Claude: *Einstellungen → Connectors → Benutzerdefinierten Connector hinzufügen* → URL eintragen.
 Dann z. B.: „Hier ist ein Foto von Unit 4 – lege die Liste an und weise sie Mia zu.“
@@ -50,26 +54,18 @@ Tools: `overview`, `create_kid`, `update_kid`, `delete_kid`, `create_list`, `upd
 `add_vocab`, `list_vocab`, `update_vocab`, `delete_vocab`, `assign_list`, `pause_list`, `unassign_list`,
 `kid_progress`, `invite_parent`. Löschende Tools liefern ohne `confirm=true` nur eine Vorschau.
 
-## Einrichtung
+## Betrieb
 
-1. **D1 anlegen** und die ID in `wrangler.jsonc` eintragen:
-   ```bash
-   npx wrangler d1 create vokabeltrainer
-   ```
-2. **Zitadel** (`id.levinkeller.de`, Org `levinkeller`): Projekt `vokabeltrainer`, Web-App (OIDC,
-   Code-Flow, Auth-Methode *Basic*), Redirect-URI `https://<host>/auth/callback`,
-   Post-Logout-URI `https://<host>/login`. Client-ID in `wrangler.jsonc` → `vars.OIDC_CLIENT_ID`.
-3. **Secrets** setzen:
-   ```bash
-   npx wrangler secret put OIDC_CLIENT_SECRET
-   ```
-   ```bash
-   openssl rand -hex 32 | npx wrangler secret put SESSION_SECRET
-   ```
-4. **Cloudflare Workers Builds** mit dem GitHub-Repo verbinden:
-   Build-Befehl `npm run build`, Deploy-Befehl `npm run deploy`
-   (wendet die D1-Migrationen an und deployt den Worker).
-5. Optional `ALLOWED_EMAILS` (kommagetrennt) setzen, um den Login auf bestimmte Konten zu beschränken.
+| | |
+|---|---|
+| Domain | `vokabeltrainer.levinkeller.de` (Custom Domain des Workers `vokabeltrainer`, Account „Levins Projekte“) |
+| Datenbank | D1 `vokabeltrainer` (`64aafd3e-…`), Migrationen in `migrations/`, laufen bei jedem Deploy |
+| OAuth-Speicher | KV `vokabeltrainer-oauth` (`OAUTH_KV`) |
+| Login | Zitadel `id.levinkeller.de`, Projekt `vokabeltrainer`, App `vokabeltrainer-web` (Code-Flow, Client-Secret **und** PKCE) |
+| Secrets | `OIDC_CLIENT_SECRET` (Worker-Secret). Der Schlüssel für Session-Cookies erzeugt die App selbst und legt ihn in D1 ab (`app_secrets`). |
+| Deploy | Cloudflare Workers Builds aus `main`: Build `npm run build`, Deploy `npm run deploy` |
+
+Optional `ALLOWED_EMAILS` (kommagetrennt) setzen, um den Login auf bestimmte Konten zu beschränken.
 
 ## Entwicklung
 
@@ -88,4 +84,4 @@ npm test
 BASE_URL=http://localhost:4321 npm run e2e
 ```
 
-Stack: Astro 7 (SSR) auf Cloudflare Workers via `@astrojs/cloudflare`, D1, TypeScript, ohne UI-Framework.
+Stack: Astro 7 (SSR) auf Cloudflare Workers via `@astrojs/cloudflare`, D1, KV, TypeScript, ohne UI-Framework.
