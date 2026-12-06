@@ -81,25 +81,37 @@ mündlich und 10 / 15 / 20 Aufgaben (ältere Links mit 50 oder `all` werden zu 2
 Eine Runde hat immer **eine Sprache** (ohne Angabe die mit den meisten fälligen Karten); Listen
 derselben Sprache werden gemischt. Gefüllt wird (`src/lib/packages.ts`):
 
-1. fällige Karten (die ältesten zuerst),
-2. neue Wörter, gezählt in **Wörtern** (nicht Karten). **Kein Tageslimit** – begrenzt ist nur die
+1. fällige Karten (die am längsten überfälligen zuerst),
+2. neue Wörter **reihum aus den Listen** der Sprache (die zuletzt zugewiesene Liste zuerst, dann im
+   Wechsel – eine neue Unit wartet nicht, bis eine große ältere Liste durch ist), gezählt in **Wörtern** (nicht Karten). **Kein Tageslimit** – begrenzt ist nur die
    Runde („Lerneinheit“): höchstens **3 brandneue Wörter pro Runde** (`NEW_WORDS_PER_ROUND`), in einer
    Runde, die das Kind selbst anfordert („Weiter üben“, „Englisch üben“), höchstens 4. Ein neues Wort
    kostet zwei Aufgaben (Kennenlernen + Abfrage). In den **3 Tagen vor einem Test** der Sprache kommen
    keine neuen Wörter aus dem Wortschatz dazu; Testwörter plant die Testmischung (s. u.). Die alte
    Kind-Einstellung `daily_new_limit` wird nicht mehr verwendet,
-3. freie Plätze: **Extra-Runde** mit den wackligsten (bei „Weiter üben“: am längsten nicht geübten)
-   Wörtern, Wörter von heute zuletzt. Diese Antworten werden mit `mode = 'extra'` gespeichert und
-   verändern den Plan kaum: falsch → spätestens morgen wieder fällig, richtig → nichts.
-   Jedes Wort kommt pro Runde höchstens einmal dran. Reicht das nicht, füllen **weitere neue Wörter**
-   die Runde (außer kurz vor einem Test); ist die Liste erschöpft, endet die Runde früher.
+3. freie Plätze: eine **gewichtete Zufallsauswahl** aus den übrigen (nicht fälligen) Wörtern
+   (`restWeight`/`weightedOrder`): wacklige Wörter (zuletzt falsch, Multiple Choice, geringe
+   FSRS-Stabilität) und lange nicht gesehene kommen öfter dran; **Wörter von heute nur, wenn sonst
+   nichts mehr da ist**. Jedes Wort kommt pro Runde höchstens einmal dran. Reicht das nicht, füllen
+   **weitere neue Wörter** die Runde (außer kurz vor einem Test); ist die Liste erschöpft, endet die
+   Runde früher. Der Zufall ist je Kind und Zeitpunkt geseedet (Tests deterministisch).
+
+**Eine Regel für Antworten** (`recordReview` in `src/lib/db.ts`): Jede bewertete erste Antwort eines
+Worts in einer Runde zählt – fällig oder nicht. Sie ist eine FSRS-Wiederholung mit der echten
+verstrichenen Zeit (eine verfrühte Wiederholung lässt die Stabilität nur wenig wachsen, eine am
+selben Tag gar nicht). Am Tag, an dem ein Wort kennengelernt wird, ist die Antwort nur ein
+**Lernschritt**: das Wort ist morgen fällig, die erste echte FSRS-Wiederholung kommt an einem späteren
+Tag. Damit rutscht ein gerade geübtes Wort nach hinten, und die nächste Runde bringt andere Wörter.
+Wiederholungen „Zum Schluss nochmal“ und Kennenlernkarten werden als `practice` geloggt und setzen nur
+`card_state.last_seen_at`. Die Spalte `reviews.mode` bleibt als Verlauf (`extra` von älteren Clients
+wird wie `learn` behandelt). Für Testwörter gelten dieselben Auswahlregeln (`pickExamWords`).
 
 **Englisch und Französisch sind getrennte Welten:** alles (neue Wörter, Grenzen, Testplanung,
 Auswahl) wird je Sprache berechnet; was in einer Sprache passiert, ändert nichts an der anderen.
 
 Auf der Startseite gibt es je Sprache eine Abkürzung **„Englisch üben“** (10 Aufgaben); am Ende jeder
 Runde **„Weiter üben (10 mehr)“** und **Anpassen** (10 / 15 / 20). Diese Runden (`mehr=1`) bringen
-fällige, dann neue, dann am längsten nicht geübte Wörter – andere als heute schon geübt, wo möglich.
+fällige, dann neue, dann die gewichtete Auswahl – andere als heute schon geübt, wo möglich.
 Ein Paket hat nie mehr Karten als die Runde Aufgaben. Auch Test- und Extra-Runden sind gedeckelt; „bis alles sitzt“-Schleifen gibt es nicht mehr.
 
 **Tagesplan** (`src/lib/daily-plan.ts`, Tabelle `daily_plans`, `migrations/0016_daily_plans.sql`): Ein
@@ -228,11 +240,13 @@ Gedächtnisstabilität und fragt kurz vor dem Vergessen (Leitner und SuperMemo 2
 Migration `0006` entfernt `kids.algorithm` und Kartenstände anderer Verfahren). Termine fallen auf den
 Morgen des Tages; ein nicht gewusstes Wort kommt spätestens am nächsten Tag wieder.
 
-Kinder sehen statt Zahlen vier **Stufen** (`levelOf` in `src/lib/srs/fsrs.ts`): *neu* (nie
-gefragt), *am Lernen* (Stabilität < 7 Tage), *fast sicher* (7–30 Tage, typischerweise zweimal
-hintereinander gewusst), *sicher* (≥ 30 Tage). Ist ein Wort so überfällig, dass es vermutlich
-vergessen ist (Abrufwahrscheinlichkeit < 80 %), rutscht es eine Stufe tiefer. Dieselben Stufen
-zeigen Eltern-Seite und `kid_progress`. Pro Kind gibt es ein Limit für neue Wörter pro Tag und Karten pro Runde.
+Kinder sehen statt Zahlen vier **Stufen** (`dayLevel` in `src/lib/srs/days.ts`), gezählt in
+**deutschen Kalendertagen**, nicht in einzelnen Antworten: *Noch nicht dran* (nie gefragt), *Wird
+geübt* (zuletzt falsch oder nur am Kennenlern-Tag richtig), *Fast sicher* (zuletzt richtig, an einem
+späteren Tag richtig), *Sitzt* (zuletzt richtig, an mindestens zwei späteren Tagen richtig). Eine
+richtige Multiple-Choice-Antwort zählt dafür nicht. Gespeichert in `card_state.good_days` /
+`last_good_day` (Migration `0018`). Dieselben Stufen zeigen Kind, Eltern-Seite, Test-Ampel und
+`kid_progress`. Pro Kind gibt es ein Limit für neue Wörter pro Tag und Karten pro Runde.
 ## Abfragerichtung
 
 Vor dem Start wählt das Kind die Richtung: **Gemischt** (Standard), **Deutsch → Französisch** oder
@@ -299,12 +313,13 @@ und **Probetest** (der Foto-Test, nur mit Testwörtern). Ohne Angabe ist die Tes
 **Deutsch → Fremdsprache** (`to_foreign`). Danach verschwindet er für das Kind; Eltern
 und MCP sehen ihn weiter mit dem Stand am Testtag (Antworten bis zum Testtag mittags).
 
-- **Bereitschaft** (`examReadiness` in `src/lib/exam.ts`): je Wort zählt die letzte echte Antwort
-  (Lernen, Extra-Runde, Test; keine Wiederholungen innerhalb einer Runde). *Sicher* = zuletzt richtig
-  und FSRS erwartet am Testtag noch ≥ 90 % Abruf; *fast sicher* = zuletzt richtig, aber bis dahin
-  wackelig; *am Lernen* = zuletzt falsch; *neu*. Daraus „Super vorbereitet!“, „Fast geschafft. Bei 5
-  Wörtern hakt es noch …“ (höchstens ein Viertel offen) oder „Da sind noch ziemlich viele Fehler drin.
-  Bis Freitag sind es noch 3 Tage – übe am besten jeden Tag eine Runde.“
+- **Bereitschaft** (`examReadiness` in `src/lib/exam.ts`): dieselben Stufen nach Tagen wie oben,
+  aus den bewerteten Antworten (keine Wiederholungen innerhalb einer Runde). *Sicher* = zuletzt
+  richtig und an zwei späteren Tagen als dem Kennenlern-Tag richtig; *fast sicher* = an einem
+  späteren Tag; *am Lernen* = zuletzt falsch oder nur am Kennenlern-Tag richtig; *neu*. Auch die
+  Rückmeldung im Browser nach einer Testrunde rechnet so (`withAnswer`). Daraus „Super vorbereitet!“,
+  „Fast geschafft. Bei 5 Wörtern hakt es noch …“ (höchstens ein Viertel offen) oder „4 Wörter sitzen
+  noch nicht. Bis Freitag sind es noch 3 Tage – übe am besten jeden Tag eine Runde.“
 - **Testmischung** statt reiner Testrunden (`examWordsPerRound` in `src/lib/exam.ts`,
   `pickExamWords` in `src/lib/packages.ts`). Testwörter je Runde (von 10, bei anderer Rundengröße
   anteilig), der Rest ist der übrige Wortschatz – so staut sich nichts an:

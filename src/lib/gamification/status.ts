@@ -86,9 +86,9 @@ export interface ExamStatus {
 }
 
 /**
- * Readiness of the next Vokabeltest as a traffic light (exam.ts#examReadiness:
- * "sitzt" = last answer right and still remembered on the test day, "fast
- * sicher" = last answer right but likely to fade by then).
+ * Readiness of the next Vokabeltest as a traffic light (exam.ts#examReadiness,
+ * by days: "sitzt" = last answer right and right on two later days than the
+ * day the word was met, "fast sicher" = right on one later day).
  * - green: every word sits (readiness "ready").
  * - yellow: only a few words open ("almost"), or more open but still more
  *   than 3 days to go.

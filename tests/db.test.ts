@@ -70,10 +70,11 @@ describe('vocabulary and sessions', () => {
     const s2 = await data.buildSession(db, kid, t + 1000);
     expect(show(s2.cards).filter((x) => !x.includes('intro'))).toEqual(['das Haus|to_foreign', 'gehen|to_foreign']);
 
-    // Next day: the forgotten word is due (FSRS waits 3 days with the known
-    // one), the next words are new; written rounds ask nothing receptively.
+    // Next day: both words met yesterday are due (their first real FSRS
+    // review; the answer on the day a word is met is only a learning step),
+    // the next words are new; written rounds ask nothing receptively.
     const s3 = await data.buildSession(db, kid, t + DAY, { style: 'written' });
-    expect(s3.cards.filter((c) => !c.isNew).map((c) => c.prompt)).toEqual(['die Katze']);
+    expect(s3.cards.filter((c) => !c.isNew).map((c) => c.prompt).sort()).toEqual(['der Hund', 'die Katze']);
     expect(s3.cards.filter((c) => c.isNew && !c.intro).map((c) => `${c.prompt}|${c.direction}`)).toEqual(['das Haus|to_foreign', 'gehen|to_foreign']);
     expect(s3.cards.every((c) => c.direction === 'to_foreign' || c.intro)).toBe(true);
     // Oral: the listening direction of the known words may come in (at most 30 %).

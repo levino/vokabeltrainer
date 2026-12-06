@@ -36,6 +36,9 @@ const fromJson = (s: FsrsState): Card => ({
 
 export const fsrs = {
   init: (now: number): FsrsState => toJson(createEmptyCard(new Date(now))),
+  /** One FSRS review with the real elapsed time (an early review of a card
+   * that is not due yet grows its stability only a little; a same-day review
+   * leaves it unchanged – FSRS' long-term model). */
   review: (s: FsrsState, grade: Grade, now: number) => {
     const { card } = scheduler.next(fromJson(s), new Date(now), rating[grade]);
     // A forgotten word comes back tomorrow: children need the quick repeat,
@@ -66,15 +69,10 @@ export const recallAt = (s: FsrsState, at: number): number => {
 
 /**
  * The four levels kids and parents see instead of numbers ("Noch nicht dran /
- * Wird geübt / Fast sicher / Sitzt"):
- *  - Noch nicht dran (new): never asked;
- *  - Wird geübt (learning): stability below 7 days (one right answer, or forgotten again);
- *  - Fast sicher (almost): stability 7 to 30 days (typically two right answers in a row);
- *  - Sitzt (secure): stability of 30 days and more (three or more).
- * A word the kid has probably forgotten by now (recall below 80 %, i.e. well
- * overdue) drops one level, but never below "Wird geübt".
- * These are per card (word × direction); counts shown to people are per word
- * (db.ts#wordLevel).
+ * Wird geübt / Fast sicher / Sitzt"). They count days, not FSRS numbers (see
+ * dayLevel in days.ts): Sitzt = right on two later days than the day the word
+ * was met, last answer right. These are per card (word × direction); counts
+ * shown to people are per word (db.ts#wordLevel).
  */
 export type Level = 'new' | 'learning' | 'almost' | 'secure';
 export const LEVELS: readonly Level[] = ['new', 'learning', 'almost', 'secure'];
@@ -82,12 +80,3 @@ export const LEVEL_LABEL: Record<Level, string> = { new: 'Noch nicht dran', lear
 /** "Sitzt: 12 · Fast sicher: 4 · Wird geübt: 3 · Noch nicht dran: 41" (word counts). */
 export const levelSummary = (l: Record<Level, number>, sep = ' · ') =>
   (['secure', 'almost', 'learning', 'new'] as const).map((k) => `${LEVEL_LABEL[k]}: ${l[k]}`).join(sep);
-export const SECURE_STABILITY = 30;
-export const ALMOST_STABILITY = 7;
-
-export const levelOf = (s: FsrsState | null | undefined, now: number): Level => {
-  if (!s || !s.reps) return 'new';
-  const base = s.stability >= SECURE_STABILITY ? 2 : s.stability >= ALMOST_STABILITY ? 1 : 0;
-  const idx = recallAt(s, now) < 0.8 ? Math.max(0, base - 1) : base;
-  return (['learning', 'almost', 'secure'] as const)[idx];
-};

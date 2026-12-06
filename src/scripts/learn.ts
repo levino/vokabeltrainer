@@ -1,5 +1,6 @@
 import type { SessionCard } from '../lib/db';
 import { type ExamItemState, examReadiness } from '../lib/exam';
+import { withAnswer } from '../lib/srs/days';
 import { languageName } from '../lib/langs';
 import { endRepeatCount, ROUND_TIME_MS } from '../lib/packages';
 import type { PronLevel, SpokenVerdict, WordScore } from '../lib/speech';
@@ -43,7 +44,7 @@ interface Answer {
   vocabId: string;
   direction: string;
   grade: Grade;
-  mode: 'learn' | 'practice' | 'extra';
+  mode: 'learn' | 'practice';
   style: Style | 'mc';
   at: number;
 }
@@ -226,7 +227,7 @@ export const start = (): (() => void) | void => {
       answer: c.answer,
       answerLang: c.answerLang,
       style: cardOral ? 'oral' : 'written',
-      mode: current?.repeat || c.intro ? 'practice' : c.extra ? 'extra' : data.round.mode,
+      mode: current?.repeat || c.intro ? 'practice' : data.round.mode,
       serverVoices: data.serverVoices,
       answerGiven: spoken?.heard ?? null,
       grade,
@@ -480,8 +481,8 @@ export const start = (): (() => void) | void => {
       direction: c.direction,
       grade: g,
       // The end repeat and receptive introductions are practice (only the first
-      // answer counts for FSRS); Extra-Runde cards barely touch the schedule.
-      mode: current.repeat || c.intro ? 'practice' : c.extra ? 'extra' : 'learn',
+      // answer of a card in a round counts – due or not, see recordReview).
+      mode: current.repeat || c.intro ? 'practice' : 'learn',
       style: styleNow(),
       at: Date.now(),
     });
@@ -558,10 +559,12 @@ export const start = (): (() => void) | void => {
       mount: $('done'),
     });
     if (data.exam) {
-      // Readiness with this round's first answers (recall on the exam day is unknown for them: counted as known).
+      // Readiness with this round's first answers, by days like on the server
+      // (a right answer on the day a word is met does not make it "sicher").
+      const now = Date.now();
       const items = data.exam.items.map((it) => {
         const g = firstGrade.get(`${it.vocabId}|${it.direction}`);
-        return g ? { ...it, last: g, recall: null } : it;
+        return g ? { ...it, ...withAnswer(it, g, now) } : it;
       });
       const fb = $('exam-feedback');
       fb.textContent = `📅 ${data.exam.name}: ${examReadiness(items, data.exam.date, data.exam.daysLeft).message}`;

@@ -251,7 +251,7 @@ export interface ConjTaskForm {
   text: string;
   cue: string;
   notes: string | null;
-  /** learn: due or new (moves the schedule); extra: written along, not due (barely touches it). */
+  /** learn: due or new; extra: written along, not due. Both move the schedule (recordConjReview); the mode is kept in the log. */
   mode: 'learn' | 'extra';
 }
 export type ConjTask =

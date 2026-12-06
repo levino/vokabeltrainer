@@ -33,14 +33,18 @@ import type { Grade } from './srs/types';
  *     selection: receptive cards beyond it wait (directions.ts).
  *  2. Then new words, within the new-word budget (see newWordBudget); a new
  *     word takes two tasks: "Kennenlernen" and the productive question.
+ *  2a. New words come round-robin from the kid's lists (newest assigned
+ *     list first, see roundRobin): a new unit does not wait until an older,
+ *     bigger list is through.
  *  3. Free slots of an explicitly chosen package (the to-dos always choose
- *     one) are filled with an "Extra-Runde": the weakest / longest-unseen
- *     words that are not due. Extra answers are logged as mode "extra" and
- *     barely touch the schedule (see recordReview): a miss makes the word due
- *     tomorrow at the latest, anything else changes nothing.
- *     Every word at most once per round; if due, new and distinct extra
- *     words cannot fill it, more new words beyond the budget do (except
- *     just before a test) – never the same few words again.
+ *     one) are filled from the other words that are not due: a weighted
+ *     random pick favouring weak words and words not seen for a long time
+ *     (restWeight, weightedOrder). Every answer to them is an ordinary FSRS
+ *     answer (an early review; see recordReview in db.ts), so a word just
+ *     answered moves back and the next round brings other words.
+ *     Every word at most once per round; words seen today only if nothing
+ *     else is left; if due, new and other words cannot fill the round, more
+ *     new words beyond the budget do (except just before a test).
  * The package never holds more tasks than the round has.
  */
 export const PACKAGE_SIZES = [10, 15, 20] as const;
@@ -97,18 +101,56 @@ export const newWordBudget = (o: { examSoon?: boolean; more?: boolean }): number
 export interface RestCandidate<C> {
   card: C;
   lastGrade: Grade | null;
-  lastReviewedAt: number | null;
+  /** Latest time the word was on screen (any answer, also repeats; card_state.last_seen_at). */
+  lastSeenAt: number | null;
   /** 0..1 from the scheduler. */
   mastery: number;
 }
 
-const GRADE_RANK: Record<string, number> = { again: 0, hard: 1, good: 2 };
+/** A small deterministic random generator (FNV-1a seed, xorshift-multiply);
+ * seeded per kid and time in production, fixed in tests. */
+export const seededRand = (seed: string) => {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619);
+  return () => {
+    h = Math.imul(h ^ (h >>> 15), 2246822507) ^ Math.imul(h ^ (h >>> 13), 3266489909);
+    return ((h >>>= 0) % 1_000_000) / 1_000_000;
+  };
+};
 
-/** Weakest first: last answer wrong, then "fast", then lowest mastery, then longest unseen. */
-export const weakestFirst = <C>(a: RestCandidate<C>, b: RestCandidate<C>) =>
-  (GRADE_RANK[a.lastGrade ?? 'hard'] ?? 1) - (GRADE_RANK[b.lastGrade ?? 'hard'] ?? 1) ||
-  a.mastery - b.mastery ||
-  (a.lastReviewedAt ?? 0) - (b.lastReviewedAt ?? 0);
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WEAKNESS: Record<string, number> = { again: 1, hard: 0.6, good: 0 };
+
+/**
+ * How strongly a word that is not due is favoured in free practice: weak
+ * words (last answer wrong or multiple choice, low FSRS stability) and words
+ * not seen for a long time (days since last seen, capped at 30) come more
+ * often; a word seen yesterday has a small chance, one seen today none
+ * unless nothing else is left (fillPackage).
+ */
+export const restWeight = (r: { lastGrade: Grade | null; lastSeenAt: number | null; mastery: number }, now: number) => {
+  const days = r.lastSeenAt == null ? 30 : Math.min(30, Math.max(0, (now - r.lastSeenAt) / DAY_MS));
+  return (1 + 3 * (WEAKNESS[r.lastGrade ?? 'hard'] ?? 0.6) + 2 * (1 - r.mastery)) * (1 + days);
+};
+
+/** Weighted random order without replacement (Efraimidis–Spirakis):
+ * an item comes first with probability proportional to its weight. */
+export const weightedOrder = <T>(items: readonly T[], weight: (x: T) => number, rng: () => number): T[] =>
+  items
+    .map((x) => ({ x, k: -Math.log(1 - rng()) / Math.max(1e-9, weight(x)) }))
+    .sort((a, b) => a.k - b.k)
+    .map((e) => e.x);
+
+/** Round-robin over groups (e.g. the kid's lists): one item of each group in
+ * turn, groups in order of their first item, items in their order. */
+export const roundRobin = <T>(items: readonly T[], group: (x: T) => string): T[] => {
+  const groups = new Map<string, T[]>();
+  for (const x of items) groups.set(group(x), [...(groups.get(group(x)) ?? []), x]);
+  const lists = [...groups.values()];
+  const out: T[] = [];
+  for (let i = 0; out.length < items.length; i++) for (const l of lists) if (i < l.length) out.push(l[i]);
+  return out;
+};
 
 export type PackageKind = 'due' | 'new' | 'extra';
 
@@ -148,10 +190,12 @@ export const fillPackage = <C extends { direction: Direction; vocabId: string }>
   /** With extras: if due, new and distinct extra words cannot fill the round,
    * more new words beyond the budget fill it (never the same words again). */
   overflowNew?: boolean;
-  /** Start of today: extras prefer words not practised today. */
+  /** Start of today (Berlin): words seen today only if nothing else is left. */
   todayStart?: number;
-  /** Extras: "weakest" first (default) or least recently practised first ("Weiter üben"). */
-  restOrder?: 'weakest' | 'oldest';
+  /** Now (for "days since last seen"); default: todayStart, else 0. */
+  now?: number;
+  /** Random source for the weighted pick (default: fixed seed). */
+  rng?: () => number;
 }): FilledPackage<C> => {
   const n = Math.max(0, o.n);
   const cap = Math.max(0, o.receptiveCap ?? receptiveSlots(n, o.share));
@@ -172,8 +216,9 @@ export const fillPackage = <C extends { direction: Direction; vocabId: string }>
   // Each word at most once per round: extras only for words not asked yet;
   // words practised today only if nothing else is left (not even new words).
   const words = new Set([...picked, ...fresh].map((c) => c.vocabId));
-  const today = (r: RestCandidate<C>) => (r.lastReviewedAt ?? 0) >= (o.todayStart ?? Infinity);
-  const ordered = [...o.rest].sort((a, b) => (o.restOrder === 'oldest' ? (a.lastReviewedAt ?? 0) - (b.lastReviewedAt ?? 0) : weakestFirst(a, b)));
+  const today = (r: RestCandidate<C>) => (r.lastSeenAt ?? 0) >= (o.todayStart ?? Infinity);
+  const now = o.now ?? (Number.isFinite(o.todayStart) ? o.todayStart! : 0);
+  const ordered = weightedOrder(o.rest, (r) => restWeight(r, now), o.rng ?? seededRand('rest'));
   const addExtras = (cands: RestCandidate<C>[]) => {
     if (!o.extras) return;
     for (const r of cands) {
@@ -221,35 +266,51 @@ export interface ExamCandidate<C> {
   dueAt: number;
   /** Never asked (in any of the test's directions). */
   isNew: boolean;
-  /** Latest answer to the word, null = never. */
-  lastReviewedAt: number | null;
+  /** Latest time the word was on screen, null = never. */
+  lastSeenAt: number | null;
+  /** Weakest latest answer over the test's directions (again < hard < good). */
+  lastGrade: Grade | null;
+  /** 0..1, lowest over the test's directions. */
+  mastery: number;
   /** Tasks it takes (2 for a new word with its "Kennenlernen" card). */
   cost: number;
 }
 
 /**
- * The test words of a round: first the due ones (oldest due first), then
- * the new ones (in list order), then the longest unpractised; each word at
- * most once (plus the end repeat after a miss). Up to `words` words within
- * `maxTasks` tasks; `minNew` new words go first (front-loading, see
+ * The test words of a round, the same rules as the normal vocabulary: first
+ * the due ones (most overdue first), then the new ones (in list order), then
+ * a weighted random pick of the others (restWeight: weak and long unseen
+ * words more often; words seen today only if nothing else is left). Each
+ * word at most once (plus the end repeat after a miss). Up to `words` words
+ * within `maxTasks` tasks; `minNew` new words go first (front-loading, see
  * examIntroPace in exam.ts).
  */
-export const pickExamWords = <C>(cands: ExamCandidate<C>[], words: number, maxTasks: number, minNew = 0): ExamCandidate<C>[] => {
-  const rank = (c: ExamCandidate<C>) => (c.due ? 0 : c.isNew ? 1 : 2);
-  const sorted = cands
-    .map((c, i) => ({ c, i }))
-    .sort(
-      (a, b) =>
-        rank(a.c) - rank(b.c) ||
-        (rank(a.c) === 0 ? a.c.dueAt - b.c.dueAt : rank(a.c) === 2 ? (a.c.lastReviewedAt ?? 0) - (b.c.lastReviewedAt ?? 0) : 0) ||
-        a.i - b.i,
-    )
-    .map((x) => x.c);
+export const pickExamWords = <C>(
+  cands: ExamCandidate<C>[],
+  words: number,
+  maxTasks: number,
+  minNew = 0,
+  o: { now?: number; todayStart?: number; rng?: () => number } = {},
+): ExamCandidate<C>[] => {
+  const now = o.now ?? 0;
+  const todayStart = o.todayStart ?? Infinity;
+  const rng = o.rng ?? seededRand('exam');
+  const due = cands.filter((c) => c.due).sort((a, b) => a.dueAt - b.dueAt);
+  const fresh = cands.filter((c) => !c.due && c.isNew);
+  const rest = cands.filter((c) => !c.due && !c.isNew);
+  const today = (c: ExamCandidate<C>) => (c.lastSeenAt ?? 0) >= todayStart;
+  const weighted = (cs: ExamCandidate<C>[]) => weightedOrder(cs, (c) => restWeight(c, now), rng);
+  // Words not introduced yet first, as many as the plan needs today (examIntroPace).
+  const order = [
+    ...fresh.slice(0, minNew),
+    ...due,
+    ...fresh.slice(minNew),
+    ...weighted(rest.filter((c) => !today(c))),
+    ...weighted(rest.filter(today)),
+  ];
   const out: ExamCandidate<C>[] = [];
   let tasks = 0;
-  // Words not introduced yet first, as many as the plan needs today (examIntroPace).
-  const fresh = sorted.filter((c) => c.isNew).slice(0, minNew);
-  for (const c of [...fresh, ...sorted.filter((c) => !fresh.includes(c))]) {
+  for (const c of order) {
     if (out.length >= words) break;
     if (tasks + c.cost > maxTasks) continue;
     out.push(c);

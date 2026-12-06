@@ -4,21 +4,22 @@ import { berlinDate, daysBetween, examDueAt, examIntroPace, type ExamItemState, 
 import { type DirectionChoice, effectiveChoice, mixDirections, productiveShare, receptiveSlots, withIntros } from './directions';
 import { languageName } from './langs';
 import { judgeAnswer } from './match';
-import { DEFAULT_ROUND_SIZE, type ExamCandidate, fillPackage, MAX_ROUND_SIZE, newWordBudget, NEW_WORDS_PER_ROUND, type PackageSize, TODO_ROUNDS_PER_DAY, pickExamWords, type RestCandidate, roundCap } from './packages';
+import { DEFAULT_ROUND_SIZE, type ExamCandidate, fillPackage, MAX_ROUND_SIZE, newWordBudget, NEW_WORDS_PER_ROUND, type PackageSize, TODO_ROUNDS_PER_DAY, pickExamWords, type RestCandidate, roundCap, roundRobin, seededRand } from './packages';
 import { buildDayPlan, type DayPlan, PLAN_VERSION, type PlanExamInput, type PlanLangInput, planSig } from './daily-plan';
 import { doneKey, type TodoLangInput } from './plan';
 import {
   ALGORITHM,
+  berlinDayStart,
   DAY,
+  dayLevel,
   type Grade,
   GRADES,
   type Level,
-  levelOfStored,
   masteryOf,
-  recallAt,
+  NO_PROGRESS,
+  progressOf,
   reviewCard,
-  startOfDayPlus,
-  stateOfStored,
+  withAnswer,
 } from './srs';
 
 /** All data access. Every function takes the D1 handle explicitly so the
@@ -743,6 +744,8 @@ interface CardRow {
   list_direction: ListDirection;
   position: number;
   list_created: number;
+  /** When the list was assigned to the kid (newest first for new words). */
+  assigned_at?: number;
 }
 interface StateRow {
   vocab_id: string;
@@ -755,7 +758,19 @@ interface StateRow {
   first_seen_at: number;
   last_grade: string | null;
   last_reviewed_at: number | null;
+  last_seen_at: number | null;
+  good_days: number;
+  last_good_day: string | null;
 }
+
+const GRADE_ORDER: readonly string[] = ['again', 'hard', 'good'];
+/** The weakest of some latest answers (again < hard < good); null = none. */
+const weakestGrade = (gs: (string | null)[]): Grade | null =>
+  (gs.filter((g): g is Grade => !!g).sort((a, b) => GRADE_ORDER.indexOf(a) - GRADE_ORDER.indexOf(b))[0] ?? null);
+
+/** The level of a stored card (dayLevel: by days with right answers). */
+const levelOfRow = (s: Pick<StateRow, 'last_grade' | 'good_days'> | null | undefined): Level =>
+  s ? dayLevel({ last: (s.last_grade as Grade | null) ?? 'again', goodDays: s.good_days }) : 'new';
 
 /** One question as the tablet shows it. */
 export interface SessionCard {
@@ -770,7 +785,7 @@ export interface SessionCard {
   example: string | null;
   notes: string | null;
   isNew: boolean;
-  /** Extra-Runde: not due, asked anyway; answered with mode "extra" (barely touches the schedule). */
+  /** Not due, asked to fill the round ("Extra-Runde" badge only; answered like any other card). */
   extra?: boolean;
   /** Receptive introduction of a new word that this round then asks
    * productively; answered as "practice" (only logged). */
@@ -816,7 +831,8 @@ const loadStates = async (db: D1Database, kid: Kid, t: number) => {
   const [states, examWords] = await Promise.all([
     db
       .prepare(
-        'SELECT vocab_id, direction, algorithm, state, due_at, reps, lapses, first_seen_at, last_grade, last_reviewed_at FROM card_state WHERE kid_id = ?',
+        `SELECT vocab_id, direction, algorithm, state, due_at, reps, lapses, first_seen_at, last_grade, last_reviewed_at, last_seen_at, good_days, last_good_day
+         FROM card_state WHERE kid_id = ?`,
       )
       .bind(kid.id)
       .all<StateRow>(),
@@ -844,10 +860,11 @@ const loadKidCards = async (db: D1Database, kid: Kid, opts: { listId?: string; a
     await db
       .prepare(
         `SELECT v.id AS vocab_id, v.list_id, l.name AS list_name, v.foreign_text, v.native_text, v.example, v.notes,
-                l.foreign_lang, l.native_lang, kl.direction AS list_direction, v.position, l.created_at AS list_created
+                l.foreign_lang, l.native_lang, kl.direction AS list_direction, v.position, l.created_at AS list_created,
+                kl.created_at AS assigned_at
          FROM kid_lists kl JOIN lists l ON l.id = kl.list_id JOIN vocab v ON v.list_id = l.id
          WHERE kl.kid_id = ?1 AND (?2 = 0 OR kl.active = 1) AND (?3 IS NULL OR kl.list_id = ?3)
-         ORDER BY kl.created_at, v.position`,
+         ORDER BY kl.created_at DESC, kl.list_id, v.position`,
       )
       .bind(kid.id, opts.activeOnly ? 1 : 0, opts.listId ?? null)
       .all<CardRow>()
@@ -875,11 +892,8 @@ const loadExamCards = async (db: D1Database, kid: Kid, examId: string, t: number
   stateOf: await loadStates(db, kid, t),
 });
 
-const startOfToday = (t: number) => {
-  const d = new Date(t);
-  d.setUTCHours(0, 0, 0, 0);
-  return d.getTime();
-};
+/** Start of the kid's day (Germany). */
+const startOfToday = berlinDayStart;
 
 export interface PackageOptions {
   /** Explicitly chosen package size; null/undefined = the normal round (session size, no extras). */
@@ -899,8 +913,7 @@ export interface PackageOptions {
   direction?: DirectionChoice | null;
   /** Practice style of the round: the productive share of "Gemischt" depends on it. */
   style?: 'oral' | 'written' | null;
-  /** The kid asked for more ("Weiter üben", language shortcut): new words beyond
-   * the day's guide, extras least recently practised first. */
+  /** The kid asked for more ("Weiter üben", language shortcut): more new words per round. */
   more?: boolean;
 }
 
@@ -950,9 +963,10 @@ const interleave = <T>(a: T[], b: T[]): T[] => {
 
 /**
  * Builds a learning package for a kid (rules in packages.ts): first the
- * test words' share if a test is coming, then every due card (oldest first),
- * new words within the new-word budget, and – for an explicitly chosen size –
- * an Extra-Runde of the weakest words to fill it up. Never more cards than
+ * test words' share if a test is coming, then every due card (most overdue
+ * first), new words (round-robin over the lists) within the new-word budget,
+ * and – for an explicitly chosen size – a weighted random pick of the other
+ * words to fill it up. Never more cards than
  * the round has tasks. Directions (rules in directions.ts): "Gemischt" is
  * 100 % native → foreign in written rounds and 70 % in oral rounds, enforced
  * when the cards are selected; a new word gets an ungraded "Kennenlernen"
@@ -995,7 +1009,12 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
     rows
       .filter((r) => r.foreign_lang === lang)
       .reduce((n, r) => n + directionsOf(r.list_direction).filter((d) => (stateOf(r.vocab_id, d)?.due_at ?? Infinity) <= t).length, 0);
-  const lang = examRows.length ? examRows[0].foreign_lang : langs.length > 1 ? [...langs].sort((a, b) => dueIn(b) - dueIn(a))[0] : (langs[0] ?? null);
+  const firstAssigned = (lang: string) => Math.min(...rows.filter((r) => r.foreign_lang === lang).map((r) => r.assigned_at ?? 0));
+  const lang = examRows.length
+    ? examRows[0].foreign_lang
+    : langs.length > 1
+      ? [...langs].sort((a, b) => dueIn(b) - dueIn(a) || firstAssigned(a) - firstAssigned(b))[0]
+      : (langs[0] ?? null);
   if (lang) {
     rows = rows.filter((r) => r.foreign_lang === lang);
     examRows = examRows.filter((r) => r.foreign_lang === lang);
@@ -1009,6 +1028,9 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
   /** Seen in any direction (else a new word starts with "Kennenlernen"). */
   const seen = (vocabId: string) => !!(stateOf(vocabId, 'to_foreign') || stateOf(vocabId, 'to_native'));
   const cost = (c: SessionCard) => (c.direction === 'to_foreign' && c.isNew && !seen(c.vocabId) ? 2 : 1);
+  /** Latest time the word was on screen, any direction (also in-round repeats). */
+  const lastSeen = (vocabId: string) =>
+    Math.max(0, ...(['to_foreign', 'to_native'] as const).map((d) => stateOf(vocabId, d)).map((x) => x?.last_seen_at ?? x?.last_reviewed_at ?? 0)) || null;
 
   // ── the test's words: one card per word, due → new → longest unpractised ──
   let examCards: SessionCard[] = [];
@@ -1020,7 +1042,7 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
       const dirs = rs.map((r) => r.list_direction);
       const st = (d: Direction) => stateOf(rs[0].vocab_id, d);
       const due = dirs.filter((d) => (st(d)?.due_at ?? Infinity) <= t).sort((a, b) => st(a)!.due_at - st(b)!.due_at);
-      const last = (d: Direction) => st(d)?.last_reviewed_at ?? -1;
+      const last = (d: Direction) => st(d)?.last_seen_at ?? st(d)?.last_reviewed_at ?? -1;
       // Written: productive whenever the test asks it; otherwise the due direction, else the one practised longest ago.
       const d =
         style !== 'oral' && dirs.includes('to_foreign')
@@ -1028,12 +1050,15 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
           : (due[0] ?? (dirs.includes('to_foreign') && !st('to_foreign') ? 'to_foreign' : [...dirs].sort((a, b) => last(a) - last(b))[0]));
       const s = st(d);
       const card = toCard(rs.find((r) => r.list_direction === d)!, d, !s);
+      const states = dirs.map(st).filter((x): x is StateRow => !!x);
       return {
         card,
         due: !!s && s.due_at <= t,
         dueAt: s?.due_at ?? Infinity,
         isNew: !s,
-        lastReviewedAt: Math.max(...dirs.map((x) => st(x)?.last_reviewed_at ?? 0)) || null,
+        lastSeenAt: lastSeen(rs[0].vocab_id),
+        lastGrade: weakestGrade(states.map((x) => x.last_grade)),
+        mastery: Math.min(1, ...states.map((x) => masteryOf(x))),
         cost: cost(card),
       };
     });
@@ -1041,10 +1066,11 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
     const planned = examKind === 'mix' ? (await ensureDailyPlan(db, kid, t)).plan.langs.find((l) => l.exam?.id === exam!.id)?.exam?.introduce : undefined;
     const stillNew = new Set(cands.filter((c) => c.isNew).map((c) => c.card.vocabId));
     const minNew = planned ? planned.filter((id) => stillNew.has(id)).length : examIntroPace(stillNew.size, examDaysLeft!);
+    const pick = { now: t, todayStart: startOfToday(t), rng: seededRand(`exam|${kid.id}|${t}`) };
     const picked =
       examKind === 'mix'
-        ? pickExamWords(cands, Math.max(examWordsPerRound(examDaysLeft!, n), minNew), n, minNew)
-        : pickExamWords(cands, Infinity, MAX_ROUND_SIZE);
+        ? pickExamWords(cands, Math.max(examWordsPerRound(examDaysLeft!, n), minNew), n, minNew, pick)
+        : pickExamWords(cands, Infinity, MAX_ROUND_SIZE, 0, pick);
     examCards = picked.map((p) => (!p.due && !p.isNew ? { ...p.card, extra: true } : p.card));
     examTasks = picked.reduce((sum, p) => sum + p.cost, 0);
   }
@@ -1066,16 +1092,18 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
       const s = stateOf(r.vocab_id, d);
       if (!s) freshKnown.push(toCard(r, d, true));
       else if (s.due_at <= t) due.push({ card: toCard(r, d, false), dueAt: s.due_at });
-      else rest.push({ card: toCard(r, d, false), lastGrade: s.last_grade as Grade | null, lastReviewedAt: s.last_reviewed_at, mastery: masteryOf(s) });
+      else rest.push({ card: toCard(r, d, false), lastGrade: s.last_grade as Grade | null, lastSeenAt: lastSeen(r.vocab_id), mastery: masteryOf(s) });
     }
   }
   due.sort((a, b) => a.dueAt - b.dueAt);
+  // New words round-robin from the lists (newest assigned list first, see loadKidCards).
+  const freshInTurn = roundRobin(fresh, (c) => c.listId);
   const fundTasks = exam ? (examKind === 'mix' ? Math.max(0, n - examTasks) : 0) : n;
   const introducedToday = await introducedOn(db, kid, lang, t);
   const examSoon = lang ? await examSoonIn(db, kid, lang, t) : false;
   const filled = fillPackage({
     due: due.map((d) => d.card),
-    fresh,
+    fresh: freshInTurn,
     freshKnown,
     rest,
     n: fundTasks,
@@ -1087,7 +1115,8 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
     receptiveCap: receptiveSlots(exam ? n : fundTasks, share) - examCards.filter((c) => c.direction === 'to_native').length,
     overflowNew: !examSoon,
     todayStart: startOfToday(t),
-    restOrder: opts.more ? 'oldest' : 'weakest',
+    now: t,
+    rng: seededRand(`round|${kid.id}|${t}`),
   });
   const fund = filled.cards.map(({ card, kind }) => (kind === 'extra' ? { ...card, extra: true } : card));
   const rowOf = new Map([...rows, ...examRows].map((r) => [r.vocab_id, r]));
@@ -1154,16 +1183,6 @@ const validDistractors = (row: DistractorRow | undefined, v: { foreign_text: str
     }
   };
   return { toForeign: cleanDistractors(parse(row.to_foreign), v.foreign_text), toNative: cleanDistractors(parse(row.to_native), v.native_text) };
-};
-
-/** Deterministic per word, direction and day (the same round looks the same when reloaded). */
-const seededRand = (seed: string) => {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619);
-  return () => {
-    h = Math.imul(h ^ (h >>> 15), 2246822507) ^ Math.imul(h ^ (h >>> 13), 3266489909);
-    return ((h >>>= 0) % 1_000_000) / 1_000_000;
-  };
 };
 
 /**
@@ -1324,20 +1343,27 @@ export const makeDistractors = async (db: D1Database, generate: DistractorGenera
 /** Today's normal round (size = the kid's session size, no extras). */
 export const buildSession = (db: D1Database, kid: Kid, t = now(), opts: PackageOptions = {}) => buildPackage(db, kid, opts, t);
 
+/** reviews.mode, kept for the history: "learn" (a graded answer of a
+ * round), "test" (a photographed written test), "practice" (an in-round
+ * repeat or a "Kennenlernen" card), "extra" (older data and older clients:
+ * a graded answer to a card that was not due – now the same as "learn"). */
 export type ReviewMode = 'learn' | 'practice' | 'test' | 'extra';
 /** How an answer was given (reviews.style): on paper and self-checked,
  * spoken and checked by speech recognition, or in a photographed test. */
 export type PracticeStyle = 'written' | 'oral' | 'photo' | 'mc';
 export const PRACTICE_STYLES: readonly PracticeStyle[] = ['written', 'oral', 'photo', 'mc'];
 
-/** Records one answer. mode "learn" moves the card in the kid's scheduler;
- * "practice" (a repeat inside a session) is only logged.
- * "test" (a written test, see below) moves the schedule like "learn" – a
- * written answer without any hint is at least as strong a recall – but stays
- * distinguishable in the log.
- * "extra" (a card of an Extra-Runde that was not due) is logged and only
- * pulls the card forward when it was not known: due tomorrow at the latest.
- * A right answer changes nothing, so extra rounds cannot inflate intervals. */
+/**
+ * Records one answer. One rule (audit §1.1): every graded answer – the first
+ * answer of a card in a round, due or not, and every photographed test answer
+ * – moves the card: an FSRS review with the real elapsed time (reviewCard: on
+ * the day the card is met only a learning step, the first real review is on
+ * a later day), its latest grade, its days with right answers (levels and test
+ * readiness, srs/days.ts) and when it was last seen. So a word just answered
+ * moves back and the next round brings other words.
+ * "practice" (the end repeat "Zum Schluss nochmal", a "Kennenlernen" card) is
+ * logged and only updates last_seen_at.
+ */
 export const recordReview = async (
   db: D1Database,
   kid: Kid,
@@ -1352,31 +1378,40 @@ export const recordReview = async (
       .bind(kid.id, v.id, input.direction, input.grade, input.mode, style, t),
   ];
   let dueAt: number | null = null;
-  if (input.mode === 'extra') {
-    if (input.grade === 'again')
-      stmts.push(
-        db
-          .prepare('UPDATE card_state SET due_at = MIN(due_at, ?) WHERE kid_id = ? AND vocab_id = ? AND direction = ?')
-          .bind(startOfDayPlus(t, 1), kid.id, v.id, input.direction),
-      );
-  } else if (input.mode !== 'practice') {
+  if (input.mode === 'practice') {
+    stmts.push(
+      db
+        .prepare('UPDATE card_state SET last_seen_at = MAX(COALESCE(last_seen_at, 0), ?) WHERE kid_id = ? AND vocab_id = ? AND direction = ?')
+        .bind(t, kid.id, v.id, input.direction),
+    );
+  } else {
     const stored = await db
-      .prepare('SELECT algorithm, state, first_seen_at FROM card_state WHERE kid_id = ? AND vocab_id = ? AND direction = ?')
+      .prepare('SELECT algorithm, state, first_seen_at, last_grade, good_days, last_good_day FROM card_state WHERE kid_id = ? AND vocab_id = ? AND direction = ?')
       .bind(kid.id, v.id, input.direction)
-      .first<{ algorithm: string; state: string; first_seen_at: number }>();
-    const next = reviewCard(stored, input.grade, t);
+      .first<{ algorithm: string; state: string; first_seen_at: number; last_grade: Grade | null; good_days: number; last_good_day: string | null }>();
+    const next = reviewCard(stored, input.grade, t, stored?.first_seen_at ?? null);
+    const days = withAnswer(
+      stored
+        ? { last: stored.last_grade, introDay: berlinDate(stored.first_seen_at), goodDays: stored.good_days, lastGoodDay: stored.last_good_day }
+        : NO_PROGRESS,
+      input.grade,
+      t,
+    );
     dueAt = next.dueAt;
     stmts.push(
       db
         .prepare(
-          `INSERT INTO card_state (kid_id, vocab_id, direction, algorithm, state, due_at, reps, lapses, last_grade, last_reviewed_at, first_seen_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?9)
+          `INSERT INTO card_state (kid_id, vocab_id, direction, algorithm, state, due_at, reps, lapses, last_grade, last_reviewed_at, first_seen_at,
+                                   last_seen_at, good_days, last_good_day)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?9, ?9, ?10, ?11)
            ON CONFLICT(kid_id, vocab_id, direction) DO UPDATE SET
              algorithm = excluded.algorithm, state = excluded.state, due_at = excluded.due_at,
              reps = card_state.reps + 1, lapses = card_state.lapses + excluded.lapses,
-             last_grade = excluded.last_grade, last_reviewed_at = excluded.last_reviewed_at`,
+             last_grade = excluded.last_grade, last_reviewed_at = excluded.last_reviewed_at,
+             last_seen_at = MAX(COALESCE(card_state.last_seen_at, 0), excluded.last_seen_at),
+             good_days = excluded.good_days, last_good_day = excluded.last_good_day`,
         )
-        .bind(kid.id, v.id, input.direction, ALGORITHM, next.state, next.dueAt, input.grade === 'again' ? 1 : 0, input.grade, t),
+        .bind(kid.id, v.id, input.direction, ALGORITHM, next.state, next.dueAt, input.grade === 'again' ? 1 : 0, input.grade, t, days.goodDays, days.lastGoodDay),
     );
   }
   await db.batch(stmts);
@@ -1451,7 +1486,7 @@ export const kidProgress = async (db: D1Database, kid: Kid, t = now()) => {
       newCards += states.filter((s) => !s).length;
       if (states.some((s) => s)) seen++;
       if (a.active && states.some((s) => s && s.due_at <= t)) due++;
-      levels[wordLevel(states.map((s) => (s ? levelOfStored(s, t) : 'new')))]++;
+      levels[wordLevel(states.map(levelOfRow))]++;
     }
     return {
       listId: a.list_id,
@@ -1479,8 +1514,14 @@ export const kidProgress = async (db: D1Database, kid: Kid, t = now()) => {
       .all<{ day: number; n: number; good: number }>()
   ).results;
   // The streak ("Serie") is not here: it lives in gamification (streakOf / kidStreak).
-  const todayIdx = Math.floor(t / DAY);
-  const today = days.find((d) => d.day === todayIdx);
+  // "Heute": graded answers of the German day (no in-round repeats).
+  const today = await db
+    .prepare(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN grade = 'good' THEN 1 ELSE 0 END), 0) AS good
+       FROM reviews WHERE kid_id = ? AND reviewed_at >= ? AND reviewed_at <= ? AND mode != 'practice'`,
+    )
+    .bind(kid.id, startOfToday(t), t)
+    .first<{ n: number; good: number }>();
   const hardest = (
     await db
       .prepare(
@@ -1923,31 +1964,30 @@ export const deleteExam = async (db: D1Database, exam: Exam, familyId?: string) 
 
 /** Answers count until noon of the exam day (school tests are in the morning). */
 const examCutoff = (date: string) => Date.parse(`${date}T12:00:00Z`);
-/** Recall is predicted for the morning of the exam day. */
-const examMorning = (date: string) => Date.parse(`${date}T07:00:00Z`);
 
-/** Latest real answer (not an in-round repeat) of `kidId` per exam card, up
- * to now or – for a past exam – up to the exam day; plus FSRS' predicted
- * recall on the exam day for upcoming exams. Always per kid, also for class tests. */
+/** Progress by days (srs/days.ts) of `kidId` per exam card from the graded
+ * answers (no in-round repeats), up to now or – for a past exam – up to the
+ * exam day. Always per kid, also for class tests. */
 export const examItemStates = async (db: D1Database, exam: Exam, kidId: string, t = now()): Promise<ExamItemState[]> => {
   const upcoming = exam.date >= berlinDate(t);
-  const rows = (
-    await db
+  const [items, answers] = await Promise.all([
+    db.prepare('SELECT vocab_id, direction FROM exam_vocab WHERE exam_id = ?').bind(exam.id).all<{ vocab_id: string; direction: string }>(),
+    db
       .prepare(
-        `SELECT ev.vocab_id, ev.direction,
-                (SELECT r.grade FROM reviews r WHERE r.kid_id = ?1 AND r.vocab_id = ev.vocab_id AND r.direction = ev.direction
-                   AND r.mode != 'practice' AND r.reviewed_at <= ?2 ORDER BY r.reviewed_at DESC, r.id DESC LIMIT 1) AS last,
-                cs.algorithm, cs.state
-         FROM exam_vocab ev LEFT JOIN card_state cs ON cs.kid_id = ?1 AND cs.vocab_id = ev.vocab_id AND cs.direction = ev.direction
-         WHERE ev.exam_id = ?3`,
+        `SELECT r.vocab_id, r.direction, r.grade, r.reviewed_at FROM reviews r
+         WHERE r.kid_id = ?1 AND r.mode != 'practice' AND r.reviewed_at <= ?2
+           AND EXISTS (SELECT 1 FROM exam_vocab ev WHERE ev.exam_id = ?3 AND ev.vocab_id = r.vocab_id AND ev.direction = r.direction)
+         ORDER BY r.reviewed_at, r.id`,
       )
       .bind(kidId, upcoming ? t : Math.min(t, examCutoff(exam.date)), exam.id)
-      .all<{ vocab_id: string; direction: string; last: Grade | null; algorithm: string | null; state: string | null }>()
-  ).results;
-  return rows.map((r) => {
-    const s = r.algorithm && r.state ? stateOfStored({ algorithm: r.algorithm, state: r.state }) : null;
-    return { vocabId: r.vocab_id, direction: r.direction, last: r.last, recall: upcoming && s ? recallAt(s, examMorning(exam.date)) : null };
-  });
+      .all<{ vocab_id: string; direction: string; grade: Grade; reviewed_at: number }>(),
+  ]);
+  const byCard = new Map<string, { grade: Grade; at: number }[]>();
+  for (const a of answers.results) {
+    const key = `${a.vocab_id}|${a.direction}`;
+    byCard.set(key, [...(byCard.get(key) ?? []), { grade: a.grade, at: a.reviewed_at }]);
+  }
+  return items.results.map((r) => ({ vocabId: r.vocab_id, direction: r.direction, ...progressOf(byCard.get(`${r.vocab_id}|${r.direction}`) ?? []) }));
 };
 
 export interface ExamInfo {
@@ -2106,7 +2146,15 @@ const planInputs = async (db: D1Database, kid: Kid, t: number) => {
   const examWordIds = new Set(examInputs.flatMap((e) => e.unintroduced.map((u) => u.vocabId)));
   const planLangs: PlanLangInput[] = langs.map((l) => ({
     ...l,
-    freshWords: [...new Set(rows.filter((r) => r.foreign_lang === l.lang && !seen(r.vocab_id) && !examWordIds.has(r.vocab_id)).map((r) => r.vocab_id))],
+    // Same order as the rounds take them: round-robin over the lists, newest assigned first.
+    freshWords: [
+      ...new Set(
+        roundRobin(
+          rows.filter((r) => r.foreign_lang === l.lang && !seen(r.vocab_id) && !examWordIds.has(r.vocab_id)),
+          (r) => r.list_id,
+        ).map((r) => r.vocab_id),
+      ),
+    ],
   }));
   return { langs, exams, planLangs, examInputs };
 };

@@ -74,28 +74,44 @@ describe('packages', () => {
     const filled = await data.buildPackage(db, kid, { size: 10 }, T + 1000);
     expect(filled.cards.filter((c) => c.extra)).toHaveLength(0);
     expect(filled.cards.filter((c) => c.isNew)).toHaveLength(10);
-    // Yesterday's words come back as extras before brand-new ones beyond the round's 3.
+    // Yesterday's words are due today (their first real review), then new words.
     const next = await data.buildPackage(db, kid, { size: 10 }, T + DAY);
-    expect(next.cards.filter((c) => c.extra)).toHaveLength(3);
+    expect(next.cards.filter((c) => !c.isNew).map((c) => c.vocabId).sort()).toEqual(added.slice(0, 3).map((v) => v.id).sort());
     expect(new Set(next.cards.map((c) => c.vocabId)).size).toBe(10);
   });
 
-  it('extra answers only pull a missed word forward', async () => {
+  it('every graded answer moves the card, also when it was not due (one rule)', async () => {
     const { kid, added } = await setup({ words: 2, daily: 2 });
     await answer(kid, added[0].id, 'good', T);
     await answer(kid, added[1].id, 'good', T);
+    // The day a word is met is a learning step: due tomorrow, FSRS not started yet.
+    const met = await db.prepare('SELECT state, due_at FROM card_state WHERE kid_id = ? ORDER BY vocab_id').bind(kid.id).all<{ state: string; due_at: number }>();
+    expect(met.results.every((r) => JSON.parse(r.state).reps === 0 && r.due_at === Date.UTC(2026, 11, 7, 3))).toBe(true);
+    // Tomorrow: the first FSRS review.
+    await answer(kid, added[0].id, 'good', T + DAY);
+    await answer(kid, added[1].id, 'good', T + DAY);
     const before = await states(kid.id);
-    const pkg = await data.buildPackage(db, kid, { size: 10 }, T + 1000);
+    // The day after: nothing due, a chosen package asks both words anyway – and the answers count.
+    const pkg = await data.buildPackage(db, kid, { size: 10 }, T + 2 * DAY);
     expect(pkg.extraRound).toBe(true);
     expect(pkg.cards.map((c) => c.extra)).toEqual([true, true]);
-    await answer(kid, added[0].id, 'again', T + 2000, 'extra');
-    await answer(kid, added[1].id, 'good', T + 2000, 'extra');
+    await answer(kid, added[0].id, 'again', T + 2 * DAY);
+    await answer(kid, added[1].id, 'good', T + 2 * DAY, 'extra'); // older clients still send "extra"
     const after = await states(kid.id);
     const due = (rows: typeof before, id: string) => rows.find((r) => r.vocab_id === id)!.due_at;
-    expect(due(after, added[0].id)).toBe(Date.UTC(2026, 11, 7, 3));
-    expect(due(after, added[1].id)).toBe(due(before, added[1].id));
-    const modes = await db.prepare('SELECT mode FROM reviews WHERE kid_id = ? ORDER BY id').bind(kid.id).all<{ mode: string }>();
-    expect(modes.results.map((r) => r.mode)).toEqual(['learn', 'learn', 'extra', 'extra']);
+    expect(due(after, added[0].id)).toBe(Date.UTC(2026, 11, 9, 3));
+    expect(due(after, added[1].id)).toBeGreaterThanOrEqual(due(before, added[1].id));
+    const rows = await db
+      .prepare('SELECT vocab_id, reps, last_grade, last_reviewed_at, last_seen_at, good_days FROM card_state WHERE kid_id = ?')
+      .bind(kid.id)
+      .all<{ vocab_id: string; reps: number; last_grade: string; last_reviewed_at: number; last_seen_at: number; good_days: number }>();
+    const row = (id: string) => rows.results.find((r) => r.vocab_id === id)!;
+    expect(row(added[0].id)).toMatchObject({ reps: 3, last_grade: 'again', last_reviewed_at: T + 2 * DAY, last_seen_at: T + 2 * DAY, good_days: 1 });
+    expect(row(added[1].id)).toMatchObject({ reps: 3, last_grade: 'good', last_seen_at: T + 2 * DAY, good_days: 2 });
+    // An in-round repeat only updates when the word was last seen.
+    await answer(kid, added[0].id, 'good', T + 2 * DAY + 5000, 'practice');
+    const rep = await db.prepare('SELECT last_grade, last_seen_at, reps FROM card_state WHERE kid_id = ? AND vocab_id = ?').bind(kid.id, added[0].id).first();
+    expect(rep).toMatchObject({ last_grade: 'again', last_seen_at: T + 2 * DAY + 5000, reps: 3 });
   });
 
   it('filters by language and tag', async () => {
@@ -156,9 +172,10 @@ describe('exams', () => {
     // 8 days to go: 4 of 20 tasks for test words (only 3 exist, all new), the rest from the other words.
     expect(pkg.cards.map((c) => c.prompt).sort()).toEqual(['word1', 'word2', 'word3', 'word4', 'word5', 'word6']);
     for (const v of added.slice(0, 3)) await answer(kid, v.id, 'good', T);
-    // FSRS would wait 3 days after a first right answer; 8 days before the exam the cap is 4 → no change,
-    // but a word answered right twice (normally 2 weeks) is due again 2 days later with 4 days to go.
-    await answer(kid, added[0].id, 'good', Date.UTC(2026, 11, 10, 16));
+    // The first FSRS review (a later day) and a second one: normally about 10 days, but with
+    // 2 days to go the exam cap brings word1 back the next day.
+    await answer(kid, added[0].id, 'good', Date.UTC(2026, 11, 8, 16));
+    await answer(kid, added[0].id, 'good', Date.UTC(2026, 11, 11, 16));
     const s = await data.buildPackage(db, kid, { examId: exam.id }, Date.UTC(2026, 11, 12, 4));
     expect(s.cards.map((c) => c.prompt)).toContain('word1');
     const normal = await data.buildPackage(db, kid, {}, Date.UTC(2026, 11, 12, 4));
@@ -177,15 +194,26 @@ describe('exams', () => {
     await answer(kid, added[2].id, 'good', T + 1000, 'practice'); // in-round repeat: does not count
     const [info] = await data.kidExams(db, kid, { t: T + 2000 });
     expect(info).toMatchObject({ daysLeft: 3, lists: [{ name: `Liste${n}` }] });
-    expect(info.readiness).toMatchObject({ total: 4, shaky: 2, unseen: 1, level: 'work' });
-    expect(info.readiness.secure + info.readiness.almost).toBe(1);
+    // Right only on the day the word was met: still "am Lernen", not "sicher".
+    expect(info.readiness).toMatchObject({ total: 4, secure: 0, almost: 0, shaky: 3, unseen: 1, level: 'work' });
     expect(info.readiness.message).toContain('Bis Mittwoch sind es noch 3 Tage');
+    // Right on a later day: "fast sicher"; on a second later day: "sicher".
+    await answer(kid, added[0].id, 'good', Date.UTC(2026, 11, 7, 7));
+    expect((await data.kidExams(db, kid, { t: Date.UTC(2026, 11, 7, 8) }))[0].readiness).toMatchObject({ secure: 0, almost: 1, shaky: 2 });
+    await answer(kid, added[0].id, 'good', Date.UTC(2026, 11, 7, 18)); // same day again: counts once
+    expect((await data.kidExams(db, kid, { t: Date.UTC(2026, 11, 7, 19) }))[0].readiness).toMatchObject({ secure: 0, almost: 1 });
+    await answer(kid, added[0].id, 'good', Date.UTC(2026, 11, 8, 7));
+    expect((await data.kidExams(db, kid, { t: Date.UTC(2026, 11, 8, 8) }))[0].readiness).toMatchObject({ secure: 1, almost: 0, shaky: 2 });
+    // The same rule for the word levels (Sitzt / Fast sicher / Wird geübt).
+    const levels = (await data.kidProgress(db, kid, Date.UTC(2026, 11, 8, 8))).lists[0].levels;
+    expect(levels).toEqual({ secure: 1, almost: 0, learning: 2, new: 1 });
     // After the exam: answers from after the exam day do not change the result.
     await answer(kid, added[1].id, 'good', Date.UTC(2026, 11, 9, 9));
     await answer(kid, added[2].id, 'good', Date.UTC(2026, 11, 10, 9));
     expect(await data.kidExams(db, kid, { t: Date.UTC(2026, 11, 11) })).toEqual([]);
     const [past] = await data.kidExams(db, kid, { includePast: true, t: Date.UTC(2026, 11, 11) });
     expect(past.readiness.message).toBe('Zum Test saßen 2 von 4 Wörtern, bei 1 Wort hakte es, 1 waren noch nie geübt.');
+    expect(past.readiness).toMatchObject({ secure: 1, almost: 1, shaky: 1, unseen: 1 });
   });
 
   it('finds, updates and deletes exams; a Probetest uses only exam words', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { berlinDate, countdown, daysBetween, examCapDays, examDueAt, examIntroPace, examReadiness, examRoundKind, examWordsPerRound, isIsoDate, type ExamItemState } from '../src/lib/exam';
-import { endRepeatCount, type ExamCandidate, fillPackage, newWordBudget, parsePackageSize, pickExamWords, type RestCandidate, roundCap } from '../src/lib/packages';
+import { endRepeatCount, type ExamCandidate, fillPackage, newWordBudget, parsePackageSize, pickExamWords, type RestCandidate, restWeight, roundCap, roundRobin, seededRand, weightedOrder } from '../src/lib/packages';
 import { allTodosDone, buildTodos, doneKey, type TodoLangInput } from '../src/lib/plan';
 import { DAY } from '../src/lib/srs';
 
@@ -28,11 +28,11 @@ describe('packages', () => {
   const f = (id: string, vocabId = id): C => ({ id, vocabId, direction: 'to_foreign' });
   const r = (id: string, vocabId = id): C => ({ id, vocabId, direction: 'to_native' });
   const ids = (p: { cards: { card: C; kind: string }[] }) => p.cards.map((c) => `${c.kind}:${c.card.id}`);
-  const rest = (id: string, lastGrade: 'again' | 'good' | null, mastery: number, lastReviewedAt: number, card = f(id)): RestCandidate<C> => ({
+  const rest = (id: string, lastGrade: 'again' | 'good' | null, mastery: number, lastSeenAt: number, card = f(id)): RestCandidate<C> => ({
     card,
     lastGrade,
     mastery,
-    lastReviewedAt,
+    lastSeenAt,
   });
 
   it('parses the size parameter', () => {
@@ -59,19 +59,62 @@ describe('packages', () => {
     expect(endRepeatCount(2, true)).toBe(2);
   });
 
-  it('fills due first, then new words (two tasks each), then an extra round of the weakest words', () => {
-    const p = fillPackage({
+  it('fills due first, then new words (two tasks each), then a weighted random pick of the other words', () => {
+    const now = 40 * DAY;
+    const o = {
       due: [f('d1'), f('d2')],
       fresh: [f('n1'), f('n2'), f('n3')],
-      rest: [rest('strong', 'good', 0.9, 1), rest('wrong', 'again', 0.5, 5), rest('old', 'good', 0.2, 1), rest('newer', 'good', 0.2, 9)],
+      rest: [rest('strong', 'good', 0.9, now - DAY), rest('wrong', 'again', 0.5, now - DAY), rest('old', 'good', 0.2, now - 20 * DAY), rest('newer', 'good', 0.2, now - DAY)],
       n: 9,
       extras: true,
       share: 1,
       newBudget: 2,
       newCost: () => 2,
-    });
-    expect(ids(p)).toEqual(['due:d1', 'due:d2', 'new:n1', 'new:n2', 'extra:wrong', 'extra:old', 'extra:newer']);
+      now,
+    };
+    const p = fillPackage(o);
+    expect(ids(p).slice(0, 4)).toEqual(['due:d1', 'due:d2', 'new:n1', 'new:n2']);
+    expect(p.cards.slice(4).every((c) => c.kind === 'extra')).toBe(true);
+    expect(p.cards).toHaveLength(7);
     expect(p.extraRound).toBe(false);
+    // Deterministic for a seed; weak and long unseen words come more often.
+    expect(ids(fillPackage({ ...o, rng: seededRand('x') }))).toEqual(ids(fillPackage({ ...o, rng: seededRand('x') })));
+    const first: Record<string, number> = {};
+    for (let i = 0; i < 400; i++) {
+      const id = fillPackage({ ...o, n: 5, rng: seededRand(`s${i}`) }).cards.find((c) => c.kind === 'extra')!.card.id;
+      first[id] = (first[id] ?? 0) + 1;
+    }
+    expect(first.old).toBeGreaterThan(first.wrong);
+    expect(first.wrong).toBeGreaterThan(first.strong);
+    expect(first.newer).toBeGreaterThan(first.strong);
+  });
+
+  it('weights the free pick by weakness and days since last seen', () => {
+    const now = 100 * DAY;
+    expect(restWeight({ lastGrade: 'again', mastery: 0.5, lastSeenAt: now - DAY }, now)).toBeGreaterThan(restWeight({ lastGrade: 'good', mastery: 0.5, lastSeenAt: now - DAY }, now));
+    expect(restWeight({ lastGrade: 'good', mastery: 0.5, lastSeenAt: now - 10 * DAY }, now)).toBeGreaterThan(restWeight({ lastGrade: 'good', mastery: 0.5, lastSeenAt: now - DAY }, now));
+    const order = weightedOrder(['a', 'b', 'c'], () => 1, seededRand('t'));
+    expect([...order].sort()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('takes new words round-robin from the lists', () => {
+    expect(roundRobin(['b1', 'b2', 'b3', 'a1', 'a2', 'c1'], (x) => x[0])).toEqual(['b1', 'a1', 'c1', 'b2', 'a2', 'b3']);
+  });
+
+  it('takes words seen today only when nothing else is left', () => {
+    const now = 40 * DAY;
+    const p = fillPackage({
+      due: [],
+      fresh: [],
+      rest: [rest('today', 'again', 0, now - 1000), rest('yday', 'good', 0.9, now - DAY)],
+      n: 1,
+      extras: true,
+      share: 1,
+      newBudget: 0,
+      todayStart: now - 3_600_000,
+      now,
+    });
+    expect(ids(p)).toEqual(['extra:yday']);
   });
 
   it('is a pure extra round when nothing is due or new', () => {
@@ -128,18 +171,23 @@ describe('packages', () => {
     expect(examIntroPace(8, 1, 1)).toBe(8);
   });
 
-  it('picks test words due → new → longest unpractised, once each, within the tasks', () => {
-    const c = (id: string, o: Partial<ExamCandidate<string>>): ExamCandidate<string> => ({ card: id, due: false, dueAt: Infinity, isNew: false, lastReviewedAt: 5, cost: 1, ...o });
+  it('picks test words due → new → the others (seen today last), once each, within the tasks', () => {
+    const now = 30 * DAY;
+    const c = (id: string, o: Partial<ExamCandidate<string>>): ExamCandidate<string> => ({
+      card: id, due: false, dueAt: Infinity, isNew: false, lastSeenAt: now - 2 * DAY, lastGrade: 'good', mastery: 0.2, cost: 1, ...o,
+    });
     const cands = [
-      c('old', { lastReviewedAt: 1 }),
-      c('recent', { lastReviewedAt: 9 }),
-      c('new1', { isNew: true, lastReviewedAt: null, cost: 2 }),
+      c('old', { lastSeenAt: now - 5 * DAY }),
+      c('recent', { lastSeenAt: now - 1000 }),
+      c('new1', { isNew: true, lastSeenAt: null, lastGrade: null, cost: 2 }),
       c('due2', { due: true, dueAt: 20 }),
       c('due1', { due: true, dueAt: 10 }),
-      c('new2', { isNew: true, lastReviewedAt: null, cost: 2 }),
+      c('new2', { isNew: true, lastSeenAt: null, lastGrade: null, cost: 2 }),
     ];
-    expect(pickExamWords(cands, 5, 10).map((x) => x.card)).toEqual(['due1', 'due2', 'new1', 'new2', 'old']);
-    expect(pickExamWords(cands, 5, 5).map((x) => x.card)).toEqual(['due1', 'due2', 'new1', 'old']);
+    const o = { now, todayStart: now - 3_600_000 };
+    expect(pickExamWords(cands, 5, 10, 0, o).map((x) => x.card)).toEqual(['due1', 'due2', 'new1', 'new2', 'old']);
+    expect(pickExamWords(cands, 5, 5, 0, o).map((x) => x.card)).toEqual(['due1', 'due2', 'new1', 'old']);
+    expect(pickExamWords(cands, 6, 20, 0, o).map((x) => x.card)).toEqual(['due1', 'due2', 'new1', 'new2', 'old', 'recent']);
     expect(pickExamWords(cands, 2, 10).map((x) => x.card)).toEqual(['due1', 'due2']);
     // Front-loading: new words first.
     expect(pickExamWords(cands, 3, 10, 2).map((x) => x.card)).toEqual(['new1', 'new2', 'due1']);
@@ -184,32 +232,46 @@ describe('exam scheduling', () => {
 });
 
 describe('exam readiness', () => {
-  const items = (grades: (string | null)[], recall: number | null = null): ExamItemState[] =>
-    grades.map((g, i) => ({ vocabId: `v${i}`, direction: 'to_native', last: g as ExamItemState['last'], recall }));
+  // Right answers by days: 'secure' = right on 2 later days than the day the word was met, 'almost' = on 1, 'met' = only that day.
+  const P = { secure: { last: 'good', goodDays: 2 }, almost: { last: 'good', goodDays: 1 }, met: { last: 'good', goodDays: 0 } } as const;
+  const items = (grades: (keyof typeof P | 'again' | 'hard' | null)[]): ExamItemState[] =>
+    grades.map((g, i) => ({
+      vocabId: `v${i}`,
+      direction: 'to_native',
+      introDay: g ? '2026-12-01' : null,
+      lastGoodDay: null,
+      ...(g === null ? { last: null, goodDays: 0 } : g === 'again' || g === 'hard' ? { last: g, goodDays: 1 } : P[g]),
+    }));
 
-  it('praises when every word was right last time', () => {
-    const r = examReadiness(items(Array(23).fill('good')), '2026-12-11', 5);
+  it('praises when every word sits', () => {
+    const r = examReadiness(items(Array(23).fill('secure')), '2026-12-11', 5);
     expect(r).toMatchObject({ total: 23, secure: 23, level: 'ready', ratio: 1 });
     expect(r.message).toBe('Super vorbereitet! Alle 23 Wörter hattest du zuletzt richtig.');
   });
 
-  it('counts right words that will fade by the exam as "fast sicher"', () => {
-    const r = examReadiness(items(['good', 'good'], 0.7), '2026-12-11', 5);
+  it('counts words right on one later day as "fast sicher"', () => {
+    const r = examReadiness(items(['almost', 'almost']), '2026-12-11', 5);
     expect(r).toMatchObject({ secure: 0, almost: 2, level: 'ready' });
     expect(r.message).toContain('Eine kurze Runde vor dem Test');
   });
 
+  it('never counts a word right only on the day it was met as known (audit §2.1)', () => {
+    const r = examReadiness(items(Array(8).fill('met')), '2026-12-08', 2);
+    expect(r).toMatchObject({ secure: 0, almost: 0, shaky: 8, level: 'work' });
+    expect(r.message).not.toContain('Super vorbereitet');
+  });
+
   it('says "fast geschafft" with a few problem words', () => {
-    const r = examReadiness(items([...Array(18).fill('good'), 'again', 'again', 'hard', null, null]), '2026-12-11', 5);
+    const r = examReadiness(items([...Array(18).fill('secure'), 'again', 'again', 'hard', null, null]), '2026-12-11', 5);
     expect(r).toMatchObject({ shaky: 3, unseen: 2, level: 'almost' });
     expect(r.message).toBe('Fast geschafft. Bei 5 Wörtern hakt es noch – übe sie heute noch einmal.');
   });
 
-  it('asks for daily rounds with many mistakes', () => {
-    const r = examReadiness(items(['good', 'again', 'again', 'again', 'good', 'again']), '2026-12-11', 3);
+  it('asks for daily rounds with many open words', () => {
+    const r = examReadiness(items(['secure', 'again', 'again', 'again', 'secure', 'again']), '2026-12-11', 3);
     expect(r.level).toBe('work');
-    expect(r.message).toBe('Da sind noch ziemlich viele Fehler drin. Bis Freitag sind es noch 3 Tage – übe am besten jeden Tag eine Runde.');
-    expect(examReadiness(items(['again', 'again', 'again', 'good']), '2026-12-07', 1).message).toContain('Der Test ist schon morgen');
+    expect(r.message).toBe('4 Wörter sitzen noch nicht. Bis Freitag sind es noch 3 Tage – übe am besten jeden Tag eine Runde.');
+    expect(examReadiness(items(['again', 'again', 'again', 'secure']), '2026-12-07', 1).message).toContain('Der Test ist schon morgen');
   });
 
   it('nudges to start when nothing was practised', () => {
@@ -219,10 +281,11 @@ describe('exam readiness', () => {
   });
 
   it('counts a word once over both directions and reports past exams', () => {
+    const [sec, again] = items(['secure', 'again']);
     const both: ExamItemState[] = [
-      { vocabId: 'a', direction: 'to_native', last: 'good' },
-      { vocabId: 'a', direction: 'to_foreign', last: 'again' },
-      { vocabId: 'b', direction: 'to_native', last: 'good' },
+      { ...sec, vocabId: 'a', direction: 'to_native' },
+      { ...again, vocabId: 'a', direction: 'to_foreign' },
+      { ...sec, vocabId: 'b', direction: 'to_native' },
     ];
     expect(examReadiness(both, '2026-12-11', 2)).toMatchObject({ total: 2, secure: 1, shaky: 1 });
     expect(examReadiness(both, '2026-12-01', null).message).toBe('Zum Test saßen 1 von 2 Wörtern, bei 1 Wort hakte es.');

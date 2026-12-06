@@ -1,4 +1,5 @@
-import { DAY, type Grade, startOfDayPlus } from './srs/types';
+import { berlinDate, type DayProgress, dayLevel } from './srs/days';
+import { DAY, startOfDayPlus } from './srs/types';
 
 /**
  * Vokabeltests (exams) as goals: pure date, scheduling and readiness rules.
@@ -8,10 +9,7 @@ import { DAY, type Grade, startOfDayPlus } from './srs/types';
 
 // ─────────────────────────────────── dates ───────────────────────────────────
 
-const berlinFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit' });
-
-/** The calendar day (YYYY-MM-DD) in Germany at time t. */
-export const berlinDate = (t: number): string => berlinFmt.format(t);
+export { berlinDate, berlinDayStart } from './srs/days';
 
 export const isIsoDate = (s: unknown): s is string => {
   if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
@@ -110,30 +108,23 @@ export const examRoundKind = (daysLeft: number, style: 'oral' | 'written' | null
 
 // ────────────────────────────────── readiness ──────────────────────────────────
 
-/** One exam card (word × direction) with the kid's latest answer to it. */
-export interface ExamItemState {
+/** One exam card (word × direction) with the kid's graded answers to it,
+ * by days (srs/days.ts: last answer, day it was met, later days right). */
+export interface ExamItemState extends DayProgress {
   vocabId: string;
   direction: string;
-  /** Grade of the latest real answer (learning, test or extra round; no in-round repeats); null = never asked. */
-  last: Grade | null;
-  /** FSRS' predicted recall (0..1) on the exam day; null = unknown (past exams). */
-  recall?: number | null;
 }
 
 export type ReadinessLevel = 'ready' | 'almost' | 'work' | 'start' | 'empty';
 
-/** A word counts as "sicher" for the exam when it was last answered right
- * and FSRS predicts at least this recall on the exam day. */
-export const EXAM_RECALL = 0.9;
-
 export interface Readiness {
   /** Words (a word asked in both directions counts once). */
   total: number;
-  /** "sicher": last answer right (every asked direction) and recall on the exam day >= 90 %. */
+  /** "sicher" (Sitzt): every asked direction right on two later days than the day it was met, last answer right. */
   secure: number;
-  /** "fast sicher": last answer right, but likely to fade by the exam day. */
+  /** "fast sicher": last answer right, right on one later day. */
   almost: number;
-  /** "am Lernen": last answer wrong in some direction. */
+  /** "am Lernen" (Wird geübt): last answer wrong, or right only on the day the word was met. */
   shaky: number;
   /** Never asked yet. */
   unseen: number;
@@ -172,12 +163,11 @@ export const examReadiness = (items: ExamItemState[], date: string, daysLeft: nu
   let shaky = 0;
   let unseen = 0;
   for (const dirs of byWord.values()) {
-    // "hard" only appears in older answers; it counts as not known.
-    if (dirs.some((d) => d.last === 'again' || d.last === 'hard')) shaky++;
-    else if (dirs.every((d) => d.last === 'good')) {
-      if (dirs.every((d) => d.recall == null || d.recall >= EXAM_RECALL)) secure++;
-      else almost++;
-    } else unseen++;
+    const levels = dirs.map(dayLevel);
+    if (levels.includes('learning')) shaky++;
+    else if (levels.every((l) => l === 'secure')) secure++;
+    else if (levels.every((l) => l !== 'new')) almost++;
+    else unseen++;
   }
   const total = byWord.size;
   const ratio = total ? secure / total : 0;
@@ -216,6 +206,6 @@ export const examReadiness = (items: ExamItemState[], date: string, daysLeft: nu
   return {
     ...base,
     level: 'work',
-    message: `${shaky >= unseen ? 'Da sind noch ziemlich viele Fehler drin.' : `${open} Wörter sitzen noch nicht.`} ${timeTip(date, daysLeft)}`,
+    message: `${open} Wörter sitzen noch nicht. ${timeTip(date, daysLeft)}`,
   };
 };

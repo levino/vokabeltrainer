@@ -59,13 +59,14 @@ INSERT OR IGNORE INTO kid_lists (kid_id, list_id, direction, active, created_at)
 -- first 5 French words. The 4th column is a rough level: stability 2.3 / 5 /
 -- 12 / 35 days (am Lernen … sicher).
 INSERT OR IGNORE INTO card_state
-  (kid_id, vocab_id, direction, algorithm, state, due_at, reps, lapses, last_grade, last_reviewed_at, first_seen_at)
+  (kid_id, vocab_id, direction, algorithm, state, due_at, reps, lapses, last_grade, last_reviewed_at, first_seen_at, last_seen_at, good_days)
 SELECT s.column1, s.column2, s.column3, 'fsrs',
        '{"due":"' || strftime('%Y-%m-%dT%H:%M:%SZ', (t.now / 1000) + s.column5 * 86400, 'unixepoch') ||
        '","stability":' || (CASE s.column4 WHEN 1 THEN 2.3065 WHEN 2 THEN 5 WHEN 3 THEN 12 ELSE 35 END) ||
        ',"difficulty":5,"scheduled_days":' || s.column5 || ',"reps":' || s.column6 || ',"lapses":' || s.column7 ||
        ',"learning_steps":0,"state":2,"last_review":"' || strftime('%Y-%m-%dT%H:%M:%SZ', (t.now / 1000) - 86400, 'unixepoch') || '"}',
-       t.now + s.column5 * 86400000, s.column6, s.column7, s.column8, t.now - 86400000, t.now - s.column9 * 86400000
+       t.now + s.column5 * 86400000, s.column6, s.column7, s.column8, t.now - 86400000, t.now - s.column9 * 86400000,
+       t.now - 86400000, CASE WHEN s.column8 != 'good' THEN 0 WHEN s.column4 >= 3 THEN 2 WHEN s.column4 = 2 THEN 1 ELSE 0 END
 FROM (SELECT CAST(strftime('%s','now') AS INTEGER) * 1000 AS now) t,
 -- (kid, word, direction, level, due in days, reps, lapses, last grade, first seen days ago)
 (VALUES

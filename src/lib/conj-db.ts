@@ -26,7 +26,7 @@ import {
 import { addVocab, assertCanModifyList, getVocabInFamily, type Kid, type List, listVocab, UserError, type Vocab } from './db';
 import { berlinDate } from './exam';
 import { roundCap } from './packages';
-import { ALGORITHM, type Grade, reviewCard, startOfDayPlus } from './srs';
+import { ALGORITHM, type Grade, reviewCard } from './srs';
 
 export type FormSource = 'photo' | 'parent' | 'ai';
 export const FORM_SOURCES: readonly FormSource[] = ['photo', 'parent', 'ai'];
@@ -324,8 +324,10 @@ export const buildConjRound = async (db: D1Database, kid: Kid, opts: { lang?: st
 
 export type ConjReviewMode = 'learn' | 'extra';
 
-/** Records one answered form. learn: FSRS step (creates the card); extra: a
- * miss makes the form due tomorrow at the latest, a hit changes nothing. */
+/** Records one answered form. Like recordReview (db.ts), every answer moves
+ * the form's card (FSRS, with the learning step on the day it is met); the
+ * mode ("extra" = a form that was not due, asked with its table) is only
+ * kept in the log. */
 export const recordConjReview = async (
   db: D1Database,
   kid: Kid,
@@ -340,41 +342,27 @@ export const recordConjReview = async (
     .bind(v.id, parsed.tense, parsed.row)
     .first<{ ok: number }>();
   if (!form) throw new UserError('Diese Form gibt es nicht mehr.');
-  const stmts: D1PreparedStatement[] = [
+  const stored = await db
+    .prepare('SELECT algorithm, state, first_seen_at FROM card_state WHERE kid_id = ? AND vocab_id = ? AND direction = ?')
+    .bind(kid.id, v.id, input.key)
+    .first<{ algorithm: string; state: string; first_seen_at: number }>();
+  const next = reviewCard(stored, input.grade, t, stored?.first_seen_at ?? null);
+  await db.batch([
     db
       .prepare('INSERT INTO conj_reviews (kid_id, vocab_id, key, grade, mode, reviewed_at) VALUES (?, ?, ?, ?, ?, ?)')
       .bind(kid.id, v.id, input.key, input.grade, input.mode, t),
-  ];
-  let dueAt: number | null = null;
-  if (input.mode === 'extra') {
-    if (input.grade === 'again')
-      stmts.push(
-        db
-          .prepare('UPDATE card_state SET due_at = MIN(due_at, ?) WHERE kid_id = ? AND vocab_id = ? AND direction = ?')
-          .bind(startOfDayPlus(t, 1), kid.id, v.id, input.key),
-      );
-  } else {
-    const stored = await db
-      .prepare('SELECT algorithm, state FROM card_state WHERE kid_id = ? AND vocab_id = ? AND direction = ?')
-      .bind(kid.id, v.id, input.key)
-      .first<{ algorithm: string; state: string }>();
-    const next = reviewCard(stored, input.grade, t);
-    dueAt = next.dueAt;
-    stmts.push(
-      db
-        .prepare(
-          `INSERT INTO card_state (kid_id, vocab_id, direction, algorithm, state, due_at, reps, lapses, last_grade, last_reviewed_at, first_seen_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?9)
-           ON CONFLICT(kid_id, vocab_id, direction) DO UPDATE SET
-             algorithm = excluded.algorithm, state = excluded.state, due_at = excluded.due_at,
-             reps = card_state.reps + 1, lapses = card_state.lapses + excluded.lapses,
-             last_grade = excluded.last_grade, last_reviewed_at = excluded.last_reviewed_at`,
-        )
-        .bind(kid.id, v.id, input.key, ALGORITHM, next.state, next.dueAt, input.grade === 'again' ? 1 : 0, input.grade, t),
-    );
-  }
-  await db.batch(stmts);
-  return { dueAt };
+    db
+      .prepare(
+        `INSERT INTO card_state (kid_id, vocab_id, direction, algorithm, state, due_at, reps, lapses, last_grade, last_reviewed_at, first_seen_at, last_seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?9, ?9)
+         ON CONFLICT(kid_id, vocab_id, direction) DO UPDATE SET
+           algorithm = excluded.algorithm, state = excluded.state, due_at = excluded.due_at,
+           reps = card_state.reps + 1, lapses = card_state.lapses + excluded.lapses,
+           last_grade = excluded.last_grade, last_reviewed_at = excluded.last_reviewed_at, last_seen_at = excluded.last_seen_at`,
+      )
+      .bind(kid.id, v.id, input.key, ALGORITHM, next.state, next.dueAt, input.grade === 'again' ? 1 : 0, input.grade, t),
+  ]);
+  return { dueAt: next.dueAt };
 };
 
 /** Per form of a table: the kid's state, for list_conjugations. */
