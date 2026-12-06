@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { berlinDate, countdown, daysBetween, examCapDays, examDueAt, examReadiness, isIsoDate, type ExamItemState } from '../src/lib/exam';
-import { endRepeatCount, fillPackage, newWordBudget, parsePackageSize, type RestCandidate, roundCap } from '../src/lib/packages';
+import { berlinDate, countdown, daysBetween, examCapDays, examDueAt, examReadiness, examRoundKind, examWordsPerRound, isIsoDate, type ExamItemState } from '../src/lib/exam';
+import { endRepeatCount, type ExamCandidate, fillPackage, newWordBudget, newWordsPerDay, parsePackageSize, pickExamWords, type RestCandidate, roundCap } from '../src/lib/packages';
 import { allTodosDone, buildTodos, doneKey, type TodoLangInput } from '../src/lib/plan';
 import { DAY } from '../src/lib/srs';
 
@@ -24,8 +24,12 @@ describe('dates', () => {
 });
 
 describe('packages', () => {
-  const rest = (id: string, lastGrade: 'again' | 'good' | null, mastery: number, lastReviewedAt: number): RestCandidate<string> => ({
-    card: id,
+  type C = { id: string; direction: 'to_native' | 'to_foreign' };
+  const f = (id: string): C => ({ id, direction: 'to_foreign' });
+  const r = (id: string): C => ({ id, direction: 'to_native' });
+  const ids = (p: { cards: { card: C; kind: string }[] }) => p.cards.map((c) => `${c.kind}:${c.card.id}`);
+  const rest = (id: string, lastGrade: 'again' | 'good' | null, mastery: number, lastReviewedAt: number, card = f(id)): RestCandidate<C> => ({
+    card,
     lastGrade,
     mastery,
     lastReviewedAt,
@@ -43,7 +47,7 @@ describe('packages', () => {
   it('caps a round at the package or the round size, at most 20', () => {
     expect(roundCap(null, 10)).toBe(10);
     expect(roundCap(15, 10)).toBe(15);
-    expect(roundCap('all', 50)).toBe(20);
+    expect(roundCap(50, 10)).toBe(20);
     expect(roundCap(null, 0)).toBe(10);
   });
 
@@ -55,38 +59,74 @@ describe('packages', () => {
     expect(endRepeatCount(2, true)).toBe(2);
   });
 
-  it('fills due first, then new, then an extra round of the weakest words', () => {
+  it('fills due first, then new words (two tasks each), then an extra round of the weakest words', () => {
     const p = fillPackage({
-      due: ['d1', 'd2'],
-      fresh: ['n1', 'n2', 'n3'],
+      due: [f('d1'), f('d2')],
+      fresh: [f('n1'), f('n2'), f('n3')],
       rest: [rest('strong', 'good', 0.9, 1), rest('wrong', 'again', 0.5, 5), rest('old', 'good', 0.2, 1), rest('newer', 'good', 0.2, 9)],
-      size: 7,
-      sessionSize: 20,
+      n: 9,
+      extras: true,
+      share: 1,
       newBudget: 2,
+      newCost: () => 2,
     });
-    expect(p.cards.map((c) => `${c.kind}:${c.card}`)).toEqual(['due:d1', 'due:d2', 'new:n1', 'new:n2', 'extra:wrong', 'extra:old', 'extra:newer']);
+    expect(ids(p)).toEqual(['due:d1', 'due:d2', 'new:n1', 'new:n2', 'extra:wrong', 'extra:old', 'extra:newer']);
     expect(p.extraRound).toBe(false);
   });
 
   it('is a pure extra round when nothing is due or new', () => {
-    const p = fillPackage({ due: [], fresh: [], rest: [rest('a', 'good', 0.1, 1)], size: 10, sessionSize: 20, newBudget: 10 });
-    expect(p).toEqual({ cards: [{ card: 'a', kind: 'extra' }], extraRound: true });
+    const p = fillPackage({ due: [], fresh: [], rest: [rest('a', 'good', 0.1, 1)], n: 10, extras: true, share: 1, newBudget: 3 });
+    expect(p).toEqual({ cards: [{ card: f('a'), kind: 'extra' }], extraRound: true });
   });
 
-  it('keeps the normal round without extras and "alles Fällige" with due cards only', () => {
-    const base = { due: ['d1', 'd2', 'd3'], fresh: ['n1'], rest: [rest('a', 'good', 0.1, 1)], sessionSize: 2, newBudget: 5 };
-    expect(fillPackage({ ...base, size: null }).cards.map((c) => c.card)).toEqual(['d1', 'd2']);
-    expect(fillPackage({ ...base, size: 'all' }).cards.map((c) => c.card)).toEqual(['d1', 'd2', 'd3']);
+  it('keeps the normal round without extras and never more cards than tasks', () => {
+    const base = { due: [f('d1'), f('d2'), f('d3')], fresh: [f('n1')], rest: [rest('a', 'good', 0.1, 1)], n: 2, share: 1, newBudget: 3 };
+    expect(ids(fillPackage({ ...base, extras: false }))).toEqual(['due:d1', 'due:d2']);
+    expect(ids(fillPackage({ ...base, n: 4, extras: false, newCost: () => 2 }))).toEqual(['due:d1', 'due:d2', 'due:d3']);
+    expect(ids(fillPackage({ ...base, n: 5, extras: false, newCost: () => 2 }))).toEqual(['due:d1', 'due:d2', 'due:d3', 'new:n1']);
   });
 
-  it('stretches the daily new-word limit modestly only for bigger packages', () => {
-    const k = { dailyLimit: 10, introducedToday: 10, sessionSize: 20 };
-    expect(newWordBudget({ ...k, size: null })).toBe(0);
-    expect(newWordBudget({ ...k, size: 20 })).toBe(0);
-    expect(newWordBudget({ ...k, size: 50 })).toBe(5);
-    expect(newWordBudget({ ...k, introducedToday: 0, size: 50 })).toBe(15);
-    expect(newWordBudget({ ...k, size: 'all' })).toBe(0);
-    expect(newWordBudget({ ...k, size: 20, exam: true })).toBe(Infinity);
+  it('enforces the receptive share at selection: excess receptive due cards wait, also in extras', () => {
+    const due = [r('r1'), r('r2'), r('r3'), r('r4'), f('f1')];
+    const written = fillPackage({ due, fresh: [], rest: [rest('x', 'again', 0, 1, r('x')), rest('y', 'good', 0.5, 1)], n: 10, extras: true, share: 1, newBudget: 0 });
+    expect(ids(written)).toEqual(['due:f1', 'extra:y']);
+    const oral = fillPackage({ due, fresh: [], freshKnown: [r('k1')], rest: [], n: 10, extras: true, share: 0.7, newBudget: 0 });
+    expect(oral.cards.filter((c) => c.card.direction === 'to_native')).toHaveLength(3);
+  });
+
+  it('counts new words, not cards: 5 a day, at most 3 a round, none just before a test', () => {
+    expect(newWordsPerDay(10)).toBe(5);
+    expect(newWordsPerDay(3)).toBe(3);
+    expect(newWordBudget({ dailyLimit: 10, introducedToday: 0 })).toBe(3);
+    expect(newWordBudget({ dailyLimit: 10, introducedToday: 3 })).toBe(2);
+    expect(newWordBudget({ dailyLimit: 10, introducedToday: 5 })).toBe(0);
+    expect(newWordBudget({ dailyLimit: 2, introducedToday: 0 })).toBe(2);
+    expect(newWordBudget({ dailyLimit: 10, introducedToday: 0, examSoon: true })).toBe(0);
+  });
+
+  it('picks test words due → new → longest unpractised, once each, within the tasks', () => {
+    const c = (id: string, o: Partial<ExamCandidate<string>>): ExamCandidate<string> => ({ card: id, due: false, dueAt: Infinity, isNew: false, lastReviewedAt: 5, cost: 1, ...o });
+    const cands = [
+      c('old', { lastReviewedAt: 1 }),
+      c('recent', { lastReviewedAt: 9 }),
+      c('new1', { isNew: true, lastReviewedAt: null, cost: 2 }),
+      c('due2', { due: true, dueAt: 20 }),
+      c('due1', { due: true, dueAt: 10 }),
+      c('new2', { isNew: true, lastReviewedAt: null, cost: 2 }),
+    ];
+    expect(pickExamWords(cands, 5, 10).map((x) => x.card)).toEqual(['due1', 'due2', 'new1', 'new2', 'old']);
+    expect(pickExamWords(cands, 5, 5).map((x) => x.card)).toEqual(['due1', 'due2', 'new1', 'old']);
+    expect(pickExamWords(cands, 2, 10).map((x) => x.card)).toEqual(['due1', 'due2']);
+  });
+
+  it('mixes test words by days left (Testmischung)', () => {
+    expect([30, 8, 7, 4, 3, 2, 1].map((d) => examWordsPerRound(d, 10))).toEqual([2, 2, 5, 5, 6, 6, 7]);
+    expect(examWordsPerRound(5, 20)).toBe(10);
+    expect(examWordsPerRound(0, 10)).toBe(Infinity);
+    expect(examRoundKind(1, 'written')).toBe('probe');
+    expect(examRoundKind(1, 'oral')).toBe('mix');
+    expect(examRoundKind(0, 'oral')).toBe('warmup');
+    expect(examRoundKind(5, 'written')).toBe('mix');
   });
 });
 
@@ -184,6 +224,7 @@ describe('today\'s to-dos', () => {
       sessionSize: 20,
       t: T,
     });
+    expect(items[0].hint).toBe('10 Testwörter + 10 aus deinem Wortschatz');
     expect(items.map((i) => [i.title, i.tag, i.params])).toEqual([
       ['Englisch mündlich', 'Test am Freitag!', { lang: 'en', modus: 'muendlich', exam: 'e1', n: 20 }],
       ['Englisch schriftlich', 'Test am Freitag!', { lang: 'en', modus: 'schriftlich', exam: 'e1', n: 20 }],
@@ -232,7 +273,19 @@ describe('today\'s to-dos', () => {
       oral: false,
     });
     expect(items.map((i) => i.key)).toEqual(['la:written', 'fr:written']);
-    expect(items[0]).toMatchObject({ tag: 'Test morgen!', params: { exam: 'e2', n: 10 } });
+    expect(items[0]).toMatchObject({ tag: 'Test morgen!', title: 'Latein: Probetest auf Papier', examKind: 'probe', params: { exam: 'e2', n: 10 } });
     expect(items[1]).toMatchObject({ tag: null, hint: '2 Wörter warten auf dich.' });
+  });
+
+  it('on the test day the to-dos count as done; the warm-up is optional', () => {
+    const items = buildTodos({
+      langs: [lang('en')],
+      exams: [{ id: 'e1', name: 'Unit 3', date: '2026-12-06', daysLeft: 0, langs: ['en'] }],
+      done: none,
+      sessionSize: 10,
+      t: T,
+    });
+    expect(items.every((i) => i.done && i.examKind === 'warmup')).toBe(true);
+    expect(items[0].title).toBe('Englisch mündlich: Aufwärmen');
   });
 });

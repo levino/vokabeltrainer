@@ -1,3 +1,4 @@
+import { type Direction, pickByShare, receptiveSlots } from './directions';
 import type { Grade } from './srs/types';
 
 /**
@@ -26,14 +27,18 @@ import type { Grade } from './srs/types';
  *    https://forums.ankiweb.net/t/fsrs-5-1d-scheduling-and-learning-steps/50242),
  *    so "repeat until right" loops are not needed: one Again per card is enough.
  *
- *  1. Due cards first (oldest due first).
- *  2. Then new words, within the new-word budget (see newWordBudget).
- *  3. Free slots of an explicitly chosen package are filled with an
- *     "Extra-Runde": the weakest / longest-unseen words that are not due.
- *     Extra answers are logged as mode "extra" and barely touch the schedule
- *     (see recordReview): a miss makes the word due tomorrow at the latest,
- *     anything else changes nothing.
- * Size "all" (server-side only) takes every due card as candidates; the round is still capped by roundCap.
+ *  0. With a test coming (exam to-do): its words take their share of the
+ *     round first (see examWordsPerRound in exam.ts and pickExamWords).
+ *  1. Due cards (oldest due first), with the productive share enforced at
+ *     selection: receptive cards beyond it wait (directions.ts).
+ *  2. Then new words, within the new-word budget (see newWordBudget); a new
+ *     word takes two tasks: "Kennenlernen" and the productive question.
+ *  3. Free slots of an explicitly chosen package (the to-dos always choose
+ *     one) are filled with an "Extra-Runde": the weakest / longest-unseen
+ *     words that are not due. Extra answers are logged as mode "extra" and
+ *     barely touch the schedule (see recordReview): a miss makes the word due
+ *     tomorrow at the latest, anything else changes nothing.
+ * The package never holds more tasks than the round has.
  */
 export const PACKAGE_SIZES = [10, 15, 20] as const;
 /** Default answers per round (kids.session_size default). */
@@ -49,8 +54,8 @@ export const END_REPEAT_MAX_TIME_UP = 3;
 /** Words repeated at the end of a round with `wrong` wrong answers (the most recent ones). */
 export const endRepeatCount = (wrong: number, timeUp: boolean) =>
   Math.max(0, Math.min(wrong, timeUp ? END_REPEAT_MAX_TIME_UP : END_REPEAT_MAX));
-/** "all" = every due card as candidates (server-side only); the round is still capped. */
-export type PackageSize = number | 'all';
+/** Chosen package size (tasks). */
+export type PackageSize = number;
 
 /** Parses the n= query parameter: 1..MAX_ROUND_SIZE (larger is clamped, old
  * links with 50 or "all" become the biggest round); anything else = no explicit choice. */
@@ -62,32 +67,32 @@ export const parsePackageSize = (s: string | null | undefined): PackageSize | nu
 
 /** Answers in this round: the chosen package, else the kid's round size; never above MAX_ROUND_SIZE. */
 export const roundCap = (size: PackageSize | null, sessionSize: number) =>
-  Math.max(1, Math.min(MAX_ROUND_SIZE, size === 'all' || size == null ? sessionSize || DEFAULT_ROUND_SIZE : size));
-
-/** How far an explicitly chosen big package may stretch the daily new-word limit. */
-export const NEW_STRETCH = 1.5;
+  Math.max(1, Math.min(MAX_ROUND_SIZE, size == null ? sessionSize || DEFAULT_ROUND_SIZE : size));
 
 /**
- * New words allowed in this round. Normally the kid's daily limit minus the
- * words already introduced today. If the kid explicitly asks for a package
- * bigger than the normal round, the limit may be exceeded modestly: up to
- * 1.5 × the daily limit per day (limit 10 → at most 15 new words that day).
- * Exam packages are not limited by the daily limit at all – the exam words
- * are a goal set by the parents – only by the package size.
+ * New words are counted in words, not cards (a word learned in both
+ * directions is one new word): at most NEW_WORDS_PER_DAY a day and
+ * NEW_WORDS_PER_ROUND per round – three introductions plus three questions
+ * are six tasks, four stay for reviews (a school handout for year 5: at most
+ * 7–10 new words at a time, 5–10 minutes a day).
+ * The kid setting daily_new_limit (historically "new cards per day", default
+ * 10) is read as words per day and capped at NEW_WORDS_PER_DAY: parents can
+ * lower it, the old default 10 means 5.
  */
-export const newWordBudget = (o: {
-  dailyLimit: number;
-  introducedToday: number;
-  sessionSize: number;
-  size: PackageSize | null;
-  exam?: boolean;
-}): number => {
-  if (o.size === 'all') return 0;
-  if (o.exam) return Infinity;
-  const stretched = o.size != null && o.size > o.sessionSize;
-  const limit = stretched ? Math.ceil(o.dailyLimit * NEW_STRETCH) : o.dailyLimit;
-  return Math.max(0, limit - o.introducedToday);
-};
+export const NEW_WORDS_PER_DAY = 5;
+export const NEW_WORDS_PER_ROUND = 3;
+/** New words per day for a kid's daily_new_limit setting. */
+export const newWordsPerDay = (dailyLimit: number) => Math.max(0, Math.min(Math.floor(dailyLimit), NEW_WORDS_PER_DAY));
+
+/**
+ * New words (of the normal vocabulary) allowed in this round: the daily
+ * words minus the words introduced today, at most NEW_WORDS_PER_ROUND; none
+ * in the last days before a test of this language (`examSoon`) – the kid
+ * concentrates on the test words then. Test words themselves are not limited
+ * by this (see pickExamWords): the test is a goal set by the parents.
+ */
+export const newWordBudget = (o: { dailyLimit: number; introducedToday: number; examSoon?: boolean }): number =>
+  o.examSoon ? 0 : Math.max(0, Math.min(NEW_WORDS_PER_ROUND, newWordsPerDay(o.dailyLimit) - o.introducedToday));
 
 export interface RestCandidate<C> {
   card: C;
@@ -113,30 +118,109 @@ export interface FilledPackage<C> {
   extraRound: boolean;
 }
 
-export const fillPackage = <C>(o: {
+/**
+ * Fills `n` tasks from the normal vocabulary (rules above). `fresh` holds
+ * one card per new word (its first question); `newCost` is how many tasks
+ * that word takes (2 with its "Kennenlernen" card). `freshKnown` are
+ * cards never asked of words the kid already knows (e.g. the listening
+ * direction of a word learned productively): they come after the due cards
+ * and count towards the receptive share like them, but not as new words.
+ */
+export const fillPackage = <C extends { direction: Direction }>(o: {
   /** Due cards, sorted oldest due first. */
   due: C[];
-  /** Unseen cards in introduction order. */
+  /** New words in introduction order (one card each). */
   fresh: C[];
+  freshKnown?: C[];
   /** Seen, not due. */
   rest: RestCandidate<C>[];
-  /** Explicit choice, or null for the default round (session size, no extras). */
-  size: PackageSize | null;
-  sessionSize: number;
+  /** Tasks to fill. */
+  n: number;
+  /** Fill free tasks with extras (explicitly chosen package). */
+  extras: boolean;
+  /** Productive share of the round (directions.ts). */
+  share: number;
+  /** New words allowed (newWordBudget). */
   newBudget: number;
+  newCost?: (c: C) => number;
+  /** Receptive tasks allowed (default: by the share of n; a test mix passes what is left of the whole round's). */
+  receptiveCap?: number;
 }): FilledPackage<C> => {
-  if (o.size === 'all') return { cards: o.due.map((card) => ({ card, kind: 'due' })), extraRound: false };
-  const n = o.size ?? o.sessionSize;
-  const due = o.due.slice(0, n);
-  const fresh = o.fresh.slice(0, Math.max(0, Math.min(o.newBudget, n - due.length)));
-  const free = o.size == null ? 0 : n - due.length - fresh.length;
-  const extra = free > 0 ? [...o.rest].sort(weakestFirst).slice(0, free) : [];
+  const n = Math.max(0, o.n);
+  const cap = Math.max(0, o.receptiveCap ?? receptiveSlots(n, o.share));
+  const fr = o.freshKnown ?? [];
+  const picked = pickByShare([...o.due, ...fr], n, o.share, cap);
+  const isFreshR = new Set(fr);
+  let left = n - picked.length;
+  const fresh: C[] = [];
+  for (const c of o.fresh) {
+    if (fresh.length >= o.newBudget) break;
+    const cost = o.newCost?.(c) ?? 1;
+    if (cost > left) break;
+    fresh.push(c);
+    left -= cost;
+  }
+  let receptive = picked.filter((c) => c.direction !== 'to_foreign').length;
+  const extra: C[] = [];
+  if (o.extras)
+    for (const r of [...o.rest].sort(weakestFirst)) {
+      if (left <= 0) break;
+      if (r.card.direction !== 'to_foreign') {
+        if (receptive >= cap) continue;
+        receptive++;
+      }
+      extra.push(r.card);
+      left--;
+    }
+  const due = picked.filter((c) => !isFreshR.has(c));
   return {
     cards: [
-      ...due.map((card) => ({ card, kind: 'due' as const })),
+      ...picked.map((card) => ({ card, kind: isFreshR.has(card) ? ('new' as const) : ('due' as const) })),
       ...fresh.map((card) => ({ card, kind: 'new' as const })),
-      ...extra.map((r) => ({ card: r.card, kind: 'extra' as const })),
+      ...extra.map((card) => ({ card, kind: 'extra' as const })),
     ],
-    extraRound: extra.length > 0 && !due.length && !fresh.length,
+    extraRound: extra.length > 0 && !due.length && !fresh.length && !picked.length,
   };
+};
+
+export interface ExamCandidate<C> {
+  /** The card to ask for this word (one per word and round). */
+  card: C;
+  /** Due now (with the compressed exam intervals). */
+  due: boolean;
+  dueAt: number;
+  /** Never asked (in any of the test's directions). */
+  isNew: boolean;
+  /** Latest answer to the word, null = never. */
+  lastReviewedAt: number | null;
+  /** Tasks it takes (2 for a new word with its "Kennenlernen" card). */
+  cost: number;
+}
+
+/**
+ * The test words of a round: first the due ones (oldest due first), then
+ * the new ones (in list order), then the longest unpractised; each word at
+ * most once (plus the end repeat after a miss). Up to `words` words within
+ * `maxTasks` tasks.
+ */
+export const pickExamWords = <C>(cands: ExamCandidate<C>[], words: number, maxTasks: number): ExamCandidate<C>[] => {
+  const rank = (c: ExamCandidate<C>) => (c.due ? 0 : c.isNew ? 1 : 2);
+  const sorted = cands
+    .map((c, i) => ({ c, i }))
+    .sort(
+      (a, b) =>
+        rank(a.c) - rank(b.c) ||
+        (rank(a.c) === 0 ? a.c.dueAt - b.c.dueAt : rank(a.c) === 2 ? (a.c.lastReviewedAt ?? 0) - (b.c.lastReviewedAt ?? 0) : 0) ||
+        a.i - b.i,
+    )
+    .map((x) => x.c);
+  const out: ExamCandidate<C>[] = [];
+  let tasks = 0;
+  for (const c of sorted) {
+    if (out.length >= words) break;
+    if (tasks + c.cost > maxTasks) continue;
+    out.push(c);
+    tasks += c.cost;
+  }
+  return out;
 };

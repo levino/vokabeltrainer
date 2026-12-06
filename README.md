@@ -9,7 +9,8 @@ Auswahlseite):
 **✏️ Schriftlich**
 1. Das Wort erscheint (🔊 liest es vor, neue Fremdwörter einmal automatisch).
 2. Das Kind schreibt die Lösung auf einen Zettel, tippt **Aufdecken** und bewertet ehrlich:
-   nur noch ❌ **Falsch** · ✅ **Richtig** (kein „Fast“ mehr; `again` / `good` im Lernplan).
+   nur noch ❌ **Falsch** · ✅ **Richtig** (kein „Fast“ mehr; `again` / `good` im Lernplan). Beim
+   Aufdecken steht die Regel dabei: „Nur richtig, wenn es genau so dasteht – mit Artikel und Akzenten.“
 
 **🎤 Mündlich**
 1. Vor der ersten Karte tippt das Kind **„Los geht's“** – dieser Tipp öffnet das Mikrofon (iPad-Safari
@@ -65,8 +66,9 @@ Eintrag ist ein Knopf, der die passende Runde startet (`/k/<kind>/lernen?lang=fr
 Abgehakt ✅ (mit kleiner Animation) wird er, sobald heute eine Runde in dieser Sprache und Art fertig
 wurde: Die Lernseite meldet das Rundenende über `POST /api/rounds` (Tabelle `rounds` mit `lang`,
 `style`, `list_id`, `exam_id`; die Runden-ID kommt aus der Seite, Wiederholungen sind harmlos).
-Steht für die Sprache ein Vokabeltest an, sind ihre Runden auf den Test ausgerichtet (Wörter und
-Richtung) und markiert („Test am Freitag!“). Hinweise wie „Seit 5 Tagen nicht geübt – heute wieder
+Steht für die Sprache ein Vokabeltest an, mischen ihre Runden Testwörter und übrigen Wortschatz
+(**Testmischung**, siehe Vokabeltests) und sind markiert („Test am Freitag!“, „5 Testwörter + 5 aus
+deinem Wortschatz“). Hinweise wie „Seit 5 Tagen nicht geübt – heute wieder
 dran?“ kommen dazu. Nichts türmt sich auf: Nach einem ausgelassenen Tag stehen einfach wieder die
 heutigen Aufgaben da, nie „du schuldest 80 Karten“ (FSRS kümmert sich um das Fällige). Der Tag ist damit gedeckelt: jede Aufgabe ist genau eine Runde (≤ 10 Aufgaben bzw. ~6 Minuten).
 Für Punkte und Abzeichen gilt ein Tag als geschafft, wenn alle Aufgaben erledigt sind (Tagesziel „x von y Aufgaben“;
@@ -80,13 +82,16 @@ Eine Runde hat immer **eine Sprache** (ohne Angabe die mit den meisten fälligen
 derselben Sprache werden gemischt. Gefüllt wird (`src/lib/packages.ts`):
 
 1. fällige Karten (die ältesten zuerst),
-2. neue Wörter im Rahmen des Tageslimits. Wählt das Kind ein Paket, das größer ist als seine normale
-   Runde, darf das Limit maßvoll überschritten werden: bis 1,5 × Tageslimit pro Tag (10 → 15).
-   Test-Pakete kennen kein Tageslimit,
+2. neue Wörter, gezählt in **Wörtern** (nicht Karten): **5 pro Tag, höchstens 3 pro Runde**
+   (`NEW_WORDS_PER_DAY`, `NEW_WORDS_PER_ROUND`). Ein neues Wort kostet zwei Aufgaben
+   (Kennenlernen + Abfrage). In den **3 Tagen vor einem Test** der Sprache kommen keine neuen Wörter
+   aus dem Wortschatz dazu; neue Testwörter werden sofort eingeführt. Die Kind-Einstellung
+   `daily_new_limit` (früher „neue Karten pro Tag“, Standard 10) wird als Wörter pro Tag gelesen und
+   auf 5 begrenzt: Eltern können sie senken, der alte Standard 10 bedeutet 5 (keine Migration nötig),
 3. freie Plätze: **Extra-Runde** mit den wackligsten bzw. am längsten nicht gesehenen Wörtern. Diese
    Antworten werden mit `mode = 'extra'` gespeichert und verändern den Plan kaum: falsch → spätestens
    morgen wieder fällig, richtig → nichts (so blähen Extra-Runden keine Abstände auf).
-Auch Test- und Extra-Runden sind gedeckelt; „bis alles sitzt“-Schleifen gibt es nicht mehr.
+Ein Paket hat nie mehr Karten als die Runde Aufgaben. Auch Test- und Extra-Runden sind gedeckelt; „bis alles sitzt“-Schleifen gibt es nicht mehr.
 
 ## Test schreiben 📝
 
@@ -216,20 +221,24 @@ zeigen Eltern-Seite und `kid_progress`. Pro Kind gibt es ein Limit für neue Wö
 
 Vor dem Start wählt das Kind die Richtung: **Gemischt** (Standard), **Deutsch → Französisch** oder
 **Französisch → Deutsch** – nur was die Listen der Runde erlauben; die Wahl wird beim Kind gespeichert
-(`kids.practice_direction`). Testrunden fragen in der Richtung des Tests. „Gemischt“ folgt der
-Forschung zum rezeptiven und produktiven Wortschatzlernen (`src/lib/directions.ts`, benannte
-Konstanten):
+(`kids.practice_direction`) und gilt dann genau so. „Gemischt“ ist hauptsächlich produktiv
+(`src/lib/directions.ts`):
 
-- Ein **neues Wort** kommt zuerst rezeptiv (Fremdsprache → Deutsch, einmal vorgelesen) und **in
-  derselben Runde** ein paar Karten später produktiv (Deutsch → Fremdsprache), mindestens
-  `INTRO_GAP` = 3 Karten dazwischen (Mondria & Wiersma 2004; Webb 2009). Fragt eine Runde nur
-  Deutsch → Fremdsprache, bekommt ein nie gesehenes Wort vorher eine rezeptive Einführungskarte
-  (nur protokolliert, ändert den Plan nicht).
-- Danach sind etwa **75 % der Abfragen produktiv** (`PRODUCTIVE_SHARE`), gemischt statt in Blöcken:
-  das Produzieren ist schwerer und das, was Schultests fragen, gemischtes Üben überträgt besser
-  (Schneider, Healy & Bourne 2002).
-- Nach jeder Abfrage sieht das Kind die richtige Form und kann sie anhören; Wörter eines anstehenden
-  Tests werden 2–3 Tage vorher noch einmal in Testrichtung fällig (`examDueAt`).
+| Runde | Deutsch → Fremdsprache | Fremdsprache → Deutsch |
+|---|---|---|
+| schriftlich (Papier) | 100 % | – |
+| mündlich | 70 % | 30 % Hören → Deutsch (das Wort wird vorgelesen, der Text erst beim Aufdecken gezeigt) |
+| zusammen | etwa 85 % | etwa 15 % |
+
+- Die Quote gilt **bei der Auswahl**, nicht nur bei der Reihenfolge: rezeptive Karten, die über die
+  Quote hinaus fällig sind, warten (`pickByShare`, `receptiveSlots`). Produzieren ist schwerer, passt
+  zum Schultest und baut rezeptives Wissen großteils mit auf (Schneider, Healy & Bourne 2002; Webb 2009);
+  schriftlich übt es zugleich die Rechtschreibung.
+- Ein **neues Wort** kommt zuerst einmal als **Kennenlernen**: Fremdwort mit Bedeutung sehen, hören,
+  einmal abschreiben bzw. nachsprechen, **ohne Bewertung** (nichts wird gespeichert, es zählt nur als
+  Aufgabe). Mindestens `INTRO_GAP` = 3 Karten später wird es produktiv abgefragt – das ist die erste
+  echte FSRS-Antwort (Testeffekt: Roediger & Karpicke 2006).
+- Testwörter werden in der Testrichtung gefragt.
 
 ## Vokabeltests 📅
 
@@ -242,8 +251,9 @@ seinem eigenen Stand; ändern/löschen dürfen nur die anlegende Familie und Kla
 `family_only=true` (und `kid`) gilt er nur für ein Kind. Ist der Test vorbei und saß jedes Wort zuletzt,
 gibt es das Abzeichen **Testheld**. Bis zum Testtag steht der Test oben auf der Startseite: Countdown
 („Test am Freitag – noch 3 Tage“), Wörter, wie viele sicher sitzen, Balken und ein Satz zur
-Bereitschaft (auch nach jeder Test-Runde), dazu **Für den Test üben** (Paket aus den Testwörtern)
-und **Probetest** (der Foto-Test, nur mit Testwörtern). Danach verschwindet er für das Kind; Eltern
+Bereitschaft (auch nach jeder Test-Runde), dazu **Für den Test üben** (Testmischung, s. u.)
+und **Probetest** (der Foto-Test, nur mit Testwörtern). Ohne Angabe ist die Testrichtung
+**Deutsch → Fremdsprache** (`to_foreign`). Danach verschwindet er für das Kind; Eltern
 und MCP sehen ihn weiter mit dem Stand am Testtag (Antworten bis zum Testtag mittags).
 
 - **Bereitschaft** (`examReadiness` in `src/lib/exam.ts`): je Wort zählt die letzte echte Antwort
@@ -252,6 +262,24 @@ und MCP sehen ihn weiter mit dem Stand am Testtag (Antworten bis zum Testtag mit
   wackelig; *am Lernen* = zuletzt falsch; *neu*. Daraus „Super vorbereitet!“, „Fast geschafft. Bei 5
   Wörtern hakt es noch …“ (höchstens ein Viertel offen) oder „Da sind noch ziemlich viele Fehler drin.
   Bis Freitag sind es noch 3 Tage – übe am besten jeden Tag eine Runde.“
+- **Testmischung** statt reiner Testrunden (`examWordsPerRound` in `src/lib/exam.ts`,
+  `pickExamWords` in `src/lib/packages.ts`). Testwörter je Runde (von 10, bei anderer Rundengröße
+  anteilig), der Rest ist der übrige Wortschatz – so staut sich nichts an:
+
+  | Tage bis zum Test | Testwörter von 10 |
+  |---|---|
+  | mehr als 7 | 2 |
+  | 4–7 | 5 |
+  | 2–3 | 6 |
+  | 1 (Vortag) | 7; die **schriftliche** Runde ist ein **Probetest auf Papier** mit allen Testwörtern |
+  | Testtag | beide Aufgaben gelten als erledigt; freiwilliges **Aufwärmen** mit allen Testwörtern |
+  | danach | 0 – die Wörter laufen normal über FSRS weiter |
+
+  Reihenfolge der Testwörter: fällige, dann neue, dann die am längsten nicht geübten; jedes höchstens
+  einmal pro Runde (plus „Zum Schluss nochmal“). Gibt es weniger Testwörter, füllt der Wortschatz auf –
+  eine Runde hat immer volle Größe. Am Testtag zählen die Aufgaben der Sprache auch für Tagesziel und
+  Serie als erledigt (`kidExamDays`). Begründung: Cepeda et al. 2008 (Abstände 20–40 % der Zeit bis zum
+  Test), Kornell 2009 (verteilt statt alles am Vorabend), Testeffekt für den Probetest.
 - **Verdichtete Abstände**: Ein Wort eines anstehenden Tests ist spätestens nach der Hälfte der
   verbleibenden Tage wieder fällig (mindestens 1 Tag): bei 8 Tagen also nach 4, 2, 1, 1 Tagen –
   mehrmals vor dem Test. Das wird beim Lesen des Plans angewandt (`examDueAt`), nicht gespeichert; nach

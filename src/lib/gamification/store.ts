@@ -1,4 +1,5 @@
-import { examForKidSql, type Kid, kidExams, roundDoneKeys, roundsToday, UserError, visibleToFamilySql } from '../db';
+import { berlinDate } from '../exam';
+import { examForKidSql, type Kid, kidExamDays, kidExams, roundDoneKeys, roundsToday, UserError, visibleToFamilySql } from '../db';
 import { doneKey, TODO_STYLES } from '../plan';
 import { DAY, masteryOf } from '../srs';
 import {
@@ -104,8 +105,11 @@ export const todoGoal = async (db: D1Database, kid: KidRef, t = now(), oral = tr
   if (!langs.length) return null;
   const styles = oral ? TODO_STYLES : (['written'] as const);
   const required = langs.flatMap((l) => styles.map((st) => doneKey(l.lang, st)));
-  const { rounds } = await roundsToday(db, kid.id, t);
+  const [{ rounds }, examDays] = await Promise.all([roundsToday(db, kid.id, t), kidExamDays(db, kid.id)]);
   const done = roundDoneKeys(rounds.filter((r) => r.id !== excludeRound));
+  // Test day: the language's to-dos count as done (the warm-up is optional).
+  const today = berlinDate(t);
+  for (const e of examDays) if (e.date === today) for (const st of styles) done.add(doneKey(e.lang, st));
   return dailyGoal(required.filter((k) => done.has(k)).length, required.length, 'Aufgaben');
 };
 
@@ -280,6 +284,12 @@ export const loadStats = async (
   const required = kidLangs.results.flatMap((l) => styles.map((st) => doneKey(l.lang, st)));
   const doneByDay = new Map<number, { lang: string | null; style: string | null }[]>();
   for (const r of roundDays.results) doneByDay.set(r.d, [...(doneByDay.get(r.d) ?? []), r]);
+  // Test days (up to today): the language's to-dos count as done.
+  const todayIdx = Math.floor((opts.t ?? now()) / DAY);
+  for (const e of await kidExamDays(db, kid.id)) {
+    const d = Math.floor(Date.parse(`${e.date}T12:00:00Z`) / DAY);
+    if (d <= todayIdx) doneByDay.set(d, [...(doneByDay.get(d) ?? []), ...styles.map((style) => ({ lang: e.lang, style }))]);
+  }
   const todoDays = required.length
     ? [...doneByDay].filter(([, rs]) => {
         const done = roundDoneKeys(rs);

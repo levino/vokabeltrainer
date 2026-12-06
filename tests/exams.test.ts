@@ -39,15 +39,18 @@ describe('a fresh kid learns', () => {
     const second = await data.createList(db, family.id, { name: `Zweite${n}`, foreign_lang: 'fr' });
     await data.addVocab(db, second, Array.from({ length: 9 }, (_, i) => ({ foreign: `mot${i}`, native: `Wort${i}` })));
     await data.assignList(db, kid, second, 'both');
-    const pkg = await data.buildPackage(db, kid, {}, T);
-    expect(pkg.cards).toHaveLength(10); // daily limit
+    const pkg = await data.buildPackage(db, kid, { style: 'written' }, T);
+    // At most 3 new words per round, each: "Kennenlernen" (ungraded) + productive question.
+    expect(pkg.cards).toHaveLength(6);
     expect(pkg.cards.every((c) => c.isNew && !c.extra)).toBe(true);
-    // One language per round; each new word both ways, receptive first.
+    expect(pkg.cards.filter((c) => c.intro)).toHaveLength(3);
+    // One language per round.
     expect(pkg.lang).toBe('en');
     expect(pkg.cards.every((c) => (c.direction === 'to_native' ? c.promptLang : c.answerLang) === 'en')).toBe(true);
-    for (const c of pkg.cards.filter((x) => x.direction === 'to_foreign'))
-      expect(pkg.cards.findIndex((x) => x.vocabId === c.vocabId && x.direction === 'to_native')).toBeLessThan(pkg.cards.indexOf(c));
-    for (const c of pkg.cards.slice(0, 3)) await answer(kid, c.vocabId, 'good', T, 'learn', c.direction);
+    const asked = pkg.cards.filter((x) => !x.intro);
+    expect(asked.every((c) => c.direction === 'to_foreign')).toBe(true);
+    for (const c of asked) expect(pkg.cards.findIndex((x) => x.vocabId === c.vocabId && x.intro)).toBeLessThan(pkg.cards.indexOf(c));
+    for (const c of asked) await answer(kid, c.vocabId, 'good', T, 'learn', c.direction);
     const rows = await states(kid.id);
     expect(rows).toHaveLength(3);
     expect(rows.every((r) => r.algorithm === 'fsrs' && r.due_at > T)).toBe(true);
@@ -59,18 +62,17 @@ describe('a fresh kid learns', () => {
 });
 
 describe('packages', () => {
-  it('stretches the new-word limit for a big package and fills with an extra round', async () => {
+  it('limits new words per round and per day (in words) and fills with an extra round', async () => {
     const { kid, added } = await setup({ words: 30, daily: 4, size: 10 });
     const normal = await data.buildPackage(db, kid, {}, T);
-    expect(normal.cards).toHaveLength(4);
-    const big = await data.buildPackage(db, kid, { size: 50 }, T);
-    expect(big.cards.filter((c) => c.isNew)).toHaveLength(6); // 1.5 × 4
+    expect(normal.cards).toHaveLength(3); // at most 3 per round
+    const big = await data.buildPackage(db, kid, { size: 20 }, T);
+    expect(big.cards.filter((c) => c.isNew)).toHaveLength(3);
     for (const v of added.slice(0, 3)) await answer(kid, v.id, 'good', T);
     const filled = await data.buildPackage(db, kid, { size: 10 }, T + 1000);
-    expect(filled.cards.filter((c) => c.isNew)).toHaveLength(1);
+    expect(filled.cards.filter((c) => c.isNew)).toHaveLength(1); // 4 a day
     expect(filled.cards.filter((c) => c.extra)).toHaveLength(3);
     expect(filled.extraRound).toBe(false);
-    expect((await data.buildPackage(db, kid, { size: 'all' }, T + 1000)).cards).toHaveLength(0);
   });
 
   it('extra answers only pull a missed word forward', async () => {
@@ -133,17 +135,21 @@ describe('exams', () => {
     expect(r.direction).toBe('to_foreign');
     const rows = await db.prepare('SELECT direction FROM exam_vocab WHERE exam_id = ?').bind(r.exam.id).all<{ direction: string }>();
     expect(rows.results).toEqual([{ direction: 'to_foreign' }]);
+    // Without a direction a test asks German → foreign.
+    expect((await data.createExam(db, family.id, kid, { name: 'Std', date: '2026-12-11', list: list.id, words: ['word2'] }, T)).direction).toBe('to_foreign');
     await expect(pick({ tags: ['Seite 9'] })).rejects.toThrow('Tag „seite 9“');
     await expect(pick({ from: 3, to: 9 })).rejects.toThrow('Bereich 3–9');
     await expect(data.createExam(db, family.id, kid, { name: 'X', date: '11.12.2026', list: list.name }, T)).rejects.toThrow('kein Datum');
   });
 
-  it('builds exam packages beyond the daily limit and compresses intervals before the exam', async () => {
+  it('mixes test words (beyond the daily limit) with the rest and compresses intervals before the exam', async () => {
     const { family, kid, added } = await setup({ words: 6, daily: 1 });
-    const { exam } = await data.createExam(db, family.id, kid, { name: 'Unit', date: '2026-12-14', list: `Liste${n}`, tags: ['Seite 5'] }, T);
+    const { exam } = await data.createExam(db, family.id, kid, { name: 'Unit', date: '2026-12-14', list: `Liste${n}`, tags: ['Seite 5'], direction: 'to_native' }, T);
     const pkg = await data.buildPackage(db, kid, { examId: exam.id, size: 20 }, T);
     expect(pkg.exam?.id).toBe(exam.id);
-    expect(pkg.cards.map((c) => c.prompt)).toEqual(['word1', 'word2', 'word3']);
+    expect(pkg).toMatchObject({ examKind: 'mix', examDaysLeft: 8, examWords: 3 });
+    // 8 days to go: 4 of 20 tasks for test words (only 3 exist, all new), the rest from the other words (1 new a day).
+    expect(pkg.cards.map((c) => c.prompt).sort()).toEqual(['word1', 'word2', 'word3', 'word4']);
     for (const v of added.slice(0, 3)) await answer(kid, v.id, 'good', T);
     // FSRS would wait 3 days after a first right answer; 8 days before the exam the cap is 4 → no change,
     // but a word answered right twice (normally 2 weeks) is due again 2 days later with 4 days to go.
@@ -153,13 +159,13 @@ describe('exams', () => {
     const normal = await data.buildPackage(db, kid, {}, Date.UTC(2026, 11, 12, 4));
     expect(normal.cards.filter((c) => !c.isNew).map((c) => c.prompt)).toContain('word1');
     // Once the exam is over the normal schedule applies again.
-    const later = await data.buildPackage(db, kid, { size: 'all' }, Date.UTC(2026, 11, 15, 4));
-    expect(later.cards.map((c) => c.prompt)).not.toContain('word1');
+    const later = await data.buildPackage(db, kid, { size: 20 }, Date.UTC(2026, 11, 15, 4));
+    expect(later.cards.filter((c) => !c.extra).map((c) => c.prompt)).not.toContain('word1');
   });
 
   it('reports readiness now and, for past exams, at the exam date', async () => {
     const { family, kid, added } = await setup({ words: 4 });
-    await data.createExam(db, family.id, kid, { name: 'Vokabeltest', date: '2026-12-09', list: `Liste${n}` }, T);
+    await data.createExam(db, family.id, kid, { name: 'Vokabeltest', date: '2026-12-09', list: `Liste${n}`, direction: 'to_native' }, T);
     await answer(kid, added[0].id, 'good', T);
     await answer(kid, added[1].id, 'again', T);
     await answer(kid, added[2].id, 'again', T);
@@ -182,7 +188,7 @@ describe('exams', () => {
     const { exam } = await data.createExam(db, family.id, kid, { name: 'Probe', date: '2026-12-11', list: list.name, tags: ['Seite 6'] }, T);
     expect((await data.findExam(db, family.id, 'probe')).id).toBe(exam.id);
     const test = await data.createTest(db, kid, T, Math.random, 8, exam.id);
-    expect(test.items.map((i) => i.prompt).sort()).toEqual(['word4', 'word5', 'word6']);
+    expect(test.items.map((i) => i.prompt).sort()).toEqual(['Wort4', 'Wort5', 'Wort6']);
     expect((await data.getTest(db, family.id, test.id)).exam_id).toBe(exam.id);
     await data.updateExam(db, family.id, exam, { date: '2026-12-12', selection: { list: list.name, words: ['word1'] }, add: true });
     expect(await data.examWords(db, exam.id)).toHaveLength(4);
@@ -250,6 +256,23 @@ describe('rounds and to-dos', () => {
     const stored = await db.prepare("SELECT exam_id FROM rounds WHERE id = 'round-exam-1'").first<{ exam_id: string }>();
     expect(stored?.exam_id).toBe(exam.id);
     expect((await data.kidTodos(db, kid, T)).items.find((i) => i.key === 'en:oral')?.done).toBe(true);
+  });
+});
+
+describe('test day', () => {
+  it('counts the to-dos of the test language as done (daily goal too); the warm-up has all test words', async () => {
+    const { family, kid, list } = await setup({ words: 12, direction: 'both' });
+    const { exam } = await data.createExam(db, family.id, kid, { name: 'Heute', date: '2026-12-06', list: list.name, tags: ['Seite 5'] }, T);
+    const { items, allDone } = await data.kidTodos(db, kid, T);
+    expect(items.map((i) => [i.examKind, i.done])).toEqual([
+      ['warmup', true],
+      ['warmup', true],
+    ]);
+    expect(allDone).toBe(true);
+    expect(await g.todoGoal(db, kid, T)).toMatchObject({ done: 2, goal: 2 });
+    const warm = await data.buildPackage(db, kid, { examId: exam.id, size: 10, style: 'oral' }, T);
+    expect(warm.examKind).toBe('warmup');
+    expect(new Set(warm.cards.filter((c) => !c.intro).map((c) => c.vocabId)).size).toBe(3);
   });
 });
 
