@@ -9,10 +9,7 @@
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": { "directory": "./dist", "binding": "ASSETS" },
   "observability": { "enabled": true },
-  "routes": [
-    { "pattern": "vokabeltrainer.fws-maschsee-test.de", "custom_domain": true },
-    { "pattern": "vokabeltrainer.levinkeller.de", "custom_domain": true }
-  ],
+  "routes": [{ "pattern": "vokabeltrainer.fws-maschsee-test.de", "custom_domain": true }],
   // Production only on the custom domain (as before). preview_urls enables
   // the workers.dev URLs of `wrangler preview` deployments
   // (<branch>-vokabeltrainer.<subdomain>.workers.dev); takes effect with the

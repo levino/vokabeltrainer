@@ -437,7 +437,7 @@ Löschende Tools liefern ohne `confirm=true` nur eine Vorschau.
 
 | | |
 |---|---|
-| Domain | `vokabeltrainer.fws-maschsee-test.de` (zusätzlich weiterhin `vokabeltrainer.levinkeller.de`; Custom Domains des Workers `vokabeltrainer`, Account „Levins Projekte“) |
+| Domain | `vokabeltrainer.fws-maschsee-test.de` (Custom Domain des Workers `vokabeltrainer`, Account „Levins Projekte“; die alte Domain `vokabeltrainer.levinkeller.de` ist abgeschaltet) |
 | Datenbank | D1 `vokabeltrainer` (`64aafd3e-…`), Migrationen in `migrations/`, laufen bei jedem Deploy |
 | OAuth-Speicher | KV `vokabeltrainer-oauth` (`OAUTH_KV`) |
 | Audio | R2 `vokabeltrainer-audio` (`AUDIO`), Queue `vokabeltrainer-tts` (+ `-dlq`), Azure Speech `vokabeltrainer-speech` |

@@ -7,7 +7,7 @@ const { backgroundSynthesizer, devLoginAllowed, devLoginEnabled, speechServices 
 const { stubRecognizer, stubSynthesizer } = await import('../src/lib/speech');
 
 const u = (s: string) => new URL(s);
-const PROD = 'https://vokabeltrainer.levinkeller.de/login';
+const PROD = 'https://vokabeltrainer.fws-maschsee-test.de/login';
 const PREVIEW = 'https://feature-x-vokabeltrainer.levinkeller.workers.dev/login';
 const LOCAL = 'http://localhost:4321/login';
 
