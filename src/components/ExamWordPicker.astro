@@ -2,8 +2,6 @@
 /** Word selection of a vocabulary test form (see examSelectionFrom in
  * src/lib/eltern-forms.ts): all words, tags, a range or picked words. */
 import type { List, TaggedVocab } from '../lib/db';
-import { LIST_DIRECTIONS } from '../lib/db';
-import { DIRECTION_LABEL } from '../lib/manage';
 
 interface Props {
   list: List;
@@ -57,12 +55,6 @@ const mode = val('mode', 'all');
     </details>
   </div>
 </fieldset>
-<div class="field">
-  <label for="direction">Abfragerichtung</label>
-  <select id="direction" name="direction">
-    {LIST_DIRECTIONS.map((d) => <option value={d} selected={d === val('direction', 'to_foreign')}>{DIRECTION_LABEL[d]}</option>)}
-  </select>
-</div>
 <style>
   .sel { border: 0; padding: 0; margin: 0 0 0.9rem; }
   .sel legend { font-weight: 600; margin-bottom: 0.4rem; }

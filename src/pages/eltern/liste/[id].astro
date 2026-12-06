@@ -21,7 +21,6 @@ const numbered = all.map((w, i) => ({ ...w, n: i + 1 }));
 const words = tag ? numbered.filter((w) => w.tags.some((t) => tagKey(t) === tagKey(tag))) : numbered;
 const cls = list.class_id ? await findClass(db(), family.id, list.class_id) : null;
 const canModify = await canModifyOwned(db(), family.id, list);
-const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fremdsprache', both: 'Beide Richtungen' };
 ---
 <Layout title={list.name} back={{ href: '/eltern', label: 'Elternbereich' }}>
   <main>
@@ -44,7 +43,6 @@ const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fr
           {learners.map((a) => (
             <li>
               <a href={`/eltern/kind/${a.kid_id}`}>{a.emoji} {a.name}</a>
-              <span class="small muted"> · {DIR[a.direction]}</span>
               {!a.active && <span class="pill" style="margin-left:.4rem">pausiert</span>}
             </li>
           ))}

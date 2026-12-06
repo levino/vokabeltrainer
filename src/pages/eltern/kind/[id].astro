@@ -7,7 +7,9 @@ import { findKid, kidExams, kidProgress, kidTests, kidTodos, newWordsPace, UserE
 import { kidOverview } from '../../../lib/gamification';
 import { classLabel, myClasses } from '../../../lib/classes';
 import { countdown, shortDate, weekdayOf } from '../../../lib/exam';
+import { MAX_NEW_PER_ROUND } from '../../../lib/exam';
 import { NEW_WORDS_PER_ROUND } from '../../../lib/packages';
+import { STYLE_ICON, TEST_MIN, TEST_WORDS } from '../../../lib/plan';
 import { FSRS_DESCRIPTION, FSRS_LABEL, LEVEL_LABEL, levelSummary } from '../../../lib/srs';
 
 // Read-only; changes: /eltern/verwalten/kind/[id] or Claude (MCP).
@@ -31,7 +33,6 @@ const [overview, progress, tests, exams, todos, classes] = await Promise.all([
 const pace = newWordsPace(progress.lists);
 const kidClasses = classes.filter((c) => c.my_kids.some((k) => k.id === kid.id));
 const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Berlin' });
-const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fremdsprache', both: 'beide Richtungen' };
 const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd34d', new: '#efe9de' };
 const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 ---
@@ -55,7 +56,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
       <h3>Heute zu tun</h3>
       {todos.items.length === 0 ? <p class="muted">Keine aktiven Listen.</p> : (
         <ul class="plain">
-          {todos.items.map((it) => <li>{it.done ? '✅' : '⬜'} {it.title}{it.tag && <span class="pill" style="margin-left:.4rem">{it.tag}</span>}</li>)}
+          {todos.items.map((it) => <li>{it.done ? '✅' : '⬜'} {STYLE_ICON[it.style]} {it.title}{it.optional && <span class="muted"> (freiwillig)</span>}{it.tag && <span class="pill" style="margin-left:.4rem">{it.tag}</span>}</li>)}
         </ul>
       )}
 
@@ -68,7 +69,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
             {progress.lists.map((l) => (
               <li>
                 <div><a href={`/eltern/liste/${l.listId}`}><strong>{l.name}</strong></a>{!l.active && <span class="pill" style="margin-left:.4rem">pausiert</span>}
-                  <span class="small muted"> · {l.words} Wörter · {DIR[l.direction]}</span></div>
+                  <span class="small muted"> · {l.words} Wörter</span></div>
                 <div class="bar" title={levelSummary(l.levels)}>
                   {(['secure', 'almost', 'learning'] as const).map((k) => <span style={`width:${pct(l.levels[k], l.words)}%; background: ${LEVEL_COLOR[k]}`}></span>)}
                 </div>
@@ -77,9 +78,8 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
             ))}
           </ul>
           {pace.newWords > 0 && (
-            <p class="small muted">Noch nicht dran: {pace.newWords} {pace.newWords === 1 ? 'Wort' : 'Wörter'}. Mit den täglichen Aufgaben kommen etwa {pace.wordsPerDay} neue Wörter pro Tag dazu (höchstens {NEW_WORDS_PER_ROUND} pro Runde, kein Tageslimit – wer mehr übt, bekommt mehr; in den 3 Tagen vor einem Test nur Testwörter) – alle in etwa {pace.days} {pace.days === 1 ? 'Tag' : 'Tagen'} dran, wenn täglich geübt wird.</p>
+            <p class="small muted">Noch nicht dran: {pace.newWords} {pace.newWords === 1 ? 'Wort' : 'Wörter'}. Mit den täglichen Aufgaben kommen etwa {pace.wordsPerDay} neue Wörter pro Tag dazu (höchstens {NEW_WORDS_PER_ROUND} pro Multiple-Choice-Runde; wer zusätzlich übt, bekommt mehr; in den 3 Tagen vor einem Test nur Testwörter) – alle in etwa {pace.days} {pace.days === 1 ? 'Tag' : 'Tagen'} dran, wenn täglich geübt wird.</p>
           )}
-          <p class="small muted">Gezählt werden Wörter: Ein Wort, das in beiden Richtungen geübt wird, zählt einmal – mit der Richtung, die schlechter sitzt.</p>
         </>
       )}
 
@@ -92,6 +92,9 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
             <li class={e.daysLeft < 0 ? 'past' : ''}>
               <strong>{e.exam.name}</strong> <span class="small muted">· {weekdayOf(e.exam.date).slice(0, 2)} {shortDate(e.exam.date)}{e.exam.date.slice(0, 4)} · {e.daysLeft >= 0 ? countdown(e.exam.date, e.daysLeft) : 'vorbei'}</span><br />
               <span class="small">{levelSummary({ secure: e.readiness.secure, almost: e.readiness.almost, learning: e.readiness.shaky, new: e.readiness.unseen })} <span class="muted">(von {e.readiness.total})</span></span>
+              {e.daysLeft >= 0 && !e.coverage.fits && (
+                <p class="warn small">⚠️ {e.coverage.stillNew} Testwörter sind noch gar nicht geübt. Pro Tag kommen höchstens {MAX_NEW_PER_ROUND} neue Wörter dazu, und drei Tage vor dem Test sollen alle bekannt sein – das reicht bis zum Test nicht mehr ganz. Am besten täglich üben und zusätzliche „Neue Wörter“-Runden machen, oder den Test kleiner fassen.</p>
+              )}
             </li>
           ))}
         </ul>
@@ -125,8 +128,8 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 
       <h3>Einstellungen</h3>
       <p class="small">Bis {NEW_WORDS_PER_ROUND} neue Wörter pro Runde · {kid.session_size} Aufgaben pro Runde · Lernmethode: {FSRS_LABEL}</p>
-      <p class="small muted">So wird geübt: Schriftlich (auf Papier) nur Deutsch → Fremdsprache – richtig ist es nur, wenn es genau so dasteht, mit Artikel und Akzenten. Mündlich 70 % Deutsch → Fremdsprache und 30 % Hören → Deutsch. Ein neues Wort wird zuerst einmal gezeigt, vorgelesen und abgeschrieben (ohne Bewertung), ein paar Aufgaben später abgefragt.</p>
-      <p class="small muted">Vor einem Vokabeltest mischen die Runden Testwörter und übrigen Wortschatz: mehr als 7 Tage vorher 2 von 10 Aufgaben, 4–7 Tage vorher 5, 2–3 Tage vorher 6, am Vortag 7 – dann ist die schriftliche Runde ein Probetest auf Papier mit allen Testwörtern. Am Testtag gelten die Aufgaben als erledigt; Aufwärmen ist freiwillig.</p>
+      <p class="small muted">So wird geübt – immer Deutsch → Fremdsprache: Ein neues Wort wird zuerst gezeigt und vorgelesen, dann im Multiple Choice aus vier Antworten gewählt. Nach zwei richtigen Antworten gilt es als bekannt und wird frei abgefragt: mündlich (die Spracherkennung prüft) und im schriftlichen Test ({TEST_WORDS} Wörter auf Papier, ein Foto, die App prüft: richtig, „fast richtig“ bei kleinen Schreibfehlern oder fehlenden Akzenten, falsch bei falschem Artikel oder einem anderen Wort). Jeden Tag je Sprache: ein schriftlicher Test (ab {TEST_MIN} bekannten Wörtern), eine mündliche Runde und, wenn es neue Wörter gibt, eine Multiple-Choice-Runde. Eine Runde zählt, wenn mindestens die Hälfte der Aufgaben beantwortet ist.</p>
+      <p class="small muted">Vor einem Vokabeltest: In den 7 Tagen davor kommen die Testwörter in allen Runden besonders oft dran, bis sie sitzen (mehrere Tests einer Sprache werden gemischt). Noch nicht geübte Testwörter werden rechtzeitig eingeführt, höchstens {MAX_NEW_PER_ROUND} pro Tag. Am Testtag sind die Aufgaben der Sprache freiwillig.</p>
       <p class="small muted">{FSRS_DESCRIPTION} Ändern unter <a href={`/eltern/verwalten/kind/${kid.id}`}>Bearbeiten</a>.</p>
     </details>
   </main>
@@ -136,6 +139,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
   .details summary { cursor: pointer; font-weight: 700; padding: 0.5rem 0; }
   .details h3 { margin: 1.2rem 0 0.4rem; font-size: 1.05rem; }
   .plain { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
+  .warn { margin: 0.3rem 0 0; background: #fef3c7; border-radius: 10px; padding: 0.4rem 0.6rem; }
   .lists { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.9rem; }
   .lists li { display: grid; gap: 0.3rem; min-width: 0; }
   .bar { display: flex; height: 0.6rem; border-radius: 999px; overflow: hidden; background: #efe9de; }

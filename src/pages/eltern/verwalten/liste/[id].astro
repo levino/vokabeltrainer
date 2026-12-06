@@ -3,9 +3,8 @@ import type { List } from '../../../../lib/db';
 import Layout from '../../../../layouts/Layout.astro';
 import Notice from '../../../../components/Notice.astro';
 import { db } from '../../../../lib/config';
-import { canModifyOwned, findList, LANGUAGES, languageName, LIST_DIRECTIONS, listAssignments, listKids, listTaggedVocab, UserError } from '../../../../lib/db';
+import { canModifyOwned, findList, LANGUAGES, languageName, listAssignments, listKids, listTaggedVocab, UserError } from '../../../../lib/db';
 import { classLabel, findClass, myClasses } from '../../../../lib/classes';
-import { DIRECTION_LABEL } from '../../../../lib/manage';
 import { MAX_BULK_WORDS } from '../../../../lib/eltern-forms';
 import { pagePost, refill } from '../../../../lib/eltern-page';
 
@@ -49,7 +48,7 @@ const fl = languageName(list.foreign_lang);
       {learners.length === 0 ? <p class="muted">Noch keinem Kind zugewiesen.</p> : (
         <ul class="plain">
           {learners.map((a) => (
-            <li><a href={`/eltern/verwalten/kind/${a.kid_id}`}>{a.emoji} {a.name}</a> <span class="small muted">· {DIRECTION_LABEL[a.direction]}{a.active ? '' : ' · pausiert'}</span></li>
+            <li><a href={`/eltern/verwalten/kind/${a.kid_id}`}>{a.emoji} {a.name}</a> <span class="small muted">{a.active ? '' : '· pausiert'}</span></li>
           ))}
         </ul>
       )}
@@ -61,10 +60,6 @@ const fl = languageName(list.foreign_lang);
           <div>
             <label for="kid">Kind</label>
             <select id="kid" name="kid">{freeKids.map((k) => <option value={k.id}>{k.emoji} {k.name}</option>)}</select>
-          </div>
-          <div>
-            <label for="direction">Richtung</label>
-            <select id="direction" name="direction">{LIST_DIRECTIONS.map((d) => <option value={d} selected={d === 'both'}>{DIRECTION_LABEL[d]}</option>)}</select>
           </div>
           <div><button>Zuweisen</button></div>
         </form>

@@ -38,7 +38,7 @@ const hasLists = ownLists.length > 0 || byClass.some((l) => l.length > 0);
   <main>
     <h1>Vokabeltest eintragen</h1>
     <Notice flash={post.flash} error={post.error} />
-    <p class="small muted">Bis zum Test mischen die täglichen Runden die Testwörter dazu; am Vortag wird die schriftliche Runde ein Probetest auf Papier.</p>
+    <p class="small muted">Abgefragt wird immer Deutsch → Fremdsprache. Noch nicht geübte Testwörter werden rechtzeitig eingeführt (höchstens 10 pro Tag); in den 7 Tagen vor dem Test kommen sie in allen Runden besonders oft dran.</p>
 
     {!hasLists ? (
       <div class="card muted">Erst eine <a href="/eltern/verwalten/liste/neu">Vokabelliste anlegen</a>.</div>

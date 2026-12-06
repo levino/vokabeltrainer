@@ -15,7 +15,6 @@ import {
   deleteKidLogged,
   deleteListChecked,
   deleteVocabLogged,
-  DIRECTION_LABEL,
   inviteParentLogged,
   type ManageCtx,
   removeKidFromClassLogged,
@@ -171,7 +170,7 @@ const handlers: Record<string, Handler> = {
     const list = await listOf(ctx, f);
     const dir = direction(f, 'both');
     await assignListLogged(ctx, kid, list, dir);
-    return { ok: true, redirect: safeBack(str(f, 'back'), kidPage(kid.id)), flash: `${kid.name} übt jetzt „${list.name}“ (${DIRECTION_LABEL[dir]}).` };
+    return { ok: true, redirect: safeBack(str(f, 'back'), kidPage(kid.id)), flash: `${kid.name} übt jetzt „${list.name}“.` };
   },
   pause: async (ctx, f) => {
     const kid = await kidOf(ctx, f);
@@ -291,7 +290,7 @@ const handlers: Record<string, Handler> = {
     return {
       ok: true,
       redirect: `${MANAGE}#tests`,
-      flash: `Vokabeltest „${r.exam.name}“ eingetragen: ${plural(r.vocab.length, 'Wort', 'Wörter')} aus „${r.list.name}“ (${DIRECTION_LABEL[r.direction]}).${
+      flash: `Vokabeltest „${r.exam.name}“ eingetragen: ${plural(r.vocab.length, 'Wort', 'Wörter')} aus „${r.list.name}“.${
         r.kid && !r.assigned ? ` Hinweis: ${r.kid.name} übt „${r.list.name}“ sonst nicht – die Wörter kommen nur über „Für den Test üben“ dran.` : ''
       }`,
     };

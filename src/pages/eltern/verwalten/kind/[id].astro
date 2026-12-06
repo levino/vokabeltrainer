@@ -4,11 +4,10 @@ import Layout from '../../../../layouts/Layout.astro';
 import Notice from '../../../../components/Notice.astro';
 import KidLook from '../../../../components/KidLook.astro';
 import { db } from '../../../../lib/config';
-import { findKid, kidAssignments, kidExams, languageName, LIST_DIRECTIONS, listLists, UserError } from '../../../../lib/db';
+import { findKid, kidAssignments, kidExams, languageName, listLists, UserError } from '../../../../lib/db';
 import { classLabel, classLists, myClasses } from '../../../../lib/classes';
 import { getGoals } from '../../../../lib/gamification';
 import { shortDate, weekdayOf } from '../../../../lib/exam';
-import { DIRECTION_LABEL } from '../../../../lib/manage';
 import { MAX_ROUND_SIZE } from '../../../../lib/packages';
 import { pagePost, refill } from '../../../../lib/eltern-page';
 
@@ -53,15 +52,6 @@ const self = `/eltern/verwalten/kind/${kid.id}`;
             <li>
               <div><strong>{a.name}</strong> <span class="small muted">· {languageName(a.foreign_lang)}</span>{!a.active && <span class="pill">pausiert</span>}</div>
               <div class="row actions">
-                <form method="post" class="row" data-astro-reload>
-                  <input type="hidden" name="action" value="assign" />
-                  <input type="hidden" name="kid" value={kid.id} />
-                  <input type="hidden" name="list" value={a.list_id} />
-                  <select name="direction" aria-label="Richtung">
-                    {LIST_DIRECTIONS.map((d) => <option value={d} selected={d === a.direction}>{DIRECTION_LABEL[d]}</option>)}
-                  </select>
-                  <button class="btn-ghost btn-small">Speichern</button>
-                </form>
                 <form method="post" data-astro-reload>
                   <input type="hidden" name="action" value="pause" />
                   <input type="hidden" name="kid" value={kid.id} />
@@ -94,12 +84,6 @@ const self = `/eltern/verwalten/kind/${kid.id}`;
                     {g.lists.map((l) => <option value={l.id}>{l.name} ({languageName(l.foreign_lang)}, {l.word_count} Wörter)</option>)}
                   </optgroup>
                 ))}
-              </select>
-            </div>
-            <div>
-              <label for="direction">Richtung</label>
-              <select id="direction" name="direction">
-                {LIST_DIRECTIONS.map((d) => <option value={d} selected={d === 'both'}>{DIRECTION_LABEL[d]}</option>)}
               </select>
             </div>
             <div><button>Zuweisen</button></div>
