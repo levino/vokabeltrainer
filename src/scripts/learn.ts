@@ -1,6 +1,7 @@
 import type { SessionCard } from '../lib/db';
 import { type ExamItemState, examReadiness } from '../lib/exam';
 import { languageName } from '../lib/langs';
+import { ROUND_TIME_MS } from '../lib/packages';
 import type { PronLevel, SpokenVerdict, WordScore } from '../lib/speech';
 import { canSpeak, configureSpeech, speak, stopSpeaking } from './audio';
 import { reportRound } from './celebrate';
@@ -25,6 +26,8 @@ interface Payload {
   oralUnavailable: boolean;
   /** Reported to /api/rounds when the round is finished ("Heute zu tun"). */
   round: { id: string; mode: string; listId: string | null; examId: string | null; lang: string | null };
+  /** Answers in this round (right or wrong); see roundCap in src/lib/packages.ts. */
+  roundSize: number;
   /** The kid chose the package size (then "Noch eine Runde" is offered). */
   explicit: boolean;
   /** Exam round: readiness feedback after the round. */
@@ -165,10 +168,20 @@ export const start = (): (() => void) | void => {
   const missed = new Set<string>();
   /** First answer per card in this round (for the exam feedback). */
   const firstGrade = new Map<string, Grade>();
-  const total = queue.length;
-  const startedAt = Date.now();
+  /** The round is limited by effort, not by outcome: every answer (right or
+   * wrong) uses one of `cap` attempts; a missed card comes back at most once,
+   * and only if that still fits. The rest is FSRS's job (src/lib/packages.ts). */
+  const cap = Math.max(1, Math.min(data.roundSize || 10, queue.length * 2));
+  /** Attempts the round will take as planned now (grows only when a repeat is added). */
+  const planned = () => Math.min(cap, attempts + queue.length + (current ? 1 : 0));
+  let total = Math.min(cap, queue.length);
+  let startedAt = Date.now();
+  let attempts = 0;
   let finished = 0;
   let firstTryGood = 0;
+  /** Cards that already came back once in this round. */
+  const repeated = new Set<string>();
+  let repeatsDone = 0;
   let current: QueueItem | null = null;
   let alive = true;
   /** Oral mode for the rest of the round (switches off if the mic or the service fails). */
@@ -240,7 +253,7 @@ export const start = (): (() => void) | void => {
 
   const show = () => {
     cancelRecording();
-    current = queue.shift() ?? null;
+    current = attempts < cap ? (queue.shift() ?? null) : null;
     spoken = null;
     if (!current) {
       cardEvent('shown');
@@ -290,8 +303,9 @@ export const start = (): (() => void) | void => {
     $('practice-result').hidden = true;
     $('pron').hidden = true;
     document.querySelector('.cardarea')?.scrollTo({ top: 0 });
-    $('counter').textContent = `${finished} / ${total}`;
-    $<HTMLSpanElement>('progress').style.width = `${(finished / total) * 100}%`;
+    total = planned();
+    $('counter').textContent = `${attempts} / ${total}`;
+    $<HTMLSpanElement>('progress').style.width = `${(attempts / total) * 100}%`;
     const pc = $('prompt-card');
     pc.classList.remove('enter');
     void pc.offsetWidth;
@@ -337,14 +351,26 @@ export const start = (): (() => void) | void => {
     cardEvent('answered', g);
     const key = `${c.vocabId}|${c.direction}`;
     if (!current.repeat && !c.intro && !firstGrade.has(key)) firstGrade.set(key, g);
+    attempts++;
+    if (current.repeat) repeatsDone++;
     if (g === 'again') {
       missed.add(key);
-      // Not known: the card comes back a few cards later.
-      queue.splice(Math.min(queue.length, 3), 0, { card: c, repeat: true });
+      // Not known: the card comes back once, a few cards later – only if that
+      // still fits in the round. Otherwise FSRS brings it back soon (the
+      // first answer was "again"); repeats are logged as practice, so a card
+      // is never penalised twice.
+      const left = cap - attempts;
+      const at = Math.min(queue.length, 3, left - 1);
+      if (!repeated.has(key) && left > 0 && (at >= 1 || queue.length === 0)) {
+        repeated.add(key);
+        queue.splice(Math.max(0, at), 0, { card: c, repeat: true });
+      }
     } else {
       finished++;
       if (!missed.has(key)) firstTryGood++;
     }
+    // Soft time cap: the card just answered was the last one.
+    if (Date.now() - startedAt > ROUND_TIME_MS) queue.length = 0;
     show();
   };
 
@@ -355,9 +381,14 @@ export const start = (): (() => void) | void => {
     $('stage').hidden = true;
     $('done').hidden = false;
     $<HTMLSpanElement>('progress').style.width = '100%';
-    $('counter').textContent = `${total} / ${total}`;
-    $('done-title').textContent = `Super gemacht, ${data.kidName}!`;
-    $('done-text').textContent = `${total} ${total === 1 ? 'Karte' : 'Karten'} geschafft, ${firstTryGood} davon gleich beim ersten Mal gewusst.`;
+    $('counter').textContent = `${attempts} / ${attempts}`;
+    // Encouraging also after many wrong answers: the effort counts, FSRS does the rest.
+    const words = (n: number) => (n === 1 ? '1 Wort' : `${n} Wörter`);
+    const hard = missed.size;
+    $('done-title').textContent = hard > attempts / 2 ? `Geschafft, ${data.kidName}! 💪` : `Super gemacht, ${data.kidName}!`;
+    $('done-text').textContent =
+      `${attempts} ${attempts === 1 ? 'Aufgabe' : 'Aufgaben'} geübt, ${words(firstTryGood)} gleich gewusst.` +
+      (hard ? ` Die schwierigen Wörter kommen bald wieder – so lernst du sie Schritt für Schritt.` : ' Stark!');
     buzz([15, 60, 15]);
     void reportRound({
       kidId: data.kidId,
@@ -369,7 +400,8 @@ export const start = (): (() => void) | void => {
       lang: data.round.lang,
       // An oral round that fell back to written counts as written.
       style: oral ? 'oral' : 'written',
-      cards: total,
+      // Different cards answered (a repeat is the same card again).
+      cards: attempts - repeatsDone,
       firstTryGood,
       startedAt,
       mount: $('done'),
@@ -653,6 +685,7 @@ export const start = (): (() => void) | void => {
     if ($('intro').hidden) return;
     $('intro').hidden = true;
     $('stage').hidden = false;
+    startedAt = Date.now();
     if (oral)
       try {
         await openMic();

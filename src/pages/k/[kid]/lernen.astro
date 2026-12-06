@@ -6,7 +6,7 @@ import { db, speechFor } from '../../../lib/config';
 import { buildPackage, examItemStates, findKid, findList, languageName, setPracticeDirection, UserError } from '../../../lib/db';
 import { choicesFor, DIRECTION_PARAM, type DirectionChoice, directionLabel, directionParam } from '../../../lib/directions';
 import { berlinDate, daysBetween } from '../../../lib/exam';
-import { parsePackageSize } from '../../../lib/packages';
+import { parsePackageSize, ROUND_TIME_MS, roundCap } from '../../../lib/packages';
 
 const family = Astro.locals.family!;
 let kid: Kid;
@@ -16,7 +16,7 @@ try {
   if (e instanceof UserError) return Astro.redirect('/');
   throw e;
 }
-// Package (see src/lib/packages.ts): ?n=10|20|50|all, optionally ?list=…, ?lang=…, ?tag=… or ?exam=….
+// Package (see src/lib/packages.ts): ?n=10|15|20 (at most 20), optionally ?list=…, ?lang=…, ?tag=… or ?exam=….
 // ?modus=schriftlich|muendlich: practice style; ?richtung=gemischt|hin|zurueck: direction (saved for the kid).
 const q = Astro.url.searchParams;
 const wanted = DIRECTION_PARAM[q.get('richtung') ?? ''] as DirectionChoice | undefined;
@@ -60,6 +60,10 @@ const withParams = (set: Record<string, string>) => {
 // Direction choice (not for exam rounds: the exam decides).
 const choices = pkg.exam ? [] : choicesFor(new Set(pkg.allowed));
 const nativeName = cards[0] ? languageName(cards[0].direction === 'to_native' ? cards[0].answerLang : cards[0].promptLang) : 'Deutsch';
+// A round is a fixed number of answers (and at most ROUND_TIME_MS), not "until everything is right".
+const cap = roundCap(size, kid.session_size);
+const tasks = Math.min(cards.length, cap);
+const ROUND_MINUTES = Math.round(ROUND_TIME_MS / 60_000);
 const payload = {
   kidId: kid.id,
   kidName: kid.name,
@@ -76,6 +80,7 @@ const payload = {
     examId: pkg.exam?.id ?? null,
     lang: pkg.lang,
   },
+  roundSize: cap,
   explicit: size != null,
   exam,
 };
@@ -85,7 +90,7 @@ const payload = {
     <header class="lt">
       <a href={`/k/${kid.id}`} class="close" aria-label="Beenden" data-back>✕</a>
       <div class="bar progress"><span id="progress" style="width:0%; background: var(--c)"></span></div>
-      <span id="counter" class="pill">0 / {cards.length}</span>
+      <span id="counter" class="pill">0 / {tasks}</span>
     </header>
 
     {style === null && cards.length > 0 && (
@@ -113,7 +118,7 @@ const payload = {
         <div class="intro-card">
           <div class="intro-icon">{style === 'oral' ? '🎤' : '✏️'}</div>
           <h1>{title}</h1>
-          <p class="big">{cards.length} {cards.length === 1 ? 'Karte' : 'Karten'} · {style === 'oral' ? 'mündlich' : 'schriftlich'}</p>
+          <p class="big">{tasks} {tasks === 1 ? 'Aufgabe' : 'Aufgaben'} · höchstens {ROUND_MINUTES} Minuten · {style === 'oral' ? 'mündlich' : 'schriftlich'}</p>
           {choices.length > 1 && (
             <div class="dirs" role="group" aria-label="Richtung">
               {choices.map((c) => (

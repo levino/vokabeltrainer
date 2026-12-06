@@ -3,7 +3,7 @@ import { berlinDate, daysBetween, examDueAt, type ExamItemState, examReadiness, 
 import { type DirectionChoice, effectiveChoice, mixDirections, pickByShare, PRODUCTIVE_SHARE, withIntros } from './directions';
 import { languageName } from './langs';
 import { judgeAnswer } from './match';
-import { fillPackage, newWordBudget, type PackageSize, type RestCandidate } from './packages';
+import { DEFAULT_ROUND_SIZE, fillPackage, MAX_ROUND_SIZE, newWordBudget, type PackageSize, type RestCandidate } from './packages';
 import { buildTodos, doneKey, type TodoExamInput, type TodoLangInput } from './plan';
 import {
   ALGORITHM,
@@ -296,6 +296,8 @@ const validateKid = (k: KidInput) => {
       throw new UserError(`${key} muss eine ganze Zahl zwischen 0 und 200 sein.`);
   }
 };
+/** Answers per round: 1..MAX_ROUND_SIZE (bigger wishes are clamped, 0 = default). */
+const clampRound = (n: number | undefined) => (n === undefined ? undefined : n < 1 ? DEFAULT_ROUND_SIZE : Math.min(n, MAX_ROUND_SIZE));
 
 export const createKid = async (db: D1Database, familyId: string, input: KidInput & { name: string }) => {
   validateKid(input);
@@ -309,7 +311,7 @@ export const createKid = async (db: D1Database, familyId: string, input: KidInpu
     emoji: input.emoji?.trim() || '🦊',
     color: input.color ?? KID_COLORS[existing.length % KID_COLORS.length],
     daily_new_limit: input.daily_new_limit ?? 10,
-    session_size: input.session_size ?? 20,
+    session_size: clampRound(input.session_size) ?? DEFAULT_ROUND_SIZE,
   };
   await db
     .prepare(
@@ -323,6 +325,7 @@ export const createKid = async (db: D1Database, familyId: string, input: KidInpu
 
 export const updateKid = async (db: D1Database, kid: Kid, patch: KidInput) => {
   validateKid(patch);
+  patch = { ...patch, session_size: clampRound(patch.session_size) };
   const next: Kid = {
     ...kid,
     ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)),

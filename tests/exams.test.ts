@@ -287,7 +287,7 @@ describe('migrations 0005–0008 on a database at 0001–0002 (production)', () 
       expect((await raw.prepare('SELECT vocab_id FROM card_state').all()).results).toEqual([{ vocab_id: 'w' }]);
       const kid = await raw.prepare('SELECT * FROM kids').first<Record<string, unknown>>();
       expect(kid).not.toHaveProperty('algorithm');
-      expect(kid).toMatchObject({ name: 'Jesse', daily_new_limit: 10, session_size: 20, practice_direction: 'mixed' });
+      expect(kid).toMatchObject({ name: 'Jesse', daily_new_limit: 10, session_size: 10, practice_direction: 'mixed' });
       // Rounds (0005) got the columns of the daily to-dos (0006), exams a class (0008).
       const cols = async (table: string) => (await raw.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>()).results.map((c) => c.name);
       expect(await cols('rounds')).toEqual(expect.arrayContaining(['mode', 'cards', 'first_try_good', 'list_id', 'exam_id', 'lang', 'style']));

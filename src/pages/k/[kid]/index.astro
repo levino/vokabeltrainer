@@ -93,7 +93,7 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
         </div>
         <p class="feedback">{r.message}</p>
         <div class="row">
-          <a class="btn examgo" href={learn({ exam: exam.id, n: kid.session_size || 20 })}>Für den Test üben ▶</a>
+          <a class="btn examgo" href={learn({ exam: exam.id, n: kid.session_size || 10 })}>Für den Test üben ▶</a>
           <form method="post" action={`/k/${kid.id}/test`}>
             <input type="hidden" name="exam" value={exam.id} />
             <button type="submit" class="btn-ghost probetest">📝 Probetest</button>
@@ -134,7 +134,6 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
         </fieldset>
         <div class="row">
           {PACKAGE_SIZES.map((n) => <button type="submit" name="n" value={n} class="size">{n} Wörter</button>)}
-          <button type="submit" name="n" value="all" class="size btn-ghost">Alles Fällige</button>
         </div>
       </form>
     )}

@@ -39,7 +39,7 @@ const DIRECTION_LABEL: Record<data.ListDirection, string> = {
   both: 'beide Richtungen',
 };
 const kidLine = (k: Kid) =>
-  `${k.emoji} ${k.name} (id ${k.id}) · ${k.daily_new_limit} neue/Tag · ${k.session_size} Karten/Runde`;
+  `${k.emoji} ${k.name} (id ${k.id}) · ${k.daily_new_limit} neue/Tag · ${k.session_size} Aufgaben/Runde`;
 
 const berlinToday = () => berlinDate(Date.now());
 const dateLabel = (date: string) => `${weekdayOf(date)}, ${shortDate(date)}${date.slice(0, 4)}`;
@@ -151,7 +151,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         name: required('Vorname des Kindes'),
         emoji: optStr('Optional: Emoji als Avatar, z. B. 🦊'),
         daily_new_limit: optInt('Neue Wörter pro Tag (Standard 10)'),
-        session_size: optInt('Karten pro Lernrunde (Standard 20)'),
+        session_size: optInt('Aufgaben pro Lernrunde (Standard 10, höchstens 20; jede Antwort zählt, richtig oder falsch)'),
       },
     },
     async (a) => `Angelegt: ${kidLine(await data.createKid(db, family.id, a))}`,

@@ -90,7 +90,7 @@ export const buildTodos = (o: {
   /** Speech recognition is available; without it only written rounds are asked for. */
   oral?: boolean;
 }): TodoItem[] => {
-  const n = Math.max(1, o.sessionSize || 20);
+  const n = Math.max(1, o.sessionSize || 10);
   const styles = o.oral === false ? (['written'] as const) : TODO_STYLES;
   const upcoming = o.exams.filter((e) => e.daysLeft >= 0).sort((a, b) => a.date.localeCompare(b.date));
   // Languages with words, plus languages that only an upcoming exam brings in.

@@ -1,8 +1,25 @@
 import type { Grade } from './srs/types';
 
 /**
- * Lernpakete: before a round the kid picks a size (10 / 20 / 50 or "alles
- * Fällige"). Pure filling rules; db.ts collects the candidates.
+ * Lernpakete: before a round the kid picks a size (10 / 15 / 20). Pure
+ * filling rules; db.ts collects the candidates.
+ *
+ * A round is limited by effort, not by outcome: it ends after `roundCap`
+ * answers (right or wrong) or after ROUND_TIME_MS, whichever comes first
+ * (src/scripts/learn.ts). A missed card comes back at most once in the round
+ * and only if that fits in the cap; everything else is left to FSRS (a lapse
+ * is due again soon – next round or tomorrow). Why these numbers:
+ *  - Short spaced sessions beat one long session for children's word
+ *    learning (https://parentingscience.com/spaced-learning/), and retrieval
+ *    across several sessions predicts retention
+ *    (https://www.cambridge.org/core/journals/journal-of-child-language/article/fostering-retention-of-word-learning-the-number-of-training-sessions-children-retrieve-words-positively-relates-to-posttraining-retention/CAD724BCD77EB45BE82D698F6B832E6C).
+ *  - Duolingo lessons are about 12–15 exercises
+ *    (https://research.duolingo.com/papers/portnoff.edm21.pdf), mistakes are
+ *    reviewed once at the end (https://blog.duolingo.com/spaced-repetition-for-learning).
+ *  - FSRS has no real short-term model; same-day repeats only mildly help its
+ *    long-term prediction (Anki forum, FSRS developers:
+ *    https://forums.ankiweb.net/t/fsrs-5-1d-scheduling-and-learning-steps/50242),
+ *    so "repeat until right" loops are not needed: one Again per card is enough.
  *
  *  1. Due cards first (oldest due first).
  *  2. Then new words, within the new-word budget (see newWordBudget).
@@ -11,17 +28,29 @@ import type { Grade } from './srs/types';
  *     Extra answers are logged as mode "extra" and barely touch the schedule
  *     (see recordReview): a miss makes the word due tomorrow at the latest,
  *     anything else changes nothing.
- * "Alles Fällige" (size "all") is exactly the due cards, nothing else.
+ * Size "all" (server-side only) takes every due card as candidates; the round is still capped by roundCap.
  */
-export const PACKAGE_SIZES = [10, 20, 50] as const;
+export const PACKAGE_SIZES = [10, 15, 20] as const;
+/** Default answers per round (kids.session_size default). */
+export const DEFAULT_ROUND_SIZE = 10;
+/** Most answers a round may ever take. */
+export const MAX_ROUND_SIZE = 20;
+/** Soft time cap: the round ends after the current card once this is over. */
+export const ROUND_TIME_MS = 6 * 60_000;
+/** "all" = every due card as candidates (server-side only); the round is still capped. */
 export type PackageSize = number | 'all';
 
-/** Parses the n= query parameter: 1..100 or "all"; anything else = no explicit choice. */
+/** Parses the n= query parameter: 1..MAX_ROUND_SIZE (larger is clamped, old
+ * links with 50 or "all" become the biggest round); anything else = no explicit choice. */
 export const parsePackageSize = (s: string | null | undefined): PackageSize | null => {
-  if (s === 'all') return 'all';
+  if (s === 'all') return MAX_ROUND_SIZE;
   const n = Number(s);
-  return Number.isInteger(n) && n >= 1 && n <= 100 ? n : null;
+  return Number.isInteger(n) && n >= 1 ? Math.min(n, MAX_ROUND_SIZE) : null;
 };
+
+/** Answers in this round: the chosen package, else the kid's round size; never above MAX_ROUND_SIZE. */
+export const roundCap = (size: PackageSize | null, sessionSize: number) =>
+  Math.max(1, Math.min(MAX_ROUND_SIZE, size === 'all' || size == null ? sessionSize || DEFAULT_ROUND_SIZE : size));
 
 /** How far an explicitly chosen big package may stretch the daily new-word limit. */
 export const NEW_STRETCH = 1.5;

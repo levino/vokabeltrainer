@@ -44,7 +44,13 @@ Auswahlseite):
 Jede Antwort speichert, **wie** sie gegeben wurde (`reviews.style`: `written`, `oral`, `photo`) – für
 „Beide Modi“ und „Aussprache-Profi“.
 
-Nicht gewusste Wörter kommen in derselben Runde ein paar Karten später noch einmal. Ältere gespeicherte
+**Eine Runde ist begrenzt durch Aufwand, nicht durch Erfolg:** Sie hat feste Aufgaben (Standard 10,
+wählbar 10 / 15 / 20, höchstens 20) und dauert höchstens etwa 6 Minuten (danach endet sie nach der
+aktuellen Karte). Jede Antwort, richtig oder falsch, verbraucht eine Aufgabe; der Fortschrittsbalken
+zeigt „Aufgaben geschafft / Aufgaben“. Ein nicht gewusstes Wort kommt höchstens **einmal** ein paar
+Karten später zurück, und nur, wenn das noch in die Runde passt; sonst übernimmt FSRS (die erste
+Antwort „falsch“ macht das Wort bald wieder fällig, Wiederholungen in der Runde zählen nur als Übung).
+Auch wer viel falsch hatte, bekommt ein „Geschafft!“. Begründung und Quellen: `src/lib/packages.ts`. Ältere gespeicherte
 Bewertungen „fast“ (`hard`) bleiben gültig; die Lernverfahren kennen sie weiterhin.
 
 ## Heute zu tun, Pakete und Extra-Runden
@@ -59,13 +65,13 @@ wurde: Die Lernseite meldet das Rundenende über `POST /api/rounds` (Tabelle `ro
 Steht für die Sprache ein Vokabeltest an, sind ihre Runden auf den Test ausgerichtet (Wörter und
 Richtung) und markiert („Test am Freitag!“). Hinweise wie „Seit 5 Tagen nicht geübt – heute wieder
 dran?“ kommen dazu. Nichts türmt sich auf: Nach einem ausgelassenen Tag stehen einfach wieder die
-heutigen Aufgaben da, nie „du schuldest 80 Karten“ (FSRS kümmert sich um das Fällige). Für Punkte und
-Abzeichen gilt ein Tag als geschafft, wenn alle Aufgaben erledigt sind (Tagesziel „x von y Aufgaben“;
+heutigen Aufgaben da, nie „du schuldest 80 Karten“ (FSRS kümmert sich um das Fällige). Der Tag ist damit gedeckelt: jede Aufgabe ist genau eine Runde (≤ 10 Aufgaben bzw. ~6 Minuten).
+Für Punkte und Abzeichen gilt ein Tag als geschafft, wenn alle Aufgaben erledigt sind (Tagesziel „x von y Aufgaben“;
 `daily_goal` in Karten zählt nur, solange ein Kind keine Listen hat). Logik: `src/lib/plan.ts`,
 `kidTodos` in `src/lib/db.ts`.
 
 Daneben stellt sich das Kind frei ein **Paket** zusammen: Sprache, Liste, Richtung, schriftlich oder
-mündlich und 10 / 20 / 50 Wörter oder „Alles Fällige“. URL:
+mündlich und 10 / 15 / 20 Aufgaben (ältere Links mit 50 oder `all` werden zu 20). URL:
 `/k/<kind>/lernen?n=20&list=…|lang=…|tag=…|exam=…&modus=schriftlich|muendlich&richtung=gemischt|hin|zurueck`.
 Eine Runde hat immer **eine Sprache** (ohne Angabe die mit den meisten fälligen Karten); Listen
 derselben Sprache werden gemischt. Gefüllt wird (`src/lib/packages.ts`):
@@ -77,8 +83,7 @@ derselben Sprache werden gemischt. Gefüllt wird (`src/lib/packages.ts`):
 3. freie Plätze: **Extra-Runde** mit den wackligsten bzw. am längsten nicht gesehenen Wörtern. Diese
    Antworten werden mit `mode = 'extra'` gespeichert und verändern den Plan kaum: falsch → spätestens
    morgen wieder fällig, richtig → nichts (so blähen Extra-Runden keine Abstände auf).
-**Üben** ist der Modus vor der Klassenarbeit: alle Wörter einer Liste, gemischt, bis jedes einmal
-sitzt. Er verschiebt den Lernplan nicht.
+Auch Test- und Extra-Runden sind gedeckelt; „bis alles sitzt“-Schleifen gibt es nicht mehr.
 
 ## Test schreiben 📝
 
@@ -470,7 +475,7 @@ Lernseite auf iPhone SE (375 × 667), iPhone 14 und iPad: kein Scrollen der Seit
 
 **Migrationen:** `0001`, `0002` (in Produktion angewandt), `0005_gamification` (Punkte, `rounds`),
 `0006_exams` (Tests, Tags, nur noch FSRS, `rounds` um Sprache/Art erweitert, `reviews.style`,
-`kids.practice_direction`), `0007_classes`, `0008_class_exams`. `0003`/`0004` gibt es nicht (frühere
+`kids.practice_direction`), `0007_classes`, `0008_class_exams`, …, `0014_round_size` (Rundengröße 20 und mehr → 10). `0003`/`0004` gibt es nicht (frühere
 Zweige).
 
 ## App-Gefühl

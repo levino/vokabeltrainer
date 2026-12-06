@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { berlinDate, countdown, daysBetween, examCapDays, examDueAt, examReadiness, isIsoDate, type ExamItemState } from '../src/lib/exam';
-import { fillPackage, newWordBudget, parsePackageSize, type RestCandidate } from '../src/lib/packages';
+import { fillPackage, newWordBudget, parsePackageSize, type RestCandidate, roundCap } from '../src/lib/packages';
 import { allTodosDone, buildTodos, doneKey, type TodoLangInput } from '../src/lib/plan';
 import { DAY } from '../src/lib/srs';
 
@@ -33,10 +33,18 @@ describe('packages', () => {
 
   it('parses the size parameter', () => {
     expect(parsePackageSize('20')).toBe(20);
-    expect(parsePackageSize('all')).toBe('all');
+    expect(parsePackageSize('all')).toBe(20);
+    expect(parsePackageSize('50')).toBe(20);
     expect(parsePackageSize('0')).toBeNull();
     expect(parsePackageSize('abc')).toBeNull();
     expect(parsePackageSize(null)).toBeNull();
+  });
+
+  it('caps a round at the package or the round size, at most 20', () => {
+    expect(roundCap(null, 10)).toBe(10);
+    expect(roundCap(15, 10)).toBe(15);
+    expect(roundCap('all', 50)).toBe(20);
+    expect(roundCap(null, 0)).toBe(10);
   });
 
   it('fills due first, then new, then an extra round of the weakest words', () => {
