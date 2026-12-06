@@ -1,4 +1,4 @@
-import { examForKidSql, roundDoneKeys, roundsToday, UserError, visibleToFamilySql } from '../db';
+import { examForKidSql, type Kid, kidExams, roundDoneKeys, roundsToday, UserError, visibleToFamilySql } from '../db';
 import { doneKey, TODO_STYLES } from '../plan';
 import { DAY, masteryOf } from '../srs';
 import {
@@ -29,6 +29,7 @@ import {
   POINTS,
   PRONUNCIATION,
 } from './rules';
+import { dayLights, type DayLight, examStatus, type ExamStatus, kidStatus, type KidStatus } from './status';
 
 /** Gamification data access: points ledger, rounds, achievements, daily goal.
  * Points for answers and tests are booked by SQL triggers
@@ -516,7 +517,7 @@ export const kidGamification = async (
   // Of a series (streak, all-done) only the next locked step is shown.
   const seriesShown = new Set<string>();
   const locked = ACHIEVEMENTS.filter((a) => {
-    if (at.has(a.code) || a.secret) return false;
+    if (at.has(a.code) || a.secret || a.retired) return false;
     if (!a.series) return true;
     if (seriesShown.has(a.series)) return false;
     seriesShown.add(a.series);
@@ -537,7 +538,7 @@ export const kidGamification = async (
     message: encouragement({ today, reviewDays: stats.reviewDays, week, streak: streak.current }),
     badges: [...earned, ...locked],
     unlockedCount: earned.length,
-    totalCount: ACHIEVEMENTS.filter((a) => !a.secret).length,
+    totalCount: ACHIEVEMENTS.filter((a) => !a.secret && !a.retired).length,
     newest,
   };
 };
@@ -557,4 +558,30 @@ export const gamificationLines = async (db: D1Database, kid: KidRef, t = now()) 
     `Abzeichen (${g.unlockedCount}/${g.totalCount}): ` +
       (unlocked.length ? unlocked.map((b) => `${b.emoji} ${b.name}${b.times > 1 ? ` ×${b.times}` : ''} (${day(b.lastAt!)})`).join(', ') : 'noch keine'),
   ];
+};
+
+// ─────────────────────────────── parent overview ──────────────────────────────
+
+export interface KidOverview {
+  /** The last 14 days as traffic lights (oldest first). */
+  days: DayLight[];
+  status: KidStatus;
+  /** The next Vokabeltest (today or later), if any. */
+  exam: ExamStatus | null;
+}
+
+/** "Is the kid on track?" for parents (status.ts): day lights, overall
+ * status and the next Vokabeltest. Read-only. */
+export const kidOverview = async (db: D1Database, kid: Kid, opts: { t?: number; oral?: boolean } = {}): Promise<KidOverview> => {
+  const t = opts.t ?? now();
+  const goals = await getGoals(db, kid);
+  const [stats, created, exams] = await Promise.all([
+    loadStats(db, kid, goals.daily, goals.weekly, { oral: opts.oral !== false, t }),
+    db.prepare('SELECT created_at FROM kids WHERE id = ?').bind(kid.id).first<{ created_at: number }>(),
+    kidExams(db, kid, { t }),
+  ]);
+  const today = dayIndex(t);
+  const days = dayLights(today, stats.practisedDays, [...stats.reviewDays, ...stats.streakDays], Math.min(dayIndex(created?.created_at ?? 0), stats.reviewDays[0] ?? Infinity));
+  const next = exams.filter((e) => e.daysLeft >= 0).sort((a, b) => a.daysLeft - b.daysLeft)[0];
+  return { days, status: kidStatus(days), exam: next ? examStatus(next.exam.date, next.daysLeft, next.readiness) : null };
 };

@@ -65,18 +65,23 @@ export const recallAt = (s: FsrsState, at: number): number => {
 };
 
 /**
- * The four levels kids see instead of numbers ("neu / am Lernen / fast
- * sicher / sicher"):
- *  - neu: never asked;
- *  - am Lernen: stability below 7 days (one right answer, or forgotten again);
- *  - fast sicher: stability 7 to 30 days (typically two right answers in a row);
- *  - sicher: stability of 30 days and more (three or more).
+ * The four levels kids and parents see instead of numbers ("Noch nicht dran /
+ * Wird geübt / Fast sicher / Sitzt"):
+ *  - Noch nicht dran (new): never asked;
+ *  - Wird geübt (learning): stability below 7 days (one right answer, or forgotten again);
+ *  - Fast sicher (almost): stability 7 to 30 days (typically two right answers in a row);
+ *  - Sitzt (secure): stability of 30 days and more (three or more).
  * A word the kid has probably forgotten by now (recall below 80 %, i.e. well
- * overdue) drops one level, but never below "am Lernen".
+ * overdue) drops one level, but never below "Wird geübt".
+ * These are per card (word × direction); counts shown to people are per word
+ * (db.ts#wordLevel).
  */
 export type Level = 'new' | 'learning' | 'almost' | 'secure';
 export const LEVELS: readonly Level[] = ['new', 'learning', 'almost', 'secure'];
-export const LEVEL_LABEL: Record<Level, string> = { new: 'neu', learning: 'am Lernen', almost: 'fast sicher', secure: 'sicher' };
+export const LEVEL_LABEL: Record<Level, string> = { new: 'Noch nicht dran', learning: 'Wird geübt', almost: 'Fast sicher', secure: 'Sitzt' };
+/** "Sitzt: 12 · Fast sicher: 4 · Wird geübt: 3 · Noch nicht dran: 41" (word counts). */
+export const levelSummary = (l: Record<Level, number>, sep = ' · ') =>
+  (['secure', 'almost', 'learning', 'new'] as const).map((k) => `${LEVEL_LABEL[k]}: ${l[k]}`).join(sep);
 export const SECURE_STABILITY = 30;
 export const ALMOST_STABILITY = 7;
 

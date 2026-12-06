@@ -179,9 +179,8 @@ describe('achievement rules', () => {
   const cases: [string, Partial<g.KidStats>, Partial<g.KidStats>][] = [
     ['first-words', { cardsSeen: 10 }, { cardsSeen: 9 }],
     ['first-round', { rounds: 1 }, {}],
-    ['mastered-50', { cardsMastered: 50 }, { cardsMastered: 49 }],
-    ['mastered-100', { cardsMastered: 100 }, { cardsMastered: 99 }],
-    ['mastered-500', { cardsMastered: 500 }, { cardsMastered: 499 }],
+    ...g.ROUND_STEPS.map((n): [string, Partial<g.KidStats>, Partial<g.KidStats>] => [`rounds-${n}`, { rounds: n }, { rounds: n - 1 }]),
+    ...g.MASTERED_STEPS.map((n): [string, Partial<g.KidStats>, Partial<g.KidStats>] => [`mastered-${n}`, { cardsMastered: n }, { cardsMastered: n - 1 }]),
     ...g.STREAK_STEPS.map((n): [string, Partial<g.KidStats>, Partial<g.KidStats>] => [
       `streak-${n}`,
       { streakDays: Array.from({ length: n }, (_, i) => i + 1) },
@@ -192,15 +191,19 @@ describe('achievement rules', () => {
       { practisedDays: Array.from({ length: n }, (_, i) => i * 3) },
       { practisedDays: Array.from({ length: n - 1 }, (_, i) => i * 3), streakDays: Array.from({ length: 300 }, (_, i) => i) },
     ]),
-    ['daily-goal', { goalDays: 1 }, {}],
-    ['daily-goal-10', { goalDays: 10 }, { goalDays: 9 }],
     ['weekly-goal', { practisedDays: [MON, MON + 1, MON + 2, MON + 3, MON + 4], weeklyGoal: 5 }, { practisedDays: [MON, MON + 1, MON + 2, MON + 3, MON + 7], weeklyGoal: 5 }],
     [
       'weekly-goal-4',
       { practisedDays: [MON, MON + 7, MON + 14, MON + 21], weeklyGoal: 1 },
       { practisedDays: [MON, MON + 7, MON + 21, MON + 28], weeklyGoal: 1 },
     ],
+    ...g.WEEK_RUN_STEPS.map((n): [string, Partial<g.KidStats>, Partial<g.KidStats>] => [
+      `weekly-goal-${n}`,
+      { practisedDays: Array.from({ length: n }, (_, i) => MON + 7 * i), weeklyGoal: 1 },
+      { practisedDays: Array.from({ length: n }, (_, i) => MON + 7 * i + (i === 2 ? 7 * n : 0)), weeklyGoal: 1 },
+    ]),
     ['perfect-round', { perfectRounds: 1 }, { rounds: 5 }],
+    ...g.PERFECT_ROUND_STEPS.map((n): [string, Partial<g.KidStats>, Partial<g.KidStats>] => [`perfect-rounds-${n}`, { perfectRounds: n }, { perfectRounds: n - 1 }]),
     ['first-test', { testsFinished: 1 }, {}],
     ['perfect-test', { perfectTests: 1 }, { testsFinished: 3 }],
     ['early-bird', { localHours: [7] }, { localHours: [8, 2] }],
@@ -211,15 +214,30 @@ describe('achievement rules', () => {
     ['comeback', { reviewDays: [1, 9] }, { reviewDays: [1, 8] }],
     ['busy-bee', { maxReviewsInDay: 100 }, { maxReviewsInDay: 99 }],
     ['exam-hero', { examsPrepared: 1 }, {}],
+    ...g.EXAM_STEPS.map((n): [string, Partial<g.KidStats>, Partial<g.KidStats>] => [`exam-hero-${n}`, { examsPrepared: n }, { examsPrepared: n - 1 }]),
   ];
   it.each(cases)('%s', (code, yes, no) => {
     expect(rule(code).unlocked(stats(yes))).toBe(true);
     expect(rule(code).unlocked(stats(no))).toBe(false);
   });
   it('covers every achievement exactly once, with emoji, name, description and hint', () => {
-    expect(cases.map((c) => c[0]).sort()).toEqual(g.ACHIEVEMENTS.map((a) => a.code).sort());
+    expect(cases.map((c) => c[0]).sort()).toEqual(g.ACHIEVEMENTS.filter((a) => !a.retired).map((a) => a.code).sort());
     for (const a of g.ACHIEVEMENTS) expect(a.emoji && a.name && a.description && a.hint).toBeTruthy();
+    expect(new Set(g.ACHIEVEMENTS.map((a) => a.code)).size).toBe(g.ACHIEVEMENTS.length);
+    expect(new Set(g.ACHIEVEMENTS.filter((a) => !a.retired).map((a) => a.emoji)).size).toBe(g.ACHIEVEMENTS.filter((a) => !a.retired).length);
     expect(g.ACHIEVEMENTS.length).toBeGreaterThanOrEqual(15);
+  });
+  it('never unlocks retired badges again (kept only for kids who earned them)', () => {
+    const retired = g.ACHIEVEMENTS.filter((a) => a.retired).map((a) => a.code);
+    expect(retired).toEqual(expect.arrayContaining(['all-done-2', 'all-done-233', 'daily-goal', 'daily-goal-10']));
+    const all = stats({ goalDays: 500, practisedDays: Array.from({ length: 400 }, (_, i) => i), streakDays: Array.from({ length: 400 }, (_, i) => i) });
+    for (const code of retired) expect(g.timesEarned(rule(code), all)).toBe(0);
+  });
+  it('lists every ladder by rising threshold (only the next locked step is shown)', () => {
+    const bySeries = new Map<string, number[]>();
+    for (const a of g.ACHIEVEMENTS.filter((x) => x.series && !x.retired && x.progress))
+      bySeries.set(a.series!, [...(bySeries.get(a.series!) ?? []), a.progress!(stats()).target]);
+    for (const [, targets] of bySeries) expect(targets).toEqual([...targets].sort((a, b) => a - b));
   });
   it('recognises written and oral modes by name (hook for new learning modes)', () => {
     expect(g.classifyModes(['written', 'spoken'])).toEqual({ written: true, oral: true });
@@ -237,7 +255,7 @@ describe('achievement rules', () => {
   });
   it('has short kid-friendly hints', () => {
     expect(rule('streak-8').hint).toBe('Übe 8 Tage hintereinander.');
-    expect(rule('all-done-13').hint).toBe('Schaffe an 13 Tagen alles von „Heute zu tun“.');
+    expect(rule('all-done-25').hint).toBe('Schaffe an 25 Tagen alles von „Heute zu tun“.');
   });
   it('shows progress for counting badges', () => {
     expect(rule('mastered-50').progress!(stats({ cardsMastered: 12 }))).toEqual({ value: 12, target: 50 });
@@ -321,7 +339,8 @@ describe('rounds and celebrations', () => {
     const round = { id: 'round-abc-123', mode: 'learn', cards: 6, firstTryGood: 6, startedAt: start, lang: 'en', style: 'written' };
     const c = await g.finishRound(db, kid, round, t, { oral: false });
     const codes = c.newAchievements.map((a) => a.code);
-    expect(codes).toEqual(expect.arrayContaining(['first-round', 'perfect-round', 'daily-goal']));
+    expect(codes).toEqual(expect.arrayContaining(['first-round', 'perfect-round', 'all-done-1']));
+    expect(codes).not.toContain('daily-goal');
     expect(codes).not.toContain('first-words');
     expect(c.perfect).toBe(true);
     expect(c.daily).toMatchObject({ done: 1, goal: 1, unit: 'Aufgaben', reached: true, justReached: true });
@@ -354,7 +373,8 @@ describe('rounds and celebrations', () => {
     expect(gm.streak).toMatchObject({ current: 3, savedDays: [Math.floor(d0 / DAY) + 2] });
     expect(gm.week.days.find((d) => d.saved)?.label).toBe('Mi');
     expect(gm.badges.find((b) => b.code === 'streak-3')).toMatchObject({ times: 1 });
-    expect(gm.badges.find((b) => b.code === 'all-done-3')?.unlockedAt).not.toBeNull();
+    expect(gm.badges.find((b) => b.code === 'all-done-1')?.unlockedAt).toBeTruthy();
+    expect(gm.badges.find((b) => b.code === 'all-done-3')).toBeUndefined();
     // Only the next locked step of a series is shown.
     expect(gm.badges.filter((b) => !b.unlockedAt && b.code.startsWith('streak-')).map((b) => b.code)).toEqual(['streak-5']);
     for (const d of [10, 11, 12]) await roundOn(d);

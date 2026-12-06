@@ -105,3 +105,17 @@ describe('vocabulary and sessions', () => {
     ).rejects.toThrow(data.UserError);
   });
 });
+
+describe('word levels', () => {
+  it('counts a word by its weaker direction; a started word is "Wird geübt"', () => {
+    expect(data.wordLevel(['secure', 'almost'])).toBe('almost');
+    expect(data.wordLevel(['secure', 'new'])).toBe('learning');
+    expect(data.wordLevel(['new', 'new'])).toBe('new');
+    expect(data.wordLevel(['secure'])).toBe('secure');
+  });
+  it('estimates when all new words are "dran" (the limit counts cards)', () => {
+    const l = { active: true, levels: { new: 60, learning: 0, almost: 0, secure: 0 }, newCards: 120 } as data.ListProgress;
+    expect(data.newWordsPace([l], 10)).toEqual({ newWords: 60, wordsPerDay: 5, days: 12 });
+    expect(data.newWordsPace([{ ...l, active: false }], 10)).toEqual({ newWords: 0, wordsPerDay: 0, days: 0 });
+  });
+});

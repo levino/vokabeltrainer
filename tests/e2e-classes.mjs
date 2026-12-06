@@ -157,7 +157,7 @@ assert(await B.page.isVisible('#done'), 'kid finished the class list session');
 await B.page.waitForFunction(() => localStorage.getItem('vt-outbox') === '[]', null, { timeout: 10000 });
 const progB = (await callB('kid_progress', { kid: `Ben${run}` })).text;
 const lineB = progB.split('\n').find((l) => l.includes(`„${listName}“`)) ?? '';
-const [, cardsB, newB] = lineB.match(/(\d+) Karten: .* (\d+) neu/) ?? [];
+const [, cardsB, newB] = lineB.match(/(\d+) Wörter: .* Noch nicht dran: (\d+)/) ?? [];
 assert(cardsB && Number(newB) < Number(cardsB), `B's progress counts the class list (${lineB})`);
 
 // A class test (set by A on the class list) shows up for B's kid, with B's kid's readiness.

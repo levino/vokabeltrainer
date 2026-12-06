@@ -1066,35 +1066,79 @@ export interface ListProgress {
   foreignLang: string;
   direction: ListDirection;
   active: boolean;
+  /** Words in the list. */
+  words: number;
+  /** Cards (word × direction) – what the scheduler and the new-word limit count. */
   cards: number;
+  /** Words asked at least once (in some direction). */
   seen: number;
-  /** Level "sicher" (see levelOf in srs/fsrs.ts). */
+  /** Words that sit ("Sitzt"). */
   mastered: number;
-  /** Cards per kid-facing level: neu / am Lernen / fast sicher / sicher. */
+  /** Words per level (wordLevel): Noch nicht dran / Wird geübt / Fast sicher / Sitzt. */
   levels: Record<Level, number>;
+  /** Cards never asked yet (they come within the daily new-word limit). */
+  newCards: number;
+  /** Words with at least one direction due now. */
   due: number;
 }
+
+const LEVEL_RANK: Record<Level, number> = { new: 0, learning: 1, almost: 2, secure: 3 };
+/** The level of a word asked in one or two directions: its weakest direction
+ * (a word only sits when it sits both ways). A word asked in one direction
+ * but not yet in the other counts as "Wird geübt", not "Noch nicht dran". */
+export const wordLevel = (dirs: Level[]): Level => {
+  const min = dirs.reduce<Level>((a, b) => (LEVEL_RANK[b] < LEVEL_RANK[a] ? b : a), 'secure');
+  return min === 'new' && dirs.some((d) => d !== 'new') ? 'learning' : min;
+};
+
+/** When all words are "dran": new cards are introduced up to the kid's
+ * daily_new_limit per day (counted in cards, all lists together, see
+ * packages.ts#newWordBudget), so with both directions that is about half as
+ * many words. Assumes the kid practises every day. */
+export const newWordsPace = (lists: ListProgress[], dailyNewLimit: number) => {
+  const active = lists.filter((l) => l.active);
+  const newWords = active.reduce((n, l) => n + l.levels.new, 0);
+  const newCards = active.reduce((n, l) => n + l.newCards, 0);
+  if (!newCards || dailyNewLimit < 1) return { newWords, wordsPerDay: 0, days: 0 };
+  return {
+    newWords,
+    /** New words per practised day (rounded, at least 1). */
+    wordsPerDay: Math.max(1, Math.round((dailyNewLimit * Math.max(newWords, 1)) / newCards)),
+    days: Math.ceil(newCards / dailyNewLimit),
+  };
+};
 
 export const kidProgress = async (db: D1Database, kid: Kid, t = now()) => {
   const assignments = await kidAssignments(db, kid.id);
   const { rows, stateOf } = await loadKidCards(db, kid, { activeOnly: false, t });
   const lists: ListProgress[] = assignments.map((a) => {
     const words = rows.filter((r) => r.list_id === a.list_id);
-    const cards = words.flatMap((r) => directionsOf(a.direction).map((d) => stateOf(r.vocab_id, d)));
-    const seen = cards.filter((s): s is StateRow => !!s);
     const levels: Record<Level, number> = { new: 0, learning: 0, almost: 0, secure: 0 };
-    for (const s of cards) levels[levelOfStored(s, t)]++;
+    let cards = 0;
+    let newCards = 0;
+    let seen = 0;
+    let due = 0;
+    for (const r of words) {
+      const states = directionsOf(a.direction).map((d) => stateOf(r.vocab_id, d));
+      cards += states.length;
+      newCards += states.filter((s) => !s).length;
+      if (states.some((s) => s)) seen++;
+      if (a.active && states.some((s) => s && s.due_at <= t)) due++;
+      levels[wordLevel(states.map((s) => (s ? levelOfStored(s, t) : 'new')))]++;
+    }
     return {
       listId: a.list_id,
       name: a.name,
       foreignLang: a.foreign_lang,
       direction: a.direction,
       active: !!a.active,
-      cards: cards.length,
-      seen: seen.length,
+      words: words.length,
+      cards,
+      seen,
       mastered: levels.secure,
       levels,
-      due: a.active ? seen.filter((s) => s.due_at <= t).length : 0,
+      newCards,
+      due,
     };
   });
   const days = (

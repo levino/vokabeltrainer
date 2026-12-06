@@ -60,6 +60,14 @@ export const LEVELS: readonly LevelDef[] = [
   { level: 10, name: 'Wörter-Weltmeister', emoji: '🌍', min: 9000 },
   { level: 11, name: 'Sprachgenie', emoji: '🧠', min: 13000 },
   { level: 12, name: 'Vokabel-Legende', emoji: '🐉', min: 20000 },
+  // Long tail (badge pacing): a kid practising daily gets ~300–400 points a
+  // day, so these keep coming every 1–3 months during the first year.
+  { level: 13, name: 'Wortgigant', emoji: '🦣', min: 30000 },
+  { level: 14, name: 'Sprachkapitän', emoji: '⚓', min: 45000 },
+  { level: 15, name: 'Vokabel-Komet', emoji: '☄️', min: 65000 },
+  { level: 16, name: 'Wörter-Astronaut', emoji: '🧑‍🚀', min: 90000 },
+  { level: 17, name: 'Sprachkönig', emoji: '🤴', min: 120000 },
+  { level: 18, name: 'Wörter-Universum', emoji: '🌌', min: 175000 },
 ];
 
 export interface LevelInfo extends LevelDef {
@@ -267,10 +275,37 @@ export const streakOf = (streakDays: number[], today: number): Streak => {
 /** How often a streak of at least `n` days was reached (each new run counts). */
 export const streaksReaching = (runs: StreakRun[], n: number) => runs.filter((r) => r.days >= n).length;
 
+/*
+ * Badge pacing (see tests/badge-pacing.test.ts, which simulates a kid
+ * practising daily for a year): a handful of quick wins in the first days,
+ * then every ladder grows roughly geometrically (×1.6–2.5 per step, like
+ * Fibonacci), and the ladders are offset against each other so that a kid
+ * practising daily gets a new badge about weekly in the first month and then
+ * ever more rarely – with new ones still coming after 6–12 months.
+ * Thresholds of existing codes never change; a step that no longer fits is
+ * retired (kept for kids who earned it, never unlocked anew).
+ */
+
 /** Streak badges ("Tage am Stück"), repeatable. */
-export const STREAK_STEPS = [3, 5, 8, 13, 21, 34, 55, 89, 144] as const;
-/** Lifetime badges: days with everything of "Heute zu tun" done, never reset. */
-export const ALL_DONE_STEPS = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233] as const;
+export const STREAK_STEPS = [3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377] as const;
+/** Lifetime badges: days with everything of "Heute zu tun" done, never reset.
+ * Offset against the streak steps (a kid practising daily would otherwise get
+ * both on the same day). */
+export const ALL_DONE_STEPS = [1, 10, 25, 50, 100, 175, 275, 365] as const;
+/** Earlier "Alles geschafft" steps (same days as the streak): kept for kids who
+ * earned them, never unlocked anew. */
+export const RETIRED_ALL_DONE_STEPS = [2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233] as const;
+/** Finished rounds (the first is "Erste Runde"). */
+export const ROUND_STEPS = [40, 120, 250, 500, 1000] as const;
+/** Cards that sit ("sicher"). */
+export const MASTERED_STEPS = [50, 100, 250, 500, 1000, 2000] as const;
+/** Perfect rounds (the first is "Perfekte Runde"). */
+export const PERFECT_ROUND_STEPS = [25, 100] as const;
+/** Weeks in a row with the weekly goal (1 and 4 are "Wochenziel geschafft"
+ * and "4 Wochen in Folge"). */
+export const WEEK_RUN_STEPS = [12, 26, 52] as const;
+/** Vokabeltests fully prepared (the first is "Testheld"). */
+export const EXAM_STEPS = [3, 10] as const;
 
 /** "1 Tag", "2 Tage", "0 Tage". */
 export const tage = (n: number) => `${n} ${n === 1 ? 'Tag' : 'Tage'}`;
@@ -403,8 +438,10 @@ export interface Achievement {
   /** Not shown while locked (e.g. its feature does not exist yet). */
   secret?: boolean;
   /** A ladder of badges ("streak", "all-done"): of its locked ones only the
-   * next is shown. */
+   * next is shown. Ladders are listed in ACHIEVEMENTS by rising threshold. */
   series?: string;
+  /** No longer unlocked (badge pacing); still shown to kids who earned it. */
+  retired?: boolean;
   unlocked: (s: KidStats) => boolean;
   /** Repeatable badges: how often it was earned (shown as ×2, ×3 …). */
   times?: (s: KidStats) => number;
@@ -418,11 +455,14 @@ const count = (target: number, value: (s: KidStats) => number) => ({
 });
 
 const STREAK_EMOJI: Record<(typeof STREAK_STEPS)[number], string> = {
-  3: '🔥', 5: '🚀', 8: '⚡', 13: '🌈', 21: '🏅', 34: '💎', 55: '🌋', 89: '🦄', 144: '🌠',
+  3: '🔥', 5: '🚀', 8: '⚡', 13: '🌈', 21: '🏅', 34: '💎', 55: '🌋', 89: '🦄', 144: '🌠', 233: '🐲', 377: '🌞',
 };
-const ALL_DONE_EMOJI: Record<(typeof ALL_DONE_STEPS)[number], string> = {
+const ALL_DONE_EMOJI: Record<(typeof ALL_DONE_STEPS | typeof RETIRED_ALL_DONE_STEPS)[number], string> = {
   1: '🎉', 2: '✌️', 3: '🍀', 5: '🖐️', 8: '🐙', 13: '🍩', 21: '🎲', 34: '🌳', 55: '🏰', 89: '🪐', 144: '🎆', 233: '🌌',
+  10: '🔟', 25: '🧩', 50: '🎪', 100: '🥇', 175: '🗻', 275: '🛸', 365: '🎂',
 };
+/** A badge that is never unlocked anew (see `retired`). */
+const retire = (a: Achievement): Achievement => ({ ...a, retired: true, unlocked: () => false, times: undefined });
 
 /** "3 Tage am Stück" … "144 Tage am Stück": earned again with every new
  * streak that gets that far. */
@@ -442,7 +482,7 @@ const STREAK_BADGES: Achievement[] = STREAK_STEPS.map((n) => {
 });
 
 /** Days with everything of "Heute zu tun" done, in total (never reset). */
-const ALL_DONE_BADGES: Achievement[] = ALL_DONE_STEPS.map((n) => ({
+const allDone = (n: (typeof ALL_DONE_STEPS | typeof RETIRED_ALL_DONE_STEPS)[number]): Achievement => ({
   code: `all-done-${n}`,
   emoji: ALL_DONE_EMOJI[n],
   name: n === 1 ? 'Alles geschafft' : `${n} Tage alles geschafft`,
@@ -450,6 +490,36 @@ const ALL_DONE_BADGES: Achievement[] = ALL_DONE_STEPS.map((n) => ({
   hint: n === 1 ? 'Schaffe an einem Tag alles von „Heute zu tun“.' : `Schaffe an ${n} Tagen alles von „Heute zu tun“.`,
   series: 'all-done',
   ...count(n, (s) => new Set(s.practisedDays).size),
+});
+const ALL_DONE_BADGES: Achievement[] = [...ALL_DONE_STEPS.map(allDone), ...RETIRED_ALL_DONE_STEPS.map((n) => retire(allDone(n)))];
+
+const ROUND_EMOJI: Record<(typeof ROUND_STEPS)[number], string> = { 40: '🪁', 120: '🎡', 250: '🚂', 500: '🛶', 1000: '🏔️' };
+const ROUND_BADGES: Achievement[] = ROUND_STEPS.map((n) => ({
+  code: `rounds-${n}`,
+  emoji: ROUND_EMOJI[n],
+  name: `${n} Runden`,
+  description: `${n} Lernrunden bis zum Ende geschafft.`,
+  hint: `Schaffe ${n} Lernrunden.`,
+  series: 'rounds',
+  ...count(n, (s) => s.rounds),
+}));
+
+const MASTERED_INFO: Record<(typeof MASTERED_STEPS)[number], [string, string]> = {
+  50: ['⭐', '50 Wörter sitzen richtig gut.'],
+  100: ['🌟', '100 Wörter sitzen. Stark!'],
+  250: ['✨', '250 Wörter sitzen – ein richtig großer Wortschatz!'],
+  500: ['👑', '500 sichere Wörter – du bist ein echter Wortschatz-König!'],
+  1000: ['🏛️', '1000 sichere Wörter – ein ganzes Wörterbuch im Kopf!'],
+  2000: ['🔭', '2000 sichere Wörter – unglaublich!'],
+};
+const MASTERED_BADGES: Achievement[] = MASTERED_STEPS.map((n) => ({
+  code: `mastered-${n}`,
+  emoji: MASTERED_INFO[n][0],
+  name: `${n} Wörter sicher`,
+  description: MASTERED_INFO[n][1],
+  hint: `Lerne ${n} Wörter, bis sie sicher sitzen.`,
+  series: 'mastered',
+  ...count(n, (s) => s.cardsMastered),
 }));
 
 export const ACHIEVEMENTS: readonly Achievement[] = [
@@ -467,56 +537,38 @@ export const ACHIEVEMENTS: readonly Achievement[] = [
     name: 'Erste Runde',
     description: 'Deine erste Lernrunde ist geschafft.',
     hint: 'Lerne eine Runde bis zum Ende.',
+    series: 'rounds',
     ...count(1, (s) => s.rounds),
   },
-  {
-    code: 'mastered-50',
-    emoji: '⭐',
-    name: '50 Wörter sicher',
-    description: '50 Wörter sitzen richtig gut.',
-    hint: 'Lerne 50 Wörter, bis sie sicher sitzen.',
-    ...count(50, (s) => s.cardsMastered),
-  },
-  {
-    code: 'mastered-100',
-    emoji: '🌟',
-    name: '100 Wörter sicher',
-    description: '100 Wörter sitzen. Stark!',
-    hint: 'Lerne 100 Wörter, bis sie sicher sitzen.',
-    ...count(100, (s) => s.cardsMastered),
-  },
-  {
-    code: 'mastered-500',
-    emoji: '👑',
-    name: '500 Wörter sicher',
-    description: '500 sichere Wörter – du bist ein echter Wortschatz-König!',
-    hint: 'Lerne 500 Wörter, bis sie sicher sitzen.',
-    ...count(500, (s) => s.cardsMastered),
-  },
+  ...ROUND_BADGES,
+  ...MASTERED_BADGES,
   ...STREAK_BADGES,
   ...ALL_DONE_BADGES,
-  {
+  // "Tagesziel" is "Heute zu tun" now – the same as "Alles geschafft" (badge
+  // pacing: retired, kept for kids who earned them).
+  retire({
     code: 'daily-goal',
     emoji: '🎯',
     name: 'Tagesziel geschafft',
     description: 'Du hast dein Tagesziel erreicht.',
     hint: 'Schaffe einmal dein Tagesziel.',
     ...count(1, (s) => s.goalDays),
-  },
-  {
+  }),
+  retire({
     code: 'daily-goal-10',
     emoji: '🏹',
     name: 'Zielsicher',
     description: 'An 10 Tagen das Tagesziel geschafft.',
     hint: 'Schaffe an 10 Tagen dein Tagesziel.',
     ...count(10, (s) => s.goalDays),
-  },
+  }),
   {
     code: 'weekly-goal',
     emoji: '📅',
     name: 'Wochenziel geschafft',
     description: 'In einer Woche an genug Tagen geübt.',
     hint: 'Übe in einer Woche (Mo–So) an so vielen Tagen, wie dein Wochenziel sagt.',
+    series: 'weeks',
     ...count(1, (s) => weeksReached(s.practisedDays, s.weeklyGoal).length),
   },
   {
@@ -525,16 +577,36 @@ export const ACHIEVEMENTS: readonly Achievement[] = [
     name: '4 Wochen in Folge',
     description: 'Vier Wochen hintereinander das Wochenziel geschafft!',
     hint: 'Schaffe 4 Wochen hintereinander dein Wochenziel.',
+    series: 'weeks',
     ...count(4, (s) => bestWeekRun(s.practisedDays, s.weeklyGoal)),
   },
+  ...WEEK_RUN_STEPS.map((n): Achievement => ({
+    code: `weekly-goal-${n}`,
+    emoji: ({ 12: '🌻', 26: '🍂', 52: '🎇' } as const)[n],
+    name: n === 52 ? 'Ein ganzes Jahr' : `${n} Wochen in Folge`,
+    description: `${n} Wochen hintereinander das Wochenziel geschafft!`,
+    hint: `Schaffe ${n} Wochen hintereinander dein Wochenziel.`,
+    series: 'weeks',
+    ...count(n, (s) => bestWeekRun(s.practisedDays, s.weeklyGoal)),
+  })),
   {
     code: 'perfect-round',
     emoji: '💯',
     name: 'Perfekte Runde',
     description: `Eine ganze Runde (mindestens ${PERFECT_ROUND_MIN} Karten) gleich beim ersten Mal gewusst.`,
     hint: `Wisse in einer Runde mit mindestens ${PERFECT_ROUND_MIN} Karten alles beim ersten Mal.`,
+    series: 'perfect',
     ...count(1, (s) => s.perfectRounds),
   },
+  ...PERFECT_ROUND_STEPS.map((n): Achievement => ({
+    code: `perfect-rounds-${n}`,
+    emoji: ({ 25: '🎳', 100: '💠' } as const)[n],
+    name: `${n} perfekte Runden`,
+    description: `${n} Runden ganz ohne Fehler beim ersten Mal.`,
+    hint: `Wisse in ${n} Runden alles beim ersten Mal.`,
+    series: 'perfect',
+    ...count(n, (s) => s.perfectRounds),
+  })),
   {
     code: 'first-test',
     emoji: '📝',
@@ -616,8 +688,18 @@ export const ACHIEVEMENTS: readonly Achievement[] = [
     name: 'Testheld',
     description: 'Dich komplett auf einen Vokabeltest vorbereitet: am Ende saß jedes Wort.',
     hint: 'Übe für einen Vokabeltest, bis du jedes Wort weißt.',
+    series: 'exams',
     ...count(1, (s) => s.examsPrepared),
   },
+  ...EXAM_STEPS.map((n): Achievement => ({
+    code: `exam-hero-${n}`,
+    emoji: ({ 3: '📚', 10: '🧑‍🎓' } as const)[n],
+    name: `${n}× Testheld`,
+    description: `Für ${n} Vokabeltests komplett vorbereitet.`,
+    hint: `Übe für ${n} Vokabeltests, bis du jedes Wort weißt.`,
+    series: 'exams',
+    ...count(n, (s) => s.examsPrepared),
+  })),
 ];
 
 export const achievementByCode = (code: string) => ACHIEVEMENTS.find((a) => a.code === code);

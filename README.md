@@ -47,9 +47,12 @@ Jede Antwort speichert, **wie** sie gegeben wurde (`reviews.style`: `written`, `
 **Eine Runde ist begrenzt durch Aufwand, nicht durch Erfolg:** Sie hat feste Aufgaben (Standard 10,
 wählbar 10 / 15 / 20, höchstens 20) und dauert höchstens etwa 6 Minuten (danach endet sie nach der
 aktuellen Karte). Jede Antwort, richtig oder falsch, verbraucht eine Aufgabe; der Fortschrittsbalken
-zeigt „Aufgaben geschafft / Aufgaben“. Ein nicht gewusstes Wort kommt höchstens **einmal** ein paar
-Karten später zurück, und nur, wenn das noch in die Runde passt; sonst übernimmt FSRS (die erste
-Antwort „falsch“ macht das Wort bald wieder fällig, Wiederholungen in der Runde zählen nur als Übung).
+zeigt „Aufgaben geschafft / Aufgaben“; die Aufgaben sind immer verschiedene Karten. Danach kommt
+**„Zum Schluss nochmal“**: die falsch beantworteten Wörter je genau **einmal** (höchstens 5, die
+zuletzt falschen; ist die Zeit schon um, höchstens 3), egal ob richtig oder falsch – keine Schleife.
+Richtig heißt es „Jetzt sitzt es! 🎉“, der Balken zeigt „Nochmal: 2/3“, der Schluss „3 Wörter beim
+zweiten Versuch richtig“. Gewertet wird nur die erste Antwort (FSRS macht das Wort bald wieder fällig),
+die Wiederholung am Ende zählt nur als Übung.
 Auch wer viel falsch hatte, bekommt ein „Geschafft!“. Begründung und Quellen: `src/lib/packages.ts`. Ältere gespeicherte
 Bewertungen „fast“ (`hard`) bleiben gültig; die Lernverfahren kennen sie weiterhin.
 

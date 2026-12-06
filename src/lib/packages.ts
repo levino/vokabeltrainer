@@ -6,16 +6,21 @@ import type { Grade } from './srs/types';
  *
  * A round is limited by effort, not by outcome: it ends after `roundCap`
  * answers (right or wrong) or after ROUND_TIME_MS, whichever comes first
- * (src/scripts/learn.ts). A missed card comes back at most once in the round
- * and only if that fits in the cap; everything else is left to FSRS (a lapse
- * is due again soon – next round or tomorrow). Why these numbers:
+ * (src/scripts/learn.ts); the regular tasks are always different cards.
+ * Then "Zum Schluss nochmal": the words answered wrong come back exactly once
+ * at the end of the round (see endRepeatCount), right or wrong – no loop. That
+ * is for motivation ("jetzt weiß ich es") and one extra retrieval; only the
+ * first answer counts for FSRS (the repeat is logged as practice), so the
+ * word stays a lapse and is due again soon – next round or tomorrow. Why:
  *  - Short spaced sessions beat one long session for children's word
  *    learning (https://parentingscience.com/spaced-learning/), and retrieval
  *    across several sessions predicts retention
  *    (https://www.cambridge.org/core/journals/journal-of-child-language/article/fostering-retention-of-word-learning-the-number-of-training-sessions-children-retrieve-words-positively-relates-to-posttraining-retention/CAD724BCD77EB45BE82D698F6B832E6C).
  *  - Duolingo lessons are about 12–15 exercises
  *    (https://research.duolingo.com/papers/portnoff.edm21.pdf), mistakes are
- *    reviewed once at the end (https://blog.duolingo.com/spaced-repetition-for-learning).
+ *    reviewed once at the end of the lesson
+ *    (https://blog.duolingo.com/spaced-repetition-for-learning); we do the
+ *    same, capped so that a bad round stays short.
  *  - FSRS has no real short-term model; same-day repeats only mildly help its
  *    long-term prediction (Anki forum, FSRS developers:
  *    https://forums.ankiweb.net/t/fsrs-5-1d-scheduling-and-learning-steps/50242),
@@ -37,6 +42,13 @@ export const DEFAULT_ROUND_SIZE = 10;
 export const MAX_ROUND_SIZE = 20;
 /** Soft time cap: the round ends after the current card once this is over. */
 export const ROUND_TIME_MS = 6 * 60_000;
+/** "Zum Schluss nochmal": at most this many wrong words come back at the end of a round. */
+export const END_REPEAT_MAX = 5;
+/** …and at most this many once the time cap is reached (the rewarding part is kept, but short). */
+export const END_REPEAT_MAX_TIME_UP = 3;
+/** Words repeated at the end of a round with `wrong` wrong answers (the most recent ones). */
+export const endRepeatCount = (wrong: number, timeUp: boolean) =>
+  Math.max(0, Math.min(wrong, timeUp ? END_REPEAT_MAX_TIME_UP : END_REPEAT_MAX));
 /** "all" = every due card as candidates (server-side only); the round is still capped. */
 export type PackageSize = number | 'all';
 
