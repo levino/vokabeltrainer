@@ -1,0 +1,4 @@
+SESSION_SECRET=dev-only-change-me-0123456789abcdef0123456789abcdef
+OIDC_CLIENT_SECRET=
+# Lets /auth/dev-login create a session without Zitadel. Only honoured on localhost.
+DEV_LOGIN=1

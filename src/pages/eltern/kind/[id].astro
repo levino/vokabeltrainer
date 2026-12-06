@@ -1,0 +1,156 @@
+---
+import type { Kid } from '../../../lib/db';
+import Flash from '../../../components/Flash.astro';
+import Layout from '../../../layouts/Layout.astro';
+import { db } from '../../../lib/config';
+import {
+  assignList, deleteKid, findKid, findList, kidAssignments, kidProgress, KID_COLORS, languageName,
+  listLists, setAssignmentActive, unassignList, updateKid, UserError,
+} from '../../../lib/db';
+import { field, handleForm, intField } from '../../../lib/forms';
+import { ALGORITHMS, LEITNER_INTERVALS_DAYS_TEXT, schedulers } from '../../../lib/srs/labels';
+
+const family = Astro.locals.family!;
+let kid: Kid;
+try {
+  kid = await findKid(db(), family.id, Astro.params.id!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect('/eltern');
+  throw e;
+}
+const r = await handleForm(Astro.request, {
+  save: async (f) => {
+    kid = await updateKid(db(), kid!, {
+      name: field(f, 'name'),
+      emoji: field(f, 'emoji') || kid!.emoji,
+      color: field(f, 'color'),
+      algorithm: field(f, 'algorithm'),
+      daily_new_limit: intField(f, 'daily_new_limit'),
+      session_size: intField(f, 'session_size'),
+    });
+    return 'Gespeichert.';
+  },
+  assign: async (f) => {
+    const l = await findList(db(), family.id, field(f, 'list'));
+    await assignList(db(), kid!, l, field(f, 'direction') as 'both');
+    return `„${l.name}“ zugewiesen.`;
+  },
+  toggle: async (f) => {
+    const l = await findList(db(), family.id, field(f, 'list'));
+    await setAssignmentActive(db(), kid!, l, field(f, 'active') === '1');
+    return field(f, 'active') === '1' ? `„${l.name}“ wird wieder geübt.` : `„${l.name}“ pausiert.`;
+  },
+  unassign: async (f) => {
+    const l = await findList(db(), family.id, field(f, 'list'));
+    await unassignList(db(), kid!, l);
+    return `„${l.name}“ entfernt.`;
+  },
+  delete: async (f) => {
+    if (field(f, 'confirm') !== kid!.name) throw new UserError(`Zum Löschen bitte „${kid!.name}“ eintippen.`);
+    await deleteKid(db(), kid!);
+    return Astro.redirect('/eltern', 303);
+  },
+});
+if (r.response) return r.response;
+const [assignments, lists, progress] = await Promise.all([
+  kidAssignments(db(), kid.id),
+  listLists(db(), family.id),
+  kidProgress(db(), kid),
+]);
+const unassigned = lists.filter((l) => !assignments.some((a) => a.list_id === l.id));
+const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fremdsprache', both: 'Beide Richtungen' };
+const isNew = Astro.url.searchParams.has('neu');
+---
+<Layout title={kid.name} back={{ href: '/eltern', label: 'Elternbereich' }}>
+  <main>
+    <h1>{kid.emoji} {kid.name}</h1>
+    <Flash ok={r.ok ?? (isNew ? `${kid.name} ist angelegt. Weise unten Vokabellisten zu.` : undefined)} error={r.error} />
+
+    <h2>Lernstand</h2>
+    <div class="card">
+      <p class="row">
+        <span class="pill">🔥 Serie: {progress.streak} Tage</span>
+        <span class="pill">Heute: {progress.correctToday}/{progress.reviewsToday} gewusst</span>
+      </p>
+      {progress.lists.length === 0 ? <p class="muted">Noch keine Listen zugewiesen.</p> : (
+        <table>
+          <thead><tr><th>Liste</th><th>Richtung</th><th>Gesehen</th><th>Sicher</th><th>Fällig</th><th></th></tr></thead>
+          <tbody>
+            {progress.lists.map((l) => (
+              <tr>
+                <td><a href={`/eltern/liste/${l.listId}`}>{l.name}</a>{!l.active && <span class="pill" style="margin-left:.4rem">pausiert</span>}</td>
+                <td class="small">{DIR[l.direction]}</td>
+                <td>{l.seen}/{l.cards}</td>
+                <td>{l.mastered}</td>
+                <td>{l.due}</td>
+                <td class="row" style="justify-content:flex-end">
+                  <form method="post"><input type="hidden" name="_action" value="toggle" /><input type="hidden" name="list" value={l.listId} /><input type="hidden" name="active" value={l.active ? '0' : '1'} />
+                    <button class="btn-ghost btn-small">{l.active ? 'Pausieren' : 'Fortsetzen'}</button></form>
+                  <form method="post"><input type="hidden" name="_action" value="unassign" /><input type="hidden" name="list" value={l.listId} />
+                    <button class="btn-ghost btn-small" title="Fortschritt bleibt gespeichert">Entfernen</button></form>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {unassigned.length > 0 && (
+        <form method="post" class="form-grid" style="margin-top:1rem">
+          <input type="hidden" name="_action" value="assign" />
+          <div><label for="al">Liste zuweisen</label>
+            <select id="al" name="list">{unassigned.map((l) => <option value={l.id}>{l.name} ({languageName(l.foreign_lang)}, {l.word_count} Wörter)</option>)}</select></div>
+          <div><label for="ad">Richtung</label>
+            <select id="ad" name="direction">{Object.entries(DIR).map(([v, t]) => <option value={v} selected={v === 'both'}>{t}</option>)}</select></div>
+          <div><button>Zuweisen</button></div>
+        </form>
+      )}
+      {lists.length === 0 && <p><a href="/eltern">Zuerst eine Vokabelliste anlegen.</a></p>}
+    </div>
+
+    {progress.hardest.length > 0 && (
+      <>
+        <h2>Schwierige Wörter</h2>
+        <div class="card"><table><tbody>
+          {progress.hardest.map((h) => <tr><td>{h.foreign_text}</td><td>{h.native_text}</td><td class="muted small">{h.lapses}× nicht gewusst</td></tr>)}
+        </tbody></table></div>
+      </>
+    )}
+
+    <h2>Einstellungen</h2>
+    <form method="post" class="card">
+      <input type="hidden" name="_action" value="save" />
+      <div class="form-grid">
+        <div><label for="n">Name</label><input id="n" name="name" value={kid.name} required /></div>
+        <div><label for="e">Emoji</label><input id="e" name="emoji" value={kid.emoji} maxlength="8" /></div>
+        <div><label for="c">Farbe</label>
+          <select id="c" name="color">{KID_COLORS.map((c) => <option value={c} selected={c === kid.color} style={`background:${c}`}>{c}</option>)}</select></div>
+        <div><label for="d">Neue Wörter pro Tag</label><input id="d" name="daily_new_limit" type="number" min="0" max="200" value={kid.daily_new_limit} /></div>
+        <div><label for="s">Karten pro Runde</label><input id="s" name="session_size" type="number" min="1" max="200" value={kid.session_size} /></div>
+      </div>
+      <fieldset class="methods">
+        <legend><strong>Lernmethode</strong></legend>
+        {ALGORITHMS.map((a) => (
+          <label class="method">
+            <input type="radio" name="algorithm" value={a} checked={kid.algorithm === a} />
+            <span><strong>{schedulers[a].label}</strong><br /><span class="small muted">{schedulers[a].description}{a === 'leitner' && ` Abstände: ${LEITNER_INTERVALS_DAYS_TEXT}.`}</span></span>
+          </label>
+        ))}
+        <p class="small muted">Beim Wechsel starten bereits gelernte Wörter in der neuen Methode von vorn.</p>
+      </fieldset>
+      <button>Speichern</button>
+    </form>
+
+    <h2>Löschen</h2>
+    <form method="post" class="card row">
+      <input type="hidden" name="_action" value="delete" />
+      <input name="confirm" placeholder={`„${kid.name}“ eintippen`} style="max-width:16rem" />
+      <button class="btn-danger">{kid.name} samt Lernstand löschen</button>
+    </form>
+  </main>
+</Layout>
+<style>
+  .methods { border: 0; padding: 0; margin: 1rem 0; }
+  .method { display: flex; gap: 0.8rem; align-items: flex-start; font-weight: 400; padding: 0.7rem; border: 2px solid var(--line); border-radius: 12px; margin-bottom: 0.5rem; cursor: pointer; }
+  .method input { width: auto; min-height: auto; margin-top: 0.3rem; }
+  .method:has(input:checked) { border-color: var(--accent); background: #eff6ff; }
+</style>

@@ -1,0 +1,73 @@
+---
+import type { Kid } from '../../../lib/db';
+import Layout from '../../../layouts/Layout.astro';
+import { db } from '../../../lib/config';
+import { buildSession, findKid, kidProgress, languageName, UserError } from '../../../lib/db';
+
+const family = Astro.locals.family!;
+let kid: Kid;
+try {
+  kid = await findKid(db(), family.id, Astro.params.kid!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect('/');
+  throw e;
+}
+const [session, progress] = await Promise.all([buildSession(db(), kid), kidProgress(db(), kid)]);
+const n = session.cards.length;
+const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
+---
+<Layout title={kid.name} back={{ href: '/', label: 'Wer lernt?' }}>
+  <main style={`--c:${kid.color}`}>
+    <div class="hero">
+      <div class="emoji">{kid.emoji}</div>
+      <div>
+        <h1>Hallo {kid.name}!</h1>
+        <div class="row">
+          {progress.streak > 0 && <span class="pill">🔥 {progress.streak} {progress.streak === 1 ? 'Tag' : 'Tage'} in Folge</span>}
+          {progress.reviewsToday > 0 && <span class="pill">Heute {progress.correctToday} von {progress.reviewsToday} gewusst</span>}
+        </div>
+      </div>
+    </div>
+
+    <div class="card start">
+      {n > 0 ? (
+        <>
+          <p class="big">{n} {n === 1 ? 'Karte wartet' : 'Karten warten'} auf dich
+            {session.cards.some((c) => c.isNew) && <span class="muted"> · davon {session.cards.filter((c) => c.isNew).length} neue Wörter</span>}
+          </p>
+          <a class="btn btn-big go" href={`/k/${kid.id}/lernen`}>Los geht's! ▶</a>
+        </>
+      ) : progress.lists.length === 0 ? (
+        <p class="big">Dir wurden noch keine Vokabeln zugewiesen. Frag Mama oder Papa!</p>
+      ) : (
+        <p class="big">Für heute ist alles geschafft. Super! 🎉<br /><span class="muted small">Du kannst unten trotzdem eine Liste pauken.</span></p>
+      )}
+    </div>
+
+    {progress.lists.length > 0 && <h2>Deine Listen</h2>}
+    <div class="grid">
+      {progress.lists.map((l) => (
+        <div class="card stack">
+          <div class="row spread">
+            <strong>{l.name}</strong>
+            <span class="pill">{languageName(l.foreignLang)}</span>
+          </div>
+          <div class="bar" title={`${l.mastered} sicher, ${l.seen} gesehen, ${l.cards} insgesamt`}>
+            <span style={`width:${pct(l.mastered, l.cards)}%; background: var(--good)`}></span>
+            <span style={`width:${pct(l.seen - l.mastered, l.cards)}%; background: #fcd34d`}></span>
+          </div>
+          <div class="small muted">{l.mastered} sicher · {l.seen - l.mastered} am Üben · {l.cards - l.seen} neu{!l.active && ' · pausiert'}</div>
+          <a class="btn btn-ghost btn-small" href={`/k/${kid.id}/lernen?pauken=${l.listId}`}>📝 Pauken (alle Wörter)</a>
+        </div>
+      ))}
+    </div>
+  </main>
+</Layout>
+<style>
+  .hero { display: flex; gap: 1rem; align-items: center; margin-bottom: 1rem; }
+  .hero h1 { margin: 0 0 0.4rem; }
+  .emoji { font-size: 4.5rem; width: 6rem; height: 6rem; display: grid; place-items: center; border-radius: 50%; background: color-mix(in srgb, var(--c) 22%, white); border: 4px solid var(--c); }
+  .start { text-align: center; padding: 2rem 1rem; border: 3px solid var(--c); }
+  .big { font-size: 1.35rem; font-weight: 650; }
+  .go { background: var(--c); font-size: 1.6rem; min-width: 14rem; }
+</style>

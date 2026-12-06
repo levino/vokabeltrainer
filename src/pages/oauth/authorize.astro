@@ -1,0 +1,44 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { db } from '../../lib/config';
+import { issueCode, OAuthError, parseAuthorizeRequest } from '../../lib/mcp/oauth';
+
+// Reached only with a web session (middleware); the parent confirms access.
+const user = Astro.locals.user!;
+const family = Astro.locals.family!;
+const params = Astro.request.method === 'POST'
+  ? new URLSearchParams((await Astro.request.formData()) as unknown as Record<string, string>)
+  : Astro.url.searchParams;
+let req;
+try {
+  req = await parseAuthorizeRequest(db(), params);
+} catch (e) {
+  if (e instanceof OAuthError) {
+    Astro.response.status = 400;
+    return new Response(`Ungültige Anfrage: ${e.message}`, { status: 400, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  }
+  throw e;
+}
+if (Astro.request.method === 'POST') {
+  if (params.get('decision') === 'allow') return Astro.redirect(await issueCode(db(), req, user.id), 303);
+  const deny = new URL(req.redirectUri);
+  deny.searchParams.set('error', 'access_denied');
+  if (req.state !== null) deny.searchParams.set('state', req.state);
+  return Astro.redirect(deny.toString(), 303);
+}
+const host = new URL(req.redirectUri).host || req.redirectUri;
+---
+<Layout title="Zugriff erlauben" bare>
+  <main style="max-width:520px; padding-top:10vh">
+    <div class="card stack">
+      <h1>Zugriff erlauben?</h1>
+      <p><strong>{req.clientName ?? 'Ein KI-Programm'}</strong> <span class="muted">({host})</span> möchte im Namen von
+        <strong>{user.name ?? user.email}</strong> die Vokabeln, Kinder und Lernstände der <strong>{family.name}</strong> lesen und bearbeiten.</p>
+      <form method="post" class="row">
+        {[...params.entries()].filter(([k]) => k !== 'decision').map(([k, v]) => <input type="hidden" name={k} value={v} />)}
+        <button name="decision" value="allow">Erlauben</button>
+        <button name="decision" value="deny" class="btn-ghost">Ablehnen</button>
+      </form>
+    </div>
+  </main>
+</Layout>

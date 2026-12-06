@@ -1,0 +1,43 @@
+---
+import Layout from '../layouts/Layout.astro';
+import { db } from '../lib/config';
+import { buildSession, listKids } from '../lib/db';
+
+const family = Astro.locals.family!;
+const kids = await listKids(db(), family.id);
+const due = await Promise.all(kids.map((k) => buildSession(db(), k).then((s) => s.cards.length)));
+---
+<Layout title="Wer lernt?">
+  <main>
+    <h1>Wer lernt heute?</h1>
+    {kids.length === 0 ? (
+      <div class="card">
+        <p>Noch keine Kinder angelegt.</p>
+        <a class="btn" href="/eltern">Im Elternbereich Kinder anlegen</a>
+      </div>
+    ) : (
+      <div class="kids">
+        {kids.map((k, i) => (
+          <a class="kid" href={`/k/${k.id}`} style={`--c:${k.color}`}>
+            <span class="emoji">{k.emoji}</span>
+            <span class="name">{k.name}</span>
+            <span class="due">{due[i] > 0 ? `${due[i]} Karten warten` : 'Alles geschafft ✨'}</span>
+          </a>
+        ))}
+      </div>
+    )}
+  </main>
+</Layout>
+<style>
+  .kids { display: grid; gap: 1.2rem; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+  .kid {
+    display: flex; flex-direction: column; align-items: center; gap: 0.4rem;
+    padding: 2rem 1rem; border-radius: 28px; text-decoration: none; color: var(--ink);
+    background: color-mix(in srgb, var(--c) 18%, white); border: 4px solid var(--c);
+    box-shadow: var(--shadow); transition: transform 0.08s;
+  }
+  .kid:active { transform: scale(0.97); }
+  .emoji { font-size: 5rem; line-height: 1; }
+  .name { font-size: 2rem; font-weight: 800; }
+  .due { font-weight: 600; color: var(--muted); }
+</style>

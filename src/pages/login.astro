@@ -1,0 +1,17 @@
+---
+import Layout from '../layouts/Layout.astro';
+import { safeNext } from '../lib/auth/session';
+import { devLoginEnabled } from '../lib/config';
+
+const next = safeNext(Astro.url.searchParams.get('next'));
+const dev = devLoginEnabled(Astro.url);
+---
+<Layout title="Anmelden" bare>
+  <main style="max-width:480px; padding-top:12vh; text-align:center">
+    <div style="font-size:4rem">📚</div>
+    <h1>Vokabeltrainer</h1>
+    <p class="muted">Ein Elternteil meldet sich einmal auf dem Tablet an. Danach wählen die Kinder einfach ihr Profil.</p>
+    <p><a class="btn btn-big" href={`/auth/start?next=${encodeURIComponent(next)}`}>Mit id.levinkeller.de anmelden</a></p>
+    {dev && <p><a href={`/auth/dev-login?next=${encodeURIComponent(next)}`}>Entwicklung: als Test-Elternteil anmelden</a></p>}
+  </main>
+</Layout>

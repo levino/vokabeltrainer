@@ -1,0 +1,29 @@
+{
+  "name": "vokabeltrainer",
+  "type": "module",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "dev": "wrangler types && wrangler d1 migrations apply DB --local && astro dev",
+    "build": "wrangler types && astro build",
+    "preview": "astro preview",
+    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "check": "wrangler types && astro check",
+    "test": "vitest run",
+    "e2e": "node tests/e2e.mjs"
+  },
+  "dependencies": {
+    "@astrojs/cloudflare": "^14.4.10",
+    "astro": "^7.4.14",
+    "ts-fsrs": "^6.0.1"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.12",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.0"
+  }
+}

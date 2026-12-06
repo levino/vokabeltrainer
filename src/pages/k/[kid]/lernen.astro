@@ -1,0 +1,137 @@
+---
+import type { Kid } from '../../../lib/db';
+import Layout from '../../../layouts/Layout.astro';
+import { db } from '../../../lib/config';
+import { buildCramSession, buildSession, findKid, findList, UserError } from '../../../lib/db';
+
+const family = Astro.locals.family!;
+let kid: Kid;
+try {
+  kid = await findKid(db(), family.id, Astro.params.kid!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect('/');
+  throw e;
+}
+const cramList = Astro.url.searchParams.get('pauken');
+let mode: 'learn' | 'cram' = 'learn';
+let cards;
+let title = 'Lernen';
+if (cramList) {
+  const list = await findList(db(), family.id, cramList).catch(() => null);
+  if (!list) return Astro.redirect(`/k/${kid.id}`);
+  mode = 'cram';
+  cards = await buildCramSession(db(), kid, list.id);
+  title = `Pauken: ${list.name}`;
+} else {
+  cards = (await buildSession(db(), kid)).cards;
+}
+const payload = { kidId: kid.id, kidName: kid.name, mode, cards, home: `/k/${kid.id}` };
+---
+<Layout title={title} bare>
+  <div class="learn" style={`--c:${kid.color}`}>
+    <header class="lt">
+      <a href={`/k/${kid.id}`} class="close" aria-label="Beenden">✕</a>
+      <div class="bar progress"><span id="progress" style="width:0%; background: var(--c)"></span></div>
+      <span id="counter" class="pill">0 / {cards.length}</span>
+    </header>
+
+    <section id="stage" class="stage" hidden>
+      <div class="meta"><span id="list-name"></span><span id="new-badge" class="pill new" hidden>Neu</span><span id="cram-badge" class="pill" hidden>Wiederholung</span></div>
+
+      <div class="side prompt">
+        <div class="lang" id="prompt-lang"></div>
+        <div class="word" id="prompt"></div>
+        <button class="speak" id="speak-prompt" type="button" aria-label="Vorlesen">🔊</button>
+      </div>
+
+      <div id="ask" class="ask">
+        <p class="hint" id="hint">Schreib die Lösung auf deinen Zettel – oder sag sie laut.</p>
+        <div class="row center">
+          <button id="mic" type="button" class="btn-ghost btn-big mic" hidden>🎤 Sagen</button>
+          <button id="reveal" type="button" class="btn-big reveal">Aufdecken 👀</button>
+        </div>
+        <p id="listening" class="hint" hidden>Ich höre zu …</p>
+      </div>
+
+      <div id="answer-box" hidden>
+        <div class="side answer">
+          <div class="lang" id="answer-lang"></div>
+          <div class="word" id="answer"></div>
+          <button class="speak" id="speak-answer" type="button" aria-label="Vorlesen">🔊</button>
+          <div class="example" id="example" hidden></div>
+          <div class="notes" id="notes" hidden></div>
+        </div>
+        <div id="heard" class="heard" hidden></div>
+        <div id="practice-say" class="center" hidden>
+          <button id="say-foreign" type="button" class="btn-ghost btn-small">🗣️ Aussprache üben</button>
+          <span id="say-result" class="small"></span>
+        </div>
+        <p class="hint">Hattest du es richtig?</p>
+        <div class="grades">
+          <button type="button" class="grade again" data-grade="again">❌<span>Nicht gewusst</span></button>
+          <button type="button" class="grade hard" data-grade="hard">🤔<span>Fast</span></button>
+          <button type="button" class="grade good" data-grade="good">✅<span>Gewusst</span></button>
+        </div>
+      </div>
+    </section>
+
+    <section id="done" class="done" hidden>
+      <div class="trophy">🏆</div>
+      <h1 id="done-title">Geschafft!</h1>
+      <p id="done-text" class="big"></p>
+      <div class="row center">
+        <a class="btn btn-ghost btn-big" href={`/k/${kid.id}`}>Fertig</a>
+        <button type="button" class="btn-big" id="again-round" hidden>Noch eine Runde</button>
+      </div>
+    </section>
+
+    <section id="empty" class="done" hidden>
+      <div class="trophy">🎉</div>
+      <h1>Nichts zu tun!</h1>
+      <p class="big">Für heute ist alles gelernt.</p>
+      <a class="btn btn-big" href={`/k/${kid.id}`}>Zurück</a>
+    </section>
+    <div id="offline" class="offline" hidden>Keine Verbindung – Antworten werden gespeichert und später übertragen.</div>
+  </div>
+  <script type="application/json" id="session-data" set:html={JSON.stringify(payload).replace(/</g, '\\u003c')} />
+  <script>
+    import { start } from '../../../scripts/learn';
+    start();
+  </script>
+</Layout>
+<style>
+  .learn { min-height: 100dvh; display: flex; flex-direction: column; max-width: 900px; margin: 0 auto; padding: max(0.8rem, env(safe-area-inset-top)) 1rem 1.5rem; }
+  .lt { display: flex; align-items: center; gap: 0.8rem; }
+  .close { font-size: 1.6rem; text-decoration: none; color: var(--muted); width: 48px; height: 48px; display: grid; place-items: center; }
+  .progress { flex: 1; height: 14px; }
+  .progress span { transition: width 0.3s; }
+  .stage { flex: 1; display: flex; flex-direction: column; gap: 1rem; padding-top: 1rem; }
+  .meta { display: flex; gap: 0.5rem; align-items: center; color: var(--muted); font-weight: 600; }
+  .new { background: #dbeafe; color: #1e40af; }
+  .side { position: relative; background: white; border-radius: 28px; border: 3px solid var(--line); box-shadow: var(--shadow); padding: 2rem 1.2rem 1.6rem; text-align: center; }
+  .prompt { border-color: var(--c); }
+  .answer { border-color: var(--good); background: #f0fdf4; }
+  .lang { font-size: 0.85rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  .word { font-size: clamp(2rem, 7vw, 3.6rem); font-weight: 800; line-height: 1.15; margin: 0.4rem 0; overflow-wrap: anywhere; }
+  .speak { position: absolute; top: 0.6rem; right: 0.6rem; background: transparent; color: var(--ink); font-size: 1.6rem; min-height: 48px; width: 56px; padding: 0; }
+  .example { font-style: italic; color: #374151; margin-top: 0.6rem; font-size: 1.15rem; }
+  .notes { color: var(--muted); margin-top: 0.4rem; }
+  .ask { text-align: center; margin-top: auto; padding-bottom: 1rem; }
+  .hint { text-align: center; color: var(--muted); font-size: 1.1rem; }
+  .center { justify-content: center; text-align: center; }
+  .reveal { background: var(--c); min-width: 14rem; font-size: 1.6rem; }
+  .mic { min-width: 10rem; }
+  .heard { text-align: center; font-size: 1.15rem; padding: 0.6rem; border-radius: 14px; }
+  .heard.good { background: #dcfce7; } .heard.hard { background: #fef3c7; } .heard.again { background: #fee2e2; }
+  .grades { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.8rem; margin-top: auto; }
+  .grade { flex-direction: column; min-height: 110px; font-size: 2.2rem; border-radius: 22px; color: white; }
+  .grade span { font-size: 1.05rem; }
+  .grade.again { background: var(--again); } .grade.hard { background: var(--hard); } .grade.good { background: var(--good); }
+  .grade.suggested { outline: 5px solid #1f2933; outline-offset: 3px; }
+  .done { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 0.5rem; }
+  .trophy { font-size: 6rem; }
+  .big { font-size: 1.3rem; }
+  .offline { position: fixed; bottom: 0; left: 0; right: 0; background: #fef3c7; text-align: center; padding: 0.5rem; font-weight: 600; }
+  #answer-box { display: flex; flex-direction: column; gap: 0.8rem; flex: 1; }
+  #answer-box[hidden], #ask[hidden], .stage[hidden], .done[hidden] { display: none; }
+</style>

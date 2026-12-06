@@ -1,0 +1,40 @@
+---
+import '../styles/global.css';
+
+interface Props {
+  title: string;
+  /** Hide the top bar (learning screen uses the full height). */
+  bare?: boolean;
+  back?: { href: string; label: string };
+}
+const { title, bare = false, back } = Astro.props;
+const parentArea = Astro.url.pathname.startsWith('/eltern');
+---
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#fdf8f0" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Vokabeln" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
+    <title>{title} · Vokabeltrainer</title>
+  </head>
+  <body>
+    {!bare && (
+      <header class="topbar">
+        {back ? <a href={back.href}>← {back.label}</a> : <a class="brand" href="/">📚 Vokabeltrainer</a>}
+        {Astro.locals.user && (
+          parentArea
+            ? <a href="/" class="small">Zur Kinderansicht</a>
+            : <a href="/eltern" class="small">Elternbereich</a>
+        )}
+      </header>
+    )}
+    <slot />
+  </body>
+</html>

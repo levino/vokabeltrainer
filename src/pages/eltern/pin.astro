@@ -1,0 +1,29 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { safeNext, unlockParent } from '../../lib/auth/session';
+import { sessionSecret } from '../../lib/config';
+
+const family = Astro.locals.family!;
+const next = safeNext(Astro.url.searchParams.get('next') ?? '/eltern');
+if (!family.parent_pin) return Astro.redirect(next);
+let wrong = false;
+if (Astro.request.method === 'POST') {
+  const pin = String((await Astro.request.formData()).get('pin') ?? '');
+  if (pin === family.parent_pin) {
+    await unlockParent(Astro.cookies, Astro.url, sessionSecret(), family.id);
+    return Astro.redirect(next, 303);
+  }
+  wrong = true;
+}
+---
+<Layout title="Eltern-PIN">
+  <main style="max-width:420px; text-align:center; padding-top:8vh">
+    <div style="font-size:3rem">🔒</div>
+    <h1>Elternbereich</h1>
+    {wrong && <div class="error">Falsche PIN.</div>}
+    <form method="post" class="stack">
+      <input name="pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autofocus placeholder="PIN" style="text-align:center; font-size:2rem; letter-spacing:.4em" />
+      <button class="btn-big" style="width:100%">Öffnen</button>
+    </form>
+  </main>
+</Layout>
