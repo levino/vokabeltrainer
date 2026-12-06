@@ -288,7 +288,7 @@ const setup = async (sub: string, n = 6) => {
   return { user, family, kid, list, words: added };
 };
 const answer = (kid: data.Kid, vocabId: string, grade: 'good' | 'hard' | 'again', t: number, mode: data.ReviewMode = 'learn') =>
-  data.recordReview(db, kid, { vocabId, direction: 'to_native', grade, mode }, t);
+  data.recordReview(db, kid, { vocabId, direction: 'to_foreign', grade, mode, style: mode === 'test' ? 'photo' : 'oral' }, t);
 
 describe('points ledger', () => {
   it('books every answer via trigger with the values from POINTS', async () => {
@@ -301,16 +301,20 @@ describe('points ledger', () => {
   });
 
   it('books test points via trigger, perfect tests extra', async () => {
-    const { kid } = await setup('ledger-test');
+    const { kid, family, words } = await setup('ledger-test', 5);
     const t = Date.UTC(2026, 2, 2, 15);
-    const test = await data.createTest(db, kid, t, () => 0.5, 4);
-    await data.finishTest(db, kid, test, { grades: ['good', 'good', 'good', 'good'], source: 'self' }, t + 1000);
-    const answers = 4 * g.POINTS.review.good;
-    expect(await g.totalPoints(db, kid)).toBe(answers + g.testPoints(4, 4));
+    for (const w of words) await answer(kid, w.id, 'good', t - 2 * DAY);
+    const before = await g.totalPoints(db, kid);
+    const created = await data.createTest(db, kid, { lang: 'en', n: 5 }, t);
+    await data.saveTestReading(db, created, data.gradeAnswers(created.items, created.items.map((it) => ({ number: it.n, text: it.expected, legible: true }))));
+    const test = await data.getTest(db, family.id, created.id);
+    const r = await data.finishTest(db, kid, test, {}, t + 1000);
+    expect(r).toMatchObject({ score: 5, total: 5, counted: true, wrong: [] });
+    const answers = 5 * g.POINTS.review.good;
+    expect((await g.totalPoints(db, kid)) - before).toBe(answers + g.testPoints(5, 5));
     const c = await g.afterTest(db, kid, test.id, t + 2000);
     expect(c.perfect).toBe(true);
     expect(c.newAchievements.map((a) => a.code)).toEqual(expect.arrayContaining(['first-test', 'perfect-test']));
-    expect(c.gained).toBe(answers + g.testPoints(4, 4) + c.newAchievements.length * g.POINTS.achievement);
   });
 
   it('keeps points and badges when words are deleted or days are missed', async () => {
@@ -366,7 +370,7 @@ describe('rounds and celebrations', () => {
     const d0 = Date.UTC(2026, 2, 2, 15);
     let n = 0;
     const roundOn = (day: number) =>
-      g.recordRound(db, kid, { id: `round-rep-${++n}x`, mode: 'learn', cards: 2, firstTryGood: 2, startedAt: d0 + day * DAY, lang: 'en', style: 'written' }, d0 + day * DAY + 1000);
+      g.recordRound(db, kid, { id: `round-rep-${++n}x`, mode: 'learn', cards: 2, firstTryGood: 2, startedAt: d0 + day * DAY, lang: 'en', style: 'mc' }, d0 + day * DAY + 1000);
     // Days 0, 1, 3 (day 2 bridged by the saver), then a break, then 10, 11, 12.
     for (const d of [0, 1, 3]) await roundOn(d);
     let gm = await g.kidGamification(db, kid, { t: d0 + 3 * DAY + 2000, evaluate: true, oral: false });
@@ -419,10 +423,10 @@ describe('rounds and celebrations', () => {
     expect(s.reviewDays).toHaveLength(2);
     expect(s.localHours).toEqual([7, 20]);
     expect(s.languages.sort()).toEqual(['en', 'fr']);
-    expect(s.answerModes).toEqual(['learn', 'photo', 'test']);
+    expect(s.answerModes).toEqual(['learn', 'oral', 'photo', 'test']);
     const earned = g.earnedAchievements(s);
     expect(earned).toEqual(expect.arrayContaining(['early-bird', 'night-owl', 'multilingual', 'comeback']));
-    expect(earned).not.toContain('both-modes');
+    expect(earned).toContain('both-modes'); // oral + photo
   });
 
   it('counts a new oral mode via a mode column (tolerant hook)', async () => {

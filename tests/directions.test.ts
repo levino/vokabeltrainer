@@ -1,81 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import {
-  choicesFor,
-  type DirCard,
-  type Direction,
-  directionLabel,
-  directionParam,
-  DIRECTION_PARAM,
-  effectiveChoice,
-  INTRO_GAP,
-  mixDirections,
-  pickByShare,
-  pickLanguage,
-  ORAL_PRODUCTIVE_SHARE,
-  productiveShare,
-  receptiveSlots,
-  withIntros,
-} from '../src/lib/directions';
+import { type DirCard, type Direction, INTRO_GAP, mixDirections, pickLanguage, withIntros } from '../src/lib/directions';
 
 const card = (vocabId: string, direction: Direction, isNew = false): DirCard => ({ vocabId, direction, isNew });
 const dirs = (cs: DirCard[]) => cs.map((c) => `${c.vocabId}${c.direction === 'to_foreign' ? '>' : '<'}`);
 const share = (cs: DirCard[]) => cs.filter((c) => c.direction === 'to_foreign').length / cs.length;
 
-describe('direction choice', () => {
-  it('offers "Gemischt" only when the lists allow both directions', () => {
-    expect(choicesFor(new Set<Direction>(['to_native', 'to_foreign']))).toEqual(['mixed', 'to_foreign', 'to_native']);
-    expect(choicesFor(new Set<Direction>(['to_native']))).toEqual(['to_native']);
-  });
-
-  it('falls back to mixed when the wanted direction is not allowed', () => {
-    expect(effectiveChoice('to_foreign', new Set<Direction>(['to_native', 'to_foreign']))).toBe('to_foreign');
-    expect(effectiveChoice('to_foreign', new Set<Direction>(['to_native']))).toBe('mixed');
-    expect(effectiveChoice(null, new Set<Direction>(['to_native', 'to_foreign']))).toBe('mixed');
-  });
-
-  it('labels and query parameters', () => {
-    expect(directionLabel('mixed', 'Deutsch', 'Französisch')).toBe('Gemischt');
-    expect(directionLabel('to_foreign', 'Deutsch', 'Französisch')).toBe('Deutsch → Französisch');
-    expect(directionLabel('to_native', 'Deutsch', 'Französisch')).toBe('Französisch → Deutsch');
-    for (const c of ['mixed', 'to_foreign', 'to_native'] as const) expect(DIRECTION_PARAM[directionParam(c)]).toBe(c);
-  });
-
+describe('languages', () => {
   it('one language per round', () => {
     expect(pickLanguage(['fr', 'en'], 'en')).toBe('en');
     expect(pickLanguage(['fr', 'en'], 'la')).toBe('fr');
     expect(pickLanguage([], null)).toBeNull();
-  });
-});
-
-describe('productive share', () => {
-  it('is 100 % in written rounds and 70 % in oral rounds', () => {
-    expect(productiveShare('written')).toBe(1);
-    expect(productiveShare(null)).toBe(1);
-    expect(productiveShare('oral')).toBe(0.7);
-    expect(receptiveSlots(10, 1)).toBe(0);
-    expect(receptiveSlots(10, 0.7)).toBe(3);
-  });
-});
-
-describe('pickByShare', () => {
-  it('enforces the share at selection: excess receptive cards wait, interleaved, each queue in order', () => {
-    const cards = [...Array.from({ length: 20 }, (_, i) => card(`f${i}`, 'to_foreign')), ...Array.from({ length: 20 }, (_, i) => card(`n${i}`, 'to_native'))];
-    const out = pickByShare(cards, 10, ORAL_PRODUCTIVE_SHARE);
-    expect(out).toHaveLength(10);
-    expect(share(out)).toBeCloseTo(0.7, 5);
-    const f = out.filter((c) => c.direction === 'to_foreign').map((c) => c.vocabId);
-    expect(f).toEqual(f.slice().sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))));
-    // Interleaved, not blocked: a receptive card within the first five.
-    expect(out.slice(0, 5).some((c) => c.direction === 'to_native')).toBe(true);
-    // Written: no receptive card at all, even if only receptive ones are due.
-    expect(pickByShare(cards.filter((c) => c.direction === 'to_native'), 10, 1)).toHaveLength(0);
-  });
-
-  it('makes up missing receptive cards with productive ones, never the other way round', () => {
-    expect(pickByShare([card('a', 'to_native'), card('b', 'to_native'), card('c', 'to_foreign')], 3, 0.7)).toHaveLength(2);
-    expect(pickByShare([card('a', 'to_native'), card('c', 'to_foreign'), card('d', 'to_foreign'), card('e', 'to_foreign')], 3, 0.7)).toHaveLength(3);
-    // The kid chose foreign → native: all receptive.
-    expect(pickByShare([card('a', 'to_native'), card('b', 'to_native')], 2, 0)).toHaveLength(2);
   });
 });
 

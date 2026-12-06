@@ -38,68 +38,38 @@ describe('families', () => {
 });
 
 describe('vocabulary and sessions', () => {
-  it('builds sessions: due first, new words limited (in words), a new word met once before it is asked', async () => {
+  it('new words: met once, then multiple choice (German → foreign); known after 2 right MC answers', async () => {
     const { family } = await setup('learner');
-    const kid = await data.createKid(db, family.id, { name: 'Mia', daily_new_limit: 3, session_size: 10 });
+    const kid = await data.createKid(db, family.id, { name: 'Mia', session_size: 10 });
     const list = await data.createList(db, family.id, { name: 'Unit 1', foreign_lang: 'en' });
     const { added, skipped } = await data.addVocab(db, list, [
-      ...data.parseVocabLines('dog = der Hund\ncat ; die Katze\nhouse\tdas Haus\nto go - gehen'),
+      ...data.parseVocabLines('dog = der Hund\ncat ; die Katze\nhouse\tdas Haus\nto go - gehen\nbird = der Vogel\nfish = der Fisch'),
       { foreign: 'dog', native: 'der Hund' },
     ]);
-    expect(added).toHaveLength(4);
+    expect(added).toHaveLength(6);
     expect(skipped).toHaveLength(1);
     await data.assignList(db, kid, list, 'both');
 
     const t = Date.UTC(2026, 2, 2, 15);
-    const s1 = await data.buildSession(db, kid, t);
-    // 3 new words: each met once ("Kennenlernen", ungraded), then asked German → English.
-    const show = (cs: data.SessionCard[]) => cs.map((c) => `${c.prompt}|${c.direction}${c.intro ? '|intro' : ''}`);
-    expect(show(s1.cards)).toEqual([
-      'dog|to_native|intro',
-      'cat|to_native|intro',
-      'house|to_native|intro',
-      'der Hund|to_foreign',
-      'die Katze|to_foreign',
-      'das Haus|to_foreign',
-    ]);
-    expect(s1.cards[0]).toMatchObject({ answer: 'der Hund', promptLang: 'en', answerLang: 'de', isNew: true });
+    const mc = await data.buildPackage(db, kid, { mode: 'mc' }, t);
+    const asked = mc.cards.filter((c) => !c.intro);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.length).toBeLessThanOrEqual(5);
+    // Every question is German → English, with four options; every new word is met first.
+    expect(asked.every((c) => c.direction === 'to_foreign' && c.mc?.length === 4 && c.mc.includes(c.answer))).toBe(true);
+    for (const c of asked) expect(mc.cards.findIndex((x) => x.intro && x.vocabId === c.vocabId)).toBeLessThan(mc.cards.indexOf(c));
+    expect(mc.tasks).toBe(asked.length);
+    // Nothing known yet: no oral round, no test.
+    expect((await data.buildPackage(db, kid, { mode: 'oral' }, t)).cards).toEqual([]);
+    await expect(data.createTest(db, kid, { lang: 'en' }, t)).rejects.toThrow(data.UserError);
 
-    await data.recordReview(db, kid, { vocabId: added[0].id, direction: 'to_foreign', grade: 'good', mode: 'learn' }, t);
-    await data.recordReview(db, kid, { vocabId: added[1].id, direction: 'to_foreign', grade: 'again', mode: 'learn' }, t);
-    // No daily limit: the next round brings the words not introduced yet.
-    const s2 = await data.buildSession(db, kid, t + 1000);
-    expect(show(s2.cards).filter((x) => !x.includes('intro'))).toEqual(['das Haus|to_foreign', 'gehen|to_foreign']);
-
-    // Next day: both words met yesterday are due (their first real FSRS
-    // review; the answer on the day a word is met is only a learning step),
-    // the next words are new; written rounds ask nothing receptively.
-    const s3 = await data.buildSession(db, kid, t + DAY, { style: 'written' });
-    expect(s3.cards.filter((c) => !c.isNew).map((c) => c.prompt).sort()).toEqual(['der Hund', 'die Katze']);
-    expect(s3.cards.filter((c) => c.isNew && !c.intro).map((c) => `${c.prompt}|${c.direction}`)).toEqual(['das Haus|to_foreign', 'gehen|to_foreign']);
-    expect(s3.cards.every((c) => c.direction === 'to_foreign' || c.intro)).toBe(true);
-    // Oral: the listening direction of the known words may come in (at most 30 %).
-    const o3 = await data.buildSession(db, kid, t + DAY, { style: 'oral', size: 10 });
-    const receptive = o3.cards.filter((c) => c.direction === 'to_native' && !c.intro);
-    expect(receptive.length).toBeGreaterThan(0);
-    expect(receptive.length).toBeLessThanOrEqual(3);
-
-    const p = await data.kidProgress(db, kid, t + 1000);
-    expect(p.lists[0]).toMatchObject({ cards: 8, seen: 2, due: 0 });
-    expect(p.reviewsToday).toBe(2);
-    expect(p.hardest.map((h) => h.foreign_text)).toEqual(['cat']);
-  });
-
-  it('logs practice answers without moving the schedule', async () => {
-    const { family } = await setup('practice');
-    const kid = await data.createKid(db, family.id, { name: 'Ben' });
-    const list = await data.createList(db, family.id, { name: 'Tiere', foreign_lang: 'fr' });
-    const { added } = await data.addVocab(db, list, [{ foreign: 'le chien', native: 'der Hund' }]);
-    await data.assignList(db, kid, list, 'to_foreign');
-    await data.recordReview(db, kid, { vocabId: added[0].id, direction: 'to_foreign', grade: 'good', mode: 'practice' });
-    const s = await data.buildSession(db, kid);
-    // Still new; a list asked only native → foreign gets a receptive introduction first.
-    expect(s.cards.map((c) => [c.direction, !!c.intro])).toEqual([['to_native', true], ['to_foreign', false]]);
-    expect(s.cards[1]).toMatchObject({ prompt: 'der Hund', answer: 'le chien', isNew: true });
+    // Two right MC answers in a row → known (oral round asks it freely).
+    const w = asked[0].vocabId;
+    for (const dt of [1000, DAY]) await data.recordReview(db, kid, { vocabId: w, direction: 'to_foreign', grade: 'hard', mode: 'learn', style: 'mc' }, t + dt);
+    const oral = await data.buildPackage(db, kid, { mode: 'oral' }, t + DAY + 1000);
+    expect(oral.cards.map((c) => c.vocabId)).toEqual([w]);
+    expect(oral.cards[0]).toMatchObject({ direction: 'to_foreign', prompt: asked[0].prompt });
+    expect(oral.cards[0].mc).toBeFalsy();
   });
 
   it('keeps families apart', async () => {
@@ -123,9 +93,9 @@ describe('word levels', () => {
     expect(data.wordLevel(['new', 'new'])).toBe('new');
     expect(data.wordLevel(['secure'])).toBe('secure');
   });
-  it('estimates when all new words are "dran" (3 per to-do round, two a day)', () => {
+  it('estimates when all new words are "dran" (5 per multiple-choice round, one a day)', () => {
     const l = { active: true, levels: { new: 60, learning: 0, almost: 0, secure: 0 }, newCards: 120 } as data.ListProgress;
-    expect(data.newWordsPace([{ ...l, foreignLang: 'en' }])).toEqual({ newWords: 60, wordsPerDay: 6, days: 10 });
+    expect(data.newWordsPace([{ ...l, foreignLang: 'en' }])).toEqual({ newWords: 60, wordsPerDay: 5, days: 12 });
     expect(data.newWordsPace([{ ...l, active: false }])).toEqual({ newWords: 0, wordsPerDay: 0, days: 0 });
   });
 });

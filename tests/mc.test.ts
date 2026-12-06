@@ -58,11 +58,10 @@ const setup = async (words = 6) => {
 };
 const answer = (kid: data.Kid, vocabId: string, grade: 'again' | 'hard' | 'good', style: data.PracticeStyle, t: number, direction: data.Direction = 'to_foreign', mode: data.ReviewMode = 'learn') =>
   data.recordReview(db, kid, { vocabId, direction, grade, mode, style }, t);
-const isMc = async (kid: data.Kid, vocabId: string, direction: data.Direction = 'to_foreign') =>
-  (await data.mcCards(db, kid.id, [{ vocabId, direction }])).has(`${vocabId}|${direction}`);
+const isMc = async (kid: data.Kid, vocabId: string) => !(await data.knownWords(db, kid.id, [vocabId])).has(vocabId);
 
 describe('multiple choice for new words', () => {
-  it('stays MC until 2 right MC answers in a row, per word and direction', async () => {
+  it('stays MC until 2 right MC answers in a row (German → foreign)', async () => {
     const { kid, added } = await setup();
     const v = added[0].id;
     expect(MC_TO_GRADUATE).toBe(2);
@@ -78,21 +77,20 @@ describe('multiple choice for new words', () => {
     expect(await isMc(kid, v)).toBe(true);
     await answer(kid, v, 'hard', 'mc', T + DAY);
     expect(await isMc(kid, v)).toBe(false);
-    // The other direction is still MC.
-    expect(await isMc(kid, v, 'to_native')).toBe(true);
   });
 
   it('any free-recall answer means free recall', async () => {
     const { kid, added } = await setup();
     await answer(kid, added[1].id, 'again', 'written', T);
     expect(await isMc(kid, added[1].id)).toBe(false);
+    // An old answer in the other direction does not count.
     await answer(kid, added[2].id, 'good', 'oral', T, 'to_native');
-    expect(await isMc(kid, added[2].id, 'to_native')).toBe(false);
+    expect(await isMc(kid, added[2].id)).toBe(true);
   });
 
   it('a round asks new words as MC (list words as fallback, stored distractors when they fit)', async () => {
     const { kid, added } = await setup();
-    const first = await data.buildPackage(db, kid, { style: 'written' }, T);
+    const first = await data.buildPackage(db, kid, { mode: 'mc' }, T);
     const asked = first.cards.filter((c) => !c.intro);
     expect(asked.length).toBeGreaterThan(0);
     for (const c of asked) {
@@ -105,14 +103,15 @@ describe('multiple choice for new words', () => {
     expect(first.mcMissing.length).toBeGreaterThan(0);
     const v = added.find((a) => a.id === asked[0].vocabId)!;
     await data.saveDistractors(db, { id: v.id, foreign_text: 'the word' + (added.indexOf(v) + 1), native_text: 'das Wort' + (added.indexOf(v) + 1) }, { toForeign: ['the bird', 'the beard', 'the world'], toNative: ['der Vogel'] }, 'parent', T);
-    const again = await data.buildPackage(db, kid, { style: 'written' }, T + 1);
+    const again = await data.buildPackage(db, kid, { mode: 'mc' }, T + 1);
     const card = again.cards.find((c) => c.vocabId === v.id && !c.intro)!;
     expect([...card.mc!].sort()).toEqual([card.answer, 'the beard', 'the bird', 'the world'].sort());
     // Graduated cards are free recall.
     await answer(kid, v.id, 'hard', 'mc', T + 2);
     await answer(kid, v.id, 'hard', 'mc', T + 3);
-    const later = await data.buildPackage(db, kid, { style: 'written', size: 20 }, T + 5 * DAY);
-    expect(later.cards.find((c) => c.vocabId === v.id && c.direction === 'to_foreign')?.mc).toBeUndefined();
+    const later = await data.buildPackage(db, kid, { mode: 'oral', size: 20 }, T + 5 * DAY);
+    expect(later.cards.find((c) => c.vocabId === v.id)?.mc).toBeUndefined();
+    expect(later.cards.map((c) => c.vocabId)).toContain(v.id);
   });
 
   it('makes distractors in the queue job and marks words needing them', async () => {

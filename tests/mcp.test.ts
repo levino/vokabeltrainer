@@ -78,9 +78,9 @@ describe('mcp protocol', () => {
       ],
     });
     expect(add.text).toBe('2 Wörter zu „English Unit 3“ hinzugefügt.');
-    expect((await call('assign_list', { kid: 'mia', list: 'English Unit 3', direction: 'to_native' })).text).toContain('Mia lernt');
+    expect((await call('assign_list', { kid: 'mia', list: 'English Unit 3' })).text).toContain('Mia lernt');
     const overview = await call('overview');
-    expect(overview.text).toContain('lernt „English Unit 3“ (Fremdsprache → Deutsch)');
+    expect(overview.text).toContain('lernt „English Unit 3“');
     expect((await call('kid_progress', { kid: 'Mia' })).text).toContain('2 Wörter: Sitzt: 0, Fast sicher: 0, Wird geübt: 0, Noch nicht dran: 2');
   });
 
@@ -111,10 +111,9 @@ describe('mcp protocol', () => {
       list: 'Englisch 5a',
       tags: ['Seite 5'],
       words: ['pencil'],
-      direction: 'to_foreign',
     });
     expect(created.isError).toBe(false);
-    expect(created.text).toContain('3 Wörter aus „Englisch 5a“ (Deutsch → Fremdsprache)');
+    expect(created.text).toContain('3 Wörter aus „Englisch 5a“.');
     expect(created.text).toContain('Mia lernt „Englisch 5a“ sonst nicht');
     expect((await call('create_exam', { kid: 'Mia', name: 'X', date: 'nächsten Freitag', list: 'Englisch 5a' })).isError).toBe(true);
 

@@ -125,8 +125,9 @@ describe('parent forms: classes and assignments', () => {
     expect(r.redirect).toBe(back);
     expect(r.flash).toContain('übt jetzt „Tiere“');
     expect(await data.kidAssignments(db, kid.id)).toMatchObject([{ list_id: list.id, direction: 'to_foreign', active: 1 }]);
+    // Always German → foreign: an old form's direction is ignored.
     ok(await run(p, { action: 'assign', kid: kid.id, list: list.id, direction: 'both' }));
-    expect((await data.kidAssignments(db, kid.id))[0].direction).toBe('both');
+    expect((await data.kidAssignments(db, kid.id))[0].direction).toBe('to_foreign');
     expect(err(await run(p, { action: 'assign', kid: kid.id, list: list.id, direction: 'sideways' }))).toContain('Richtung');
 
     ok(await run(p, { action: 'pause', kid: kid.id, list: list.id, active: 'nein' }));
@@ -277,7 +278,7 @@ describe('parent forms: vocabulary tests', () => {
 
     const base = { action: 'exam.create', for: `kid:${kid.id}`, name: 'Farben', date: future(5), list: list.id };
     const r = ok(await run(p, { ...base, mode: 'tags', tags: ['Seite 6'] }));
-    expect(r.flash).toContain('2 Wörter aus „Unit 4“ (Deutsch → Fremdsprache)');
+    expect(r.flash).toContain('2 Wörter aus „Unit 4“.');
     expect(r.flash).toContain('Ben übt „Unit 4“ sonst nicht');
     const exam = await data.findExam(db, p.family.id, 'Farben');
     expect(exam).toMatchObject({ kid_id: kid.id, class_id: null });

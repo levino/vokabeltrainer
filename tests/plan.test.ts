@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { berlinDate, countdown, daysBetween, examCapDays, examDueAt, examIntroPace, examReadiness, examRoundKind, examWordsPerRound, isIsoDate, type ExamItemState } from '../src/lib/exam';
-import { endRepeatCount, type ExamCandidate, fillPackage, newWordBudget, parsePackageSize, pickExamWords, type RestCandidate, restWeight, roundCap, roundRobin, seededRand, weightedOrder } from '../src/lib/packages';
+import { berlinDate, countdown, daysBetween, examCapDays, examCoverage, examDueAt, examReadiness, examWordsPerRound, isIsoDate, type ExamItemState } from '../src/lib/exam';
+import { endRepeatCount, newWordBudget, parsePackageSize, pickKnownRound, pickMcRound, type RestCandidate, restWeight, roundCap, roundCounts, roundRobin, seededRand, weightedOrder, type WordCandidate } from '../src/lib/packages';
 import { allTodosDone, buildTodos, doneKey, type TodoLangInput } from '../src/lib/plan';
 import { DAY } from '../src/lib/srs';
 
@@ -26,8 +26,6 @@ describe('dates', () => {
 describe('packages', () => {
   type C = { id: string; vocabId: string; direction: 'to_native' | 'to_foreign' };
   const f = (id: string, vocabId = id): C => ({ id, vocabId, direction: 'to_foreign' });
-  const r = (id: string, vocabId = id): C => ({ id, vocabId, direction: 'to_native' });
-  const ids = (p: { cards: { card: C; kind: string }[] }) => p.cards.map((c) => `${c.kind}:${c.card.id}`);
   const rest = (id: string, lastGrade: 'again' | 'good' | null, mastery: number, lastSeenAt: number, card = f(id)): RestCandidate<C> => ({
     card,
     lastGrade,
@@ -59,34 +57,58 @@ describe('packages', () => {
     expect(endRepeatCount(2, true)).toBe(2);
   });
 
-  it('fills due first, then new words (two tasks each), then a weighted random pick of the other words', () => {
-    const now = 40 * DAY;
-    const o = {
-      due: [f('d1'), f('d2')],
-      fresh: [f('n1'), f('n2'), f('n3')],
-      rest: [rest('strong', 'good', 0.9, now - DAY), rest('wrong', 'again', 0.5, now - DAY), rest('old', 'good', 0.2, now - 20 * DAY), rest('newer', 'good', 0.2, now - DAY)],
-      n: 9,
-      extras: true,
-      share: 1,
-      newBudget: 2,
-      newCost: () => 2,
-      now,
-    };
-    const p = fillPackage(o);
-    expect(ids(p).slice(0, 4)).toEqual(['due:d1', 'due:d2', 'new:n1', 'new:n2']);
-    expect(p.cards.slice(4).every((c) => c.kind === 'extra')).toBe(true);
-    expect(p.cards).toHaveLength(7);
-    expect(p.extraRound).toBe(false);
-    // Deterministic for a seed; weak and long unseen words come more often.
-    expect(ids(fillPackage({ ...o, rng: seededRand('x') }))).toEqual(ids(fillPackage({ ...o, rng: seededRand('x') })));
-    const first: Record<string, number> = {};
-    for (let i = 0; i < 400; i++) {
-      const id = fillPackage({ ...o, n: 5, rng: seededRand(`s${i}`) }).cards.find((c) => c.kind === 'extra')!.card.id;
-      first[id] = (first[id] ?? 0) + 1;
-    }
-    expect(first.old).toBeGreaterThan(first.wrong);
-    expect(first.wrong).toBeGreaterThan(first.strong);
-    expect(first.newer).toBeGreaterThan(first.strong);
+  const w = (id: string, o: Partial<WordCandidate<C>> = {}): WordCandidate<C> => ({
+    card: f(id), vocabId: id, listId: 'l', isNew: false, known: true, due: false, dueAt: Infinity, examDays: null, secure: false,
+    lastGrade: 'good', mastery: 0.5, lastSeenAt: T - 3 * DAY, ...o,
+  });
+  const fresh = (id: string, o: Partial<WordCandidate<C>> = {}) => w(id, { isNew: true, known: false, lastGrade: null, lastSeenAt: null, mastery: 0, ...o });
+  const inMc = (id: string, o: Partial<WordCandidate<C>> = {}) => w(id, { known: false, lastGrade: 'hard', ...o });
+  const opts = { now: T, todayStart: T - 3600_000, rng: seededRand('t') };
+
+  it('a round counts with at least half of its tasks answered', () => {
+    expect(roundCounts(5, 10)).toBe(true);
+    expect(roundCounts(4, 10)).toBe(false);
+    expect(roundCounts(0, 0)).toBe(false);
+  });
+
+  it('known round (oral, test): only known words, due first, each once', () => {
+    const cands = [w('a'), w('b', { due: true, dueAt: T - DAY }), fresh('n'), inMc('m'), w('c', { due: true, dueAt: T - 2 * DAY })];
+    const out = pickKnownRound(cands, 10, opts).map((c) => c.vocabId);
+    expect(out.slice(0, 2)).toEqual(['c', 'b']);
+    expect(out.sort()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('known round: test words dominate the week before the test, until they sit', () => {
+    const cands = [...Array.from({ length: 20 }, (_, i) => w(`v${i}`)), ...Array.from({ length: 10 }, (_, i) => w(`t${i}`, { examDays: 3 })), w('ts', { examDays: 3, secure: true })];
+    const out = pickKnownRound(cands, 10, opts).map((c) => c.vocabId);
+    expect(out.filter((id) => id.startsWith('t')).length).toBe(examWordsPerRound(3, 10));
+    expect(out).not.toContain('ts');
+  });
+
+  it('multiple choice: planned test words, then up to 5 new words, MC-phase words, then known words as practice', () => {
+    const cands = [
+      ...Array.from({ length: 8 }, (_, i) => fresh(`n${i}`)),
+      fresh('t1', { examDays: 4 }),
+      fresh('t2', { examDays: 4 }),
+      inMc('m1'),
+      w('k1'),
+      w('k2'),
+    ];
+    const out = pickMcRound(cands, 10, { ...opts, introduce: ['t2'], newBudget: newWordBudget({ examSoon: false }) });
+    const ids = out.map((p) => p.cand.vocabId);
+    expect(ids[0]).toBe('t2');
+    expect(ids.filter((id) => id.startsWith('n'))).toEqual(['n0', 'n1', 'n2', 'n3', 'n4']);
+    expect(ids).toContain('m1');
+    expect(ids).toContain('t1');
+    expect(out.filter((p) => p.practice).map((p) => p.cand.vocabId).sort()).toEqual(['k1', 'k2']);
+    expect(ids).toHaveLength(10);
+    // Just before a test: no normal new words.
+    expect(pickMcRound(cands, 10, { ...opts, newBudget: newWordBudget({ examSoon: true }) }).some((p) => p.cand.vocabId.startsWith('n'))).toBe(false);
+  });
+
+  it('multiple choice: at most 10 new test words in a round', () => {
+    const cands = Array.from({ length: 25 }, (_, i) => fresh(`t${i}`, { examDays: 2 }));
+    expect(pickMcRound(cands, 20, { ...opts, newBudget: 5 })).toHaveLength(10);
   });
 
   it('weights the free pick by weakness and days since last seen', () => {
@@ -101,107 +123,6 @@ describe('packages', () => {
     expect(roundRobin(['b1', 'b2', 'b3', 'a1', 'a2', 'c1'], (x) => x[0])).toEqual(['b1', 'a1', 'c1', 'b2', 'a2', 'b3']);
   });
 
-  it('takes words seen today only when nothing else is left', () => {
-    const now = 40 * DAY;
-    const p = fillPackage({
-      due: [],
-      fresh: [],
-      rest: [rest('today', 'again', 0, now - 1000), rest('yday', 'good', 0.9, now - DAY)],
-      n: 1,
-      extras: true,
-      share: 1,
-      newBudget: 0,
-      todayStart: now - 3_600_000,
-      now,
-    });
-    expect(ids(p)).toEqual(['extra:yday']);
-  });
-
-  it('is a pure extra round when nothing is due or new', () => {
-    const p = fillPackage({ due: [], fresh: [], rest: [rest('a', 'good', 0.1, 1)], n: 10, extras: true, share: 1, newBudget: 3 });
-    expect(p).toEqual({ cards: [{ card: f('a'), kind: 'extra' }], extraRound: true });
-  });
-
-  it('keeps the normal round without extras and never more cards than tasks', () => {
-    const base = { due: [f('d1'), f('d2'), f('d3')], fresh: [f('n1')], rest: [rest('a', 'good', 0.1, 1)], n: 2, share: 1, newBudget: 3 };
-    expect(ids(fillPackage({ ...base, extras: false }))).toEqual(['due:d1', 'due:d2']);
-    expect(ids(fillPackage({ ...base, n: 4, extras: false, newCost: () => 2 }))).toEqual(['due:d1', 'due:d2', 'due:d3']);
-    expect(ids(fillPackage({ ...base, n: 5, extras: false, newCost: () => 2 }))).toEqual(['due:d1', 'due:d2', 'due:d3', 'new:n1']);
-  });
-
-  it('enforces the receptive share at selection: excess receptive due cards wait, also in extras', () => {
-    const due = [r('r1'), r('r2'), r('r3'), r('r4'), f('f1')];
-    const written = fillPackage({ due, fresh: [], rest: [rest('x', 'again', 0, 1, r('x')), rest('y', 'good', 0.5, 1)], n: 10, extras: true, share: 1, newBudget: 0 });
-    expect(ids(written)).toEqual(['due:f1', 'extra:y']);
-    const oral = fillPackage({ due, fresh: [], freshKnown: [r('k1')], rest: [], n: 10, extras: true, share: 0.7, newBudget: 0 });
-    expect(oral.cards.filter((c) => c.card.direction === 'to_native')).toHaveLength(3);
-  });
-
-  it('never repeats a word as extra; fills with more new words instead (or ends early)', () => {
-    const p = fillPackage({
-      due: [],
-      fresh: [f('n1'), f('n2'), f('n3'), f('n4')],
-      freshKnown: [f('a>', 'a'), f('b>', 'b'), f('c>', 'c')],
-      rest: [rest('a<', 'again', 0, 1, r('a<', 'a')), rest('b<', 'good', 0.1, 1, r('b<', 'b')), rest('c<', 'good', 0.1, 1, r('c<', 'c'))],
-      n: 10,
-      extras: true,
-      share: 1,
-      newBudget: 2,
-      newCost: () => 2,
-      overflowNew: true,
-    });
-    // 3 known words + 2 new words (budget) + 1 more new word instead of the same words as extras.
-    expect(ids(p)).toEqual(['new:a>', 'new:b>', 'new:c>', 'new:n1', 'new:n2', 'new:n3']);
-    const words = p.cards.map((c) => c.card.vocabId);
-    expect(new Set(words).size).toBe(words.length);
-  });
-
-  it('limits new words per round only (no daily limit): 3, 4 when the kid asks for more, none just before a test', () => {
-    expect(newWordBudget({})).toBe(3);
-    expect(newWordBudget({ more: true })).toBe(4);
-    expect(newWordBudget({ examSoon: true })).toBe(0);
-    expect(newWordBudget({ examSoon: true, more: true })).toBe(0);
-  });
-
-  it('front-loads test words: all introduced 3 days before the test, faster when added late', () => {
-    expect(examIntroPace(0, 10)).toBe(0);
-    expect(examIntroPace(14, 10)).toBe(1); // 2 a day over 7 days, 1 per round
-    expect(examIntroPace(20, 5)).toBe(5); // 10 a day over 2 days
-    expect(examIntroPace(8, 3)).toBe(4); // already at the deadline: all now
-    expect(examIntroPace(8, 1, 1)).toBe(8);
-  });
-
-  it('picks test words due → new → the others (seen today last), once each, within the tasks', () => {
-    const now = 30 * DAY;
-    const c = (id: string, o: Partial<ExamCandidate<string>>): ExamCandidate<string> => ({
-      card: id, due: false, dueAt: Infinity, isNew: false, lastSeenAt: now - 2 * DAY, lastGrade: 'good', mastery: 0.2, cost: 1, ...o,
-    });
-    const cands = [
-      c('old', { lastSeenAt: now - 5 * DAY }),
-      c('recent', { lastSeenAt: now - 1000 }),
-      c('new1', { isNew: true, lastSeenAt: null, lastGrade: null, cost: 2 }),
-      c('due2', { due: true, dueAt: 20 }),
-      c('due1', { due: true, dueAt: 10 }),
-      c('new2', { isNew: true, lastSeenAt: null, lastGrade: null, cost: 2 }),
-    ];
-    const o = { now, todayStart: now - 3_600_000 };
-    expect(pickExamWords(cands, 5, 10, 0, o).map((x) => x.card)).toEqual(['due1', 'due2', 'new1', 'new2', 'old']);
-    expect(pickExamWords(cands, 5, 5, 0, o).map((x) => x.card)).toEqual(['due1', 'due2', 'new1', 'old']);
-    expect(pickExamWords(cands, 6, 20, 0, o).map((x) => x.card)).toEqual(['due1', 'due2', 'new1', 'new2', 'old', 'recent']);
-    expect(pickExamWords(cands, 2, 10).map((x) => x.card)).toEqual(['due1', 'due2']);
-    // Front-loading: new words first.
-    expect(pickExamWords(cands, 3, 10, 2).map((x) => x.card)).toEqual(['new1', 'new2', 'due1']);
-  });
-
-  it('mixes test words by days left (Testmischung)', () => {
-    expect([30, 8, 7, 4, 3, 2, 1].map((d) => examWordsPerRound(d, 10))).toEqual([2, 2, 5, 5, 6, 6, 7]);
-    expect(examWordsPerRound(5, 20)).toBe(10);
-    expect(examWordsPerRound(0, 10)).toBe(Infinity);
-    expect(examRoundKind(1, 'written')).toBe('probe');
-    expect(examRoundKind(1, 'oral')).toBe('mix');
-    expect(examRoundKind(0, 'oral')).toBe('warmup');
-    expect(examRoundKind(5, 'written')).toBe('mix');
-  });
 });
 
 describe('exam scheduling', () => {
@@ -293,88 +214,60 @@ describe('exam readiness', () => {
   });
 });
 
+describe('exam words per round and coverage', () => {
+  it('test words dominate in the 7 days before the test', () => {
+    expect(examWordsPerRound(10, 10)).toBe(2);
+    expect(examWordsPerRound(5, 10)).toBe(6);
+    expect(examWordsPerRound(2, 10)).toBe(7);
+    expect(examWordsPerRound(1, 10)).toBe(8);
+    expect(examWordsPerRound(-1, 10)).toBe(0);
+  });
+  it('warns when the new test words cannot be introduced in time (10 a day, done 3 days before)', () => {
+    expect(examCoverage(12, 6).fits).toBe(true);
+    expect(examCoverage(40, 5).fits).toBe(false);
+    expect(examCoverage(0, 1).fits).toBe(true);
+  });
+});
+
 describe('today\'s to-dos', () => {
   const lang = (code: string, o: Partial<TodoLangInput> = {}): TodoLangInput => ({
     lang: code,
     name: code === 'fr' ? 'Französisch' : code === 'en' ? 'Englisch' : code,
-    cards: 10,
+    words: 20,
+    known: 10,
     due: 0,
-    fresh: 5,
+    mcOpen: 5,
     lastPracticedAt: T - DAY,
     ...o,
   });
-  const none = new Set<string>();
 
-  it('asks for every language in both styles, exam languages first and marked', () => {
-    const items = buildTodos({
-      langs: [lang('fr'), lang('en', { due: 3 })],
-      exams: [{ id: 'e1', name: 'Unit 3', date: '2026-12-11', daysLeft: 5, langs: ['en'] }],
-      done: none,
-      sessionSize: 20,
-      t: T,
-    });
-    expect(items[0].hint).toBe('10 Testwörter + 10 aus deinem Wortschatz');
-    expect(items.map((i) => [i.title, i.tag, i.params])).toEqual([
-      ['Englisch mündlich', 'Test am Freitag!', { lang: 'en', modus: 'muendlich', exam: 'e1', n: 20 }],
-      ['Englisch schriftlich', 'Test am Freitag!', { lang: 'en', modus: 'schriftlich', exam: 'e1', n: 20 }],
-      ['Französisch mündlich', null, { lang: 'fr', modus: 'muendlich', n: 20 }],
-      ['Französisch schriftlich', null, { lang: 'fr', modus: 'schriftlich', n: 20 }],
-    ]);
-    expect(items.map((i) => i.key)).toEqual(['en:oral', 'en:written', 'fr:oral', 'fr:written']);
+  it('per language: a written test, an oral round and – with new words – a multiple-choice round', () => {
+    const items = buildTodos({ langs: [lang('fr'), lang('en', { mcOpen: 0 })], exams: [], t: T });
+    expect(items.map((i) => i.key)).toEqual(['fr:written', 'fr:oral', 'fr:mc', 'en:written', 'en:oral']);
+    expect(items.find((i) => i.key === 'fr:written')?.path).toBe('test?lang=fr');
+    expect(items.find((i) => i.key === 'fr:oral')?.path).toBe('lernen?lang=fr&modus=muendlich');
   });
 
-  it('counts a language with several lists once (one input per language)', () => {
-    const items = buildTodos({ langs: [lang('fr', { cards: 40 })], exams: [], done: none, sessionSize: 20, t: T });
-    expect(items).toHaveLength(2);
+  it('no test with fewer than 5 known words, no oral round without known words or recogniser', () => {
+    expect(buildTodos({ langs: [lang('fr', { known: 4 })], exams: [], t: T }).map((i) => i.style)).toEqual(['oral', 'mc']);
+    expect(buildTodos({ langs: [lang('fr', { known: 0 })], exams: [], t: T }).map((i) => i.style)).toEqual(['mc']);
+    expect(buildTodos({ langs: [lang('la')], exams: [], t: T, oralLang: (l) => l !== 'la' }).map((i) => i.style)).toEqual(['written', 'mc']);
   });
 
-  it('checks an item off when a round in that language and style was finished today, and moves it down', () => {
-    const items = buildTodos({ langs: [lang('fr'), lang('en')], exams: [], done: new Set([doneKey('fr', 'oral')]), sessionSize: 20, t: T });
-    expect(items.map((i) => `${i.key}:${i.done}`)).toEqual(['fr:written:false', 'en:oral:false', 'en:written:false', 'fr:oral:true']);
-    expect(allTodosDone(items.map((i) => i.key), new Set(['fr:oral', 'fr:written', 'en:oral']))).toBe(false);
-    expect(allTodosDone(items.map((i) => i.key), new Set(['fr:oral', 'fr:written', 'en:oral', 'en:written']))).toBe(true);
+  it('exam languages first and marked; on the test day the to-dos are optional', () => {
+    const exam = { id: 'e', name: 'Unit 3', date: '2026-12-11', daysLeft: 5, langs: ['en'] };
+    const items = buildTodos({ langs: [lang('fr'), lang('en')], exams: [exam], t: T });
+    expect(items[0]).toMatchObject({ lang: 'en', tag: 'Test am Freitag!' });
+    const testDay = buildTodos({ langs: [lang('fr'), lang('en')], exams: [{ ...exam, date: '2026-12-06', daysLeft: 0 }], t: T });
+    expect(testDay.filter((i) => i.lang === 'en').every((i) => i.optional)).toBe(true);
+    expect(testDay.filter((i) => i.lang === 'fr').some((i) => i.optional)).toBe(false);
+  });
+
+  it('checks items off and moves them down; the day is done when every required item is', () => {
+    const items = buildTodos({ langs: [lang('fr')], exams: [], t: T, done: new Set([doneKey('fr', 'written')]) });
+    expect(items.map((i) => [i.key, i.done])).toEqual([['fr:oral', false], ['fr:mc', false], ['fr:written', true]]);
+    expect(allTodosDone(['fr:written', 'fr:oral'], new Set(['fr:written']))).toBe(false);
+    expect(allTodosDone(['fr:written'], new Set(['fr:written']))).toBe(true);
     expect(allTodosDone([], new Set())).toBe(false);
-  });
-
-  it('asks only for written rounds without speech recognition', () => {
-    const items = buildTodos({ langs: [lang('fr')], exams: [], done: none, sessionSize: 20, t: T, oral: false });
-    expect(items.map((i) => i.title)).toEqual(['Französisch schriftlich']);
-  });
-
-  it('never piles up: a long break shows one round per style and a friendly nudge', () => {
-    const items = buildTodos({ langs: [lang('fr', { due: 80, lastPracticedAt: T - 5 * DAY })], exams: [], done: none, sessionSize: 20, t: T });
-    expect(items).toHaveLength(2);
-    expect(items[0].hint).toBe('Seit 5 Tagen nicht geübt – heute wieder dran?');
-    expect(items[0].params.n).toBe(20);
-    expect(JSON.stringify(items)).not.toContain('80');
-  });
-
-  it('skips empty languages, adds languages only an exam brings in, ignores past exams', () => {
-    const items = buildTodos({
-      langs: [lang('fr', { due: 2 }), lang('es', { cards: 0 })],
-      exams: [
-        { id: 'e2', name: 'Latein-Test', date: '2026-12-07', daysLeft: 1, langs: ['la'] },
-        { id: 'old', name: 'vorbei', date: '2026-12-01', daysLeft: -5, langs: ['fr'] },
-      ],
-      done: none,
-      sessionSize: 10,
-      t: T,
-      oral: false,
-    });
-    expect(items.map((i) => i.key)).toEqual(['la:written', 'fr:written']);
-    expect(items[0]).toMatchObject({ tag: 'Test morgen!', title: 'Latein: Probetest auf Papier', examKind: 'probe', params: { exam: 'e2', n: 10 } });
-    expect(items[1]).toMatchObject({ tag: null, hint: '2 Wörter warten auf dich.' });
-  });
-
-  it('on the test day the to-dos count as done; the warm-up is optional', () => {
-    const items = buildTodos({
-      langs: [lang('en')],
-      exams: [{ id: 'e1', name: 'Unit 3', date: '2026-12-06', daysLeft: 0, langs: ['en'] }],
-      done: none,
-      sessionSize: 10,
-      t: T,
-    });
-    expect(items.every((i) => i.done && i.examKind === 'warmup')).toBe(true);
-    expect(items[0].title).toBe('Englisch mündlich: Aufwärmen');
   });
 });

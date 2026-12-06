@@ -40,7 +40,7 @@ const setup = async (lists: { name: string; words: number; tagFirst?: number }[]
 /** Learns every word well: met on day 0, then right on days 1, 4 and 15. */
 const learnAll = async (kid: data.Kid, ids: string[]) => {
   for (const d of [0, 1, 4, 15])
-    for (const [i, id] of ids.entries()) await data.recordReview(db, kid, { vocabId: id, direction: 'to_foreign', grade: 'good', mode: 'learn' }, T0 + d * DAY + i * 1000);
+    for (const [i, id] of ids.entries()) await data.recordReview(db, kid, { vocabId: id, direction: 'to_foreign', grade: 'good', mode: 'learn', style: 'oral' }, T0 + d * DAY + i * 1000);
 };
 
 /** Answers a round: first answers graded, "Kennenlernen" cards as practice. Cards
@@ -49,7 +49,7 @@ const learnAll = async (kid: data.Kid, ids: string[]) => {
 const play = async (kid: data.Kid, cards: data.SessionCard[], t: number) => {
   for (const [i, c] of cards.entries()) {
     const mode = c.intro ? 'practice' : c.extra ? 'extra' : 'learn';
-    await data.recordReview(db, kid, { vocabId: c.vocabId, direction: c.direction, grade: 'good', mode, style: 'written' }, t + i * 10_000);
+    await data.recordReview(db, kid, { vocabId: c.vocabId, direction: c.direction, grade: 'good', mode: c.practice ? 'practice' : mode, style: c.mc ? 'mc' : 'oral' }, t + i * 10_000);
   }
 };
 
@@ -65,9 +65,7 @@ describe('free practice brings other words every round (audit §1.1)', () => {
     for (let d = 16; d < 19; d++)
       for (const h of [0, 3]) {
         const t = T0 + d * DAY + h * 3_600_000;
-        const pkg = await data.buildPackage(db, kid, { size: 10, lang: 'en', style: 'written' }, t);
-        expect(pkg.dueTotal).toBe(0);
-        expect(pkg.newAvailable).toBe(0);
+        const pkg = await data.buildPackage(db, kid, { size: 10, lang: 'en', mode: 'oral' }, t);
         const words = asked(pkg.cards);
         expect(words).toHaveLength(10);
         expect(new Set(words).size).toBe(words.length); // never the same word twice in a round
@@ -84,7 +82,7 @@ describe('free practice brings other words every round (audit §1.1)', () => {
     expect(rows.results.every((r) => r.reps > 4 && r.last_seen_at >= T0 + 16 * DAY)).toBe(true);
   });
 
-  it('a test: all 10 test words come within 6 rounds (3 days, oral and written)', async () => {
+  it('a test: all 10 test words come within 6 oral rounds (3 days)', async () => {
     const { family, kid, lists } = await setup([{ name: 'b', words: 30, tagFirst: 10 }]);
     const ids = lists[0].added.map((v) => v.id);
     await learnAll(kid, ids);
@@ -94,10 +92,10 @@ describe('free practice brings other words every round (audit §1.1)', () => {
     const { exam } = await data.createExam(db, family.id, kid, { name: 'Unit', date, list: lists[0].list.id, tags: ['Test'] }, start);
     const seen = new Set<string>();
     for (let d = 0; d < 3; d++)
-      for (const style of ['oral', 'written'] as const) {
-        const t = start + d * DAY + (style === 'oral' ? 0 : 3 * 3_600_000);
-        const pkg = await data.buildPackage(db, kid, { size: 10, lang: 'en', style, examId: exam.id }, t);
-        expect(pkg.examKind).toBe('mix');
+      for (const h of [0, 3]) {
+        const t = start + d * DAY + h * 3_600_000;
+        const pkg = await data.buildPackage(db, kid, { size: 10, lang: 'en', mode: 'oral' }, t);
+        expect(pkg.exam?.id).toBe(exam.id);
         const words = asked(pkg.cards);
         expect(new Set(words).size).toBe(words.length);
         words.filter((w) => testIds.has(w)).forEach((w) => seen.add(w));
@@ -110,8 +108,8 @@ describe('free practice brings other words every round (audit §1.1)', () => {
     const { kid, lists } = await setup([{ name: 'd', words: 15 }]);
     await learnAll(kid, lists[0].added.map((v) => v.id));
     const t = T0 + 16 * DAY;
-    const a = await data.buildPackage(db, kid, { size: 10, lang: 'en', style: 'written' }, t);
-    const b = await data.buildPackage(db, kid, { size: 10, lang: 'en', style: 'written' }, t);
+    const a = await data.buildPackage(db, kid, { size: 10, lang: 'en', mode: 'oral' }, t);
+    const b = await data.buildPackage(db, kid, { size: 10, lang: 'en', mode: 'oral' }, t);
     expect(asked(a.cards)).toEqual(asked(b.cards));
   });
 });
@@ -119,14 +117,14 @@ describe('free practice brings other words every round (audit §1.1)', () => {
 describe('new words from all lists (audit §1.2)', () => {
   it('takes new words round-robin from the lists, the newest assigned list first', async () => {
     const { kid, lists } = await setup([{ name: 'old', words: 100 }, { name: 'unit', words: 10 }]);
-    const pkg = await data.buildPackage(db, kid, { lang: 'en', style: 'written' }, T0);
-    expect(asked(pkg.cards).map((id) => (lists[1].added.some((v) => v.id === id) ? 'unit' : 'old'))).toEqual(['unit', 'old', 'unit']);
+    const pkg = await data.buildPackage(db, kid, { lang: 'en', mode: 'mc' }, T0);
+    expect(pkg.cards.filter((c) => c.intro).map((c) => (lists[1].added.some((v) => v.id === c.vocabId) ? 'unit' : 'old'))).toEqual(['unit', 'old', 'unit', 'old', 'unit']);
     // After a week of to-dos both lists are well under way.
     const seen = new Set<string>();
     for (let d = 0; d < 7; d++)
       for (const h of [0, 2]) {
         const t = T0 + d * DAY + h * 3_600_000;
-        const p = await data.buildPackage(db, kid, { size: 10, lang: 'en', style: 'written' }, t);
+        const p = await data.buildPackage(db, kid, { size: 10, lang: 'en', mode: 'mc' }, t);
         asked(p.cards).forEach((w) => seen.add(w));
         await play(kid, p.cards, t);
       }

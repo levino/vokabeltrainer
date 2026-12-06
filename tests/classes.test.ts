@@ -80,7 +80,7 @@ describe('class lists: ownership and visibility', () => {
     const kidB = await data.createKid(db, b.family.id, { name: 'Ben' });
     await data.assignList(db, kidA, list, 'to_native');
     await data.assignList(db, kidB, await data.findList(db, b.family.id, list.id), 'to_native');
-    await data.recordReview(db, kidB, { vocabId: added[0].id, direction: 'to_native', grade: 'good', mode: 'learn' });
+    await data.recordReview(db, kidB, { vocabId: added[0].id, direction: 'to_foreign', grade: 'good', mode: 'learn' });
 
     expect((await data.kidProgress(db, kidB)).lists[0]).toMatchObject({ seen: 1 });
     expect((await data.kidProgress(db, kidA)).lists[0]).toMatchObject({ seen: 0 });
@@ -94,7 +94,7 @@ describe('class lists: ownership and visibility', () => {
     const { added } = await data.addVocab(db, list, [{ foreign: 'tree', native: 'Baum' }]);
     const kid = await data.createKid(db, a.family.id, { name: 'Ida' });
     await data.assignList(db, kid, list, 'to_native');
-    await data.recordReview(db, kid, { vocabId: added[0].id, direction: 'to_native', grade: 'good', mode: 'learn' });
+    await data.recordReview(db, kid, { vocabId: added[0].id, direction: 'to_foreign', grade: 'good', mode: 'learn' });
 
     await expect(cls.shareList(db, b.family.id, list, await cls.findClass(db, b.family.id, c.id))).rejects.toThrow(data.UserError);
     await cls.shareList(db, a.family.id, list, c);
@@ -172,7 +172,7 @@ describe('class lists: ownership and visibility', () => {
     expect(await names(ben)).toEqual([]);
     expect((await data.kidExams(db, ben, { t, includeHidden: true })).map((e) => [e.exam.name, e.hidden])).toEqual([['Unit 4 Test', true]]);
     expect(await names(mia)).toEqual(['Unit 4 Test']);
-    expect((await data.buildPackage(db, ben, {}, t)).exam ?? null).toBeNull();
+    expect((await data.buildPackage(db, ben, { mode: 'mc' }, t)).exam ?? null).toBeNull();
     await data.setExamHidden(db, ben, exam, false);
     expect(await names(ben)).toEqual(['Unit 4 Test']);
 
@@ -191,7 +191,7 @@ describe('class lists: ownership and visibility', () => {
     expect((await data.updateExam(db, a.family.id, exam, { name: 'Unit 4 Vokabeltest' })).exam.name).toBe('Unit 4 Vokabeltest');
 
     // The kid's round for the exam works through the class.
-    const pkg = await data.buildPackage(db, ben, { examId: exam.id }, t);
+    const pkg = await data.buildPackage(db, ben, { mode: 'mc' }, t);
     expect(pkg.exam?.id).toBe(exam.id);
     await data.deleteExam(db, exam, a.family.id);
     expect(await names(ben)).toEqual([]);

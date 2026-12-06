@@ -116,8 +116,8 @@ describe('verb practice for kids', () => {
     const progress = await data.kidProgress(db, kid, t);
     expect(progress.hardest).toEqual([]);
     expect(progress.reviewsToday).toBe(0);
-    const vocabRound = await data.buildPackage(db, kid, {}, t);
-    expect(vocabRound.newToday).toBe(0);
+    const vocabRound = await data.buildPackage(db, kid, { mode: 'mc' }, t);
+    expect(vocabRound.cards.filter((c) => c.intro).length).toBeGreaterThan(0);
 
     // Same day: être started today (1 of 2 new pairs), only avoir may still be new.
     const again = await buildConjRound(db, kid, { t: t + 60_000 });
