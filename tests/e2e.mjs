@@ -166,7 +166,7 @@ await page.waitForFunction(() => localStorage.getItem('vt-outbox') === '[]', nul
 assert(true, 'all answers and the finished round were sent to the server');
 // Regression: the answers of a normal round reach the schedule (mode learn → card_state).
 const afterRound = await call('kid_progress', { kid: kidName });
-assert(afterRound.includes('4 Karten: 0 sicher, 0 fast sicher, 4 am Lernen, 0 neu'), `answers created FSRS card states (${afterRound.split('\n').find((l) => l.includes('Karten:'))})`);
+assert(/Wörter: Sitzt: 0, Fast sicher: 0, Wird geübt: [1-9]\d*, Noch nicht dran: 0/.test(afterRound), `answers created FSRS card states (${afterRound.split('\n').find((l) => l.includes('Wird geübt:'))})`);
 assert(afterRound.includes('Heute zu tun: 1 von 2 erledigt') && afterRound.includes('✅ Englisch schriftlich'), 'MCP progress shows the written to-do as done');
 
 await page.click('#done a:has-text("Fertig")');

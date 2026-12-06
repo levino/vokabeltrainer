@@ -9,7 +9,7 @@ import { choicesFor, type Direction, directionLabel, directionParam } from '../.
 import { countdown } from '../../../lib/exam';
 import { PACKAGE_SIZES } from '../../../lib/packages';
 import { STYLE_ICON, STYLE_PARAM } from '../../../lib/plan';
-import { LEVEL_LABEL, LEVELS } from '../../../lib/srs';
+import { levelSummary } from '../../../lib/srs';
 
 const family = Astro.locals.family!;
 let kid: Kid;
@@ -85,8 +85,8 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
           <strong class="big">📅 {countdown(exam.date, daysLeft)}</strong>
           <span class="pill">{exam.name}</span>
         </div>
-        <div class="small muted">{r.total} Wörter · {r.secure} sitzen sicher{r.almost > 0 && ` · ${r.almost} fast sicher`}</div>
-        <div class="bar exambar" title={`${r.secure} sicher, ${r.almost} fast sicher, ${r.shaky} am Lernen, ${r.unseen} neu`}>
+        <div class="small muted">{r.total} Wörter · {r.secure} {r.secure === 1 ? 'sitzt' : 'sitzen'}{r.almost > 0 && ` · ${r.almost} fast sicher`}</div>
+        <div class="bar exambar" title={levelSummary({ secure: r.secure, almost: r.almost, learning: r.shaky, new: r.unseen })}>
           <span style={`width:${pct(r.secure, r.total)}%; background: var(--good)`}></span>
           <span style={`width:${pct(r.almost, r.total)}%; background: #86efac`}></span>
           <span style={`width:${pct(r.shaky, r.total)}%; background: #fcd34d`}></span>
@@ -161,10 +161,10 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
             <strong>{l.name}</strong>
             <span class="pill">{languageName(l.foreignLang)}</span>
           </div>
-          <div class="bar" title={LEVELS.map((k) => `${l.levels[k]} ${LEVEL_LABEL[k]}`).join(', ')}>
-            {(['secure', 'almost', 'learning'] as const).map((k) => <span style={`width:${pct(l.levels[k], l.cards)}%; background: ${LEVEL_COLOR[k]}`}></span>)}
+          <div class="bar" title={levelSummary(l.levels)}>
+            {(['secure', 'almost', 'learning'] as const).map((k) => <span style={`width:${pct(l.levels[k], l.words)}%; background: ${LEVEL_COLOR[k]}`}></span>)}
           </div>
-          <div class="small muted">{l.levels.secure} sicher · {l.levels.almost} fast sicher · {l.levels.learning} am Lernen · {l.levels.new} neu{!l.active && ' · pausiert'}</div>
+          <div class="small muted">{l.words} Wörter · {levelSummary(l.levels)}{!l.active && ' · pausiert'}</div>
         </div>
       ))}
     </div>

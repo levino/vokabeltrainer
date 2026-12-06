@@ -1,0 +1,41 @@
+---
+/** Parent area: "is the kid on track?" at a glance – a traffic light per day
+ * for the last 14 days, one status line and the next Vokabeltest
+ * (gamification/status.ts). */
+import type { KidOverview } from '../lib/gamification';
+
+interface Props {
+  o: KidOverview;
+}
+const { o } = Astro.props;
+const TITLE = { green: 'alles geschafft', yellow: 'etwas geübt', red: 'nicht geübt', open: 'heute noch offen', none: '' } as const;
+const fmt = new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric', timeZone: 'UTC' });
+---
+<div class="kstatus">
+  <p class="line"><span class:list={['light', o.status.level]} aria-hidden="true"></span><strong>{o.status.label}</strong> <span class="small muted">{o.status.detail}</span></p>
+  <ol class="strip" aria-label="Letzte 14 Tage">
+    {o.days.map((d) => (
+      <li class:list={['cell', d.light, { today: d.today }]} title={`${fmt.format(d.day * 86400000)}${TITLE[d.light] ? `: ${TITLE[d.light]}` : ''}`}>
+        <span class="sr">{fmt.format(d.day * 86400000)}: {TITLE[d.light] || 'noch nicht dabei'}</span>
+      </li>
+    ))}
+  </ol>
+  <p class="small muted legend"><span>vor 2 Wochen</span><span>heute</span></p>
+  {o.exam && <p class="line"><span class:list={['light', o.exam.light]} aria-hidden="true"></span>{o.exam.text}</p>}
+</div>
+<style>
+  .kstatus { display: grid; gap: 0.45rem; min-width: 0; }
+  .line { margin: 0; display: flex; align-items: baseline; gap: 0.45rem; flex-wrap: wrap; }
+  .light { width: 0.8rem; height: 0.8rem; border-radius: 50%; flex: none; align-self: center; background: #d1d5db; }
+  .strip { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 3px; max-width: 28rem; }
+  .cell { aspect-ratio: 1; border-radius: 6px; background: #f3f4f6; }
+  .legend { margin: -0.2rem 0 0; display: flex; justify-content: space-between; font-size: 0.75rem; max-width: 28rem; }
+  .green { background: #22c55e; }
+  .yellow { background: #facc15; }
+  .red { background: #f87171; }
+  .new { background: #d1d5db; }
+  .cell.open { background: white; border: 2px dashed #d1d5db; }
+  .cell.none { background: #f3f4f6; }
+  .cell.today { outline: 2px solid var(--ink); outline-offset: 1px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+</style>

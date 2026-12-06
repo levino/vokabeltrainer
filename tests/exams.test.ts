@@ -52,7 +52,8 @@ describe('a fresh kid learns', () => {
     expect(rows).toHaveLength(3);
     expect(rows.every((r) => r.algorithm === 'fsrs' && r.due_at > T)).toBe(true);
     const p = await data.kidProgress(db, kid, T);
-    expect(p.lists[0].levels).toMatchObject({ learning: 3, new: 23 });
+    // 13 words both ways: counted per word (3 cards answered → 3 words started).
+    expect(p.lists[0]).toMatchObject({ words: 13, cards: 26, newCards: 23, levels: { learning: 3, new: 10 } });
     expect(list.id).toBe(p.lists[0].listId);
   });
 });
@@ -303,8 +304,8 @@ describe('migrations 0005–0008 on a database at 0001–0002 (production)', () 
     for (const stmt of sql.split(';').map((s) => s.trim()).filter(Boolean)) await db.prepare(stmt).run();
     const mia = await data.findKid(db, 'demo-family', 'Mia');
     const p = await data.kidProgress(db, mia);
-    expect(p.lists[0].seen).toBe(12);
-    expect(p.lists[0].levels.new).toBe(18);
+    expect(p.lists[0].seen).toBe(8);
+    expect(p.lists[0].levels.new).toBe(p.lists[0].words - 8);
     expect(p.lists[0].levels.secure + p.lists[0].levels.almost).toBeGreaterThan(0);
   });
 });

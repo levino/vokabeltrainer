@@ -2,7 +2,7 @@ import { fsrs, type FsrsState, levelOf } from './fsrs';
 import type { Grade } from './types';
 
 export * from './types';
-export { FSRS_DESCRIPTION, FSRS_LABEL, type FsrsState, LEVEL_LABEL, LEVELS, type Level, levelOf, recallAt, retrievability } from './fsrs';
+export { FSRS_DESCRIPTION, FSRS_LABEL, type FsrsState, LEVEL_LABEL, LEVELS, type Level, levelOf, levelSummary, recallAt, retrievability } from './fsrs';
 
 /** Everything is scheduled with FSRS. card_state.algorithm is always 'fsrs';
  * a stored state of anything else (older data) starts fresh. */

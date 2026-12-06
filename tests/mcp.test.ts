@@ -79,7 +79,7 @@ describe('mcp protocol', () => {
     expect((await call('assign_list', { kid: 'mia', list: 'English Unit 3', direction: 'to_native' })).text).toContain('Mia lernt');
     const overview = await call('overview');
     expect(overview.text).toContain('lernt „English Unit 3“ (Fremdsprache → Deutsch)');
-    expect((await call('kid_progress', { kid: 'Mia' })).text).toContain('2 Karten: 0 sicher, 0 fast sicher, 0 am Lernen, 2 neu');
+    expect((await call('kid_progress', { kid: 'Mia' })).text).toContain('2 Wörter: Sitzt: 0, Fast sicher: 0, Wird geübt: 0, Noch nicht dran: 2');
   });
 
   it('tags words and manages exams', async () => {
@@ -118,7 +118,7 @@ describe('mcp protocol', () => {
 
     const listed = await call('list_exams', { kid: 'Mia', show_words: true });
     expect(listed.text).toContain('„Test Seite 5“');
-    expect(listed.text).toContain('3 Wörter aus „Englisch 5a“ · 0 sicher, 0 fast sicher, 0 am Lernen, 3 neu');
+    expect(listed.text).toContain('3 Wörter aus „Englisch 5a“ · Sitzt: 0, Fast sicher: 0, Wird geübt: 0, Noch nicht dran: 3');
     expect(listed.text).toContain('pencil = der Bleistift');
     expect((await call('overview')).text).toContain('Vokabeltest „Test Seite 5“');
     expect((await call('kid_progress', { kid: 'Mia' })).text).toContain('Vokabeltests:\n- „Test Seite 5“');

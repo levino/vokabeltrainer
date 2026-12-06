@@ -5,8 +5,8 @@ import { z } from 'zod';
 import * as data from '../db';
 import { type Family, type Kid, languageName, type User, UserError } from '../db';
 import { berlinDate, countdown, shortDate, weekdayOf } from '../exam';
-import { gamificationLines, getGoals, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from '../gamification';
-import { LEVEL_LABEL } from '../srs';
+import { gamificationLines, getGoals, kidOverview, statusLines, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from '../gamification';
+import { levelSummary } from '../srs';
 import { enqueueSpeech, type JobQueue, vocabJobs } from '../tts-queue';
 import { classLabel, classListImpact, myClasses, classLists } from '../classes';
 import { registerClassTools } from './class-tools';
@@ -47,7 +47,7 @@ const dateLabel = (date: string) => `${weekdayOf(date)}, ${shortDate(date)}${dat
 const examLine = (e: data.ExamInfo) => {
   const r = e.readiness;
   const when = e.daysLeft >= 0 ? `${countdown(e.exam.date, e.daysLeft)}` : 'vorbei';
-  return `„${e.exam.name}“ (id ${e.exam.id})${e.exam.class_id ? " (Klassentest)" : ""} am ${dateLabel(e.exam.date)} – ${when} · ${r.total} Wörter aus ${e.lists.map((l) => `„${l.name}“`).join(', ') || '–'} · ${r.secure} sicher, ${r.almost} fast sicher, ${r.shaky} am Lernen, ${r.unseen} neu · ${r.message}`;
+  return `„${e.exam.name}“ (id ${e.exam.id})${e.exam.class_id ? " (Klassentest)" : ""} am ${dateLabel(e.exam.date)} – ${when} · ${r.total} Wörter aus ${e.lists.map((l) => `„${l.name}“`).join(', ') || '–'} · ${levelSummary({ secure: r.secure, almost: r.almost, learning: r.shaky, new: r.unseen }, ', ')} · ${r.message}`;
 };
 
 /** A required, non-blank string (blank strings are rejected like missing ones). */
@@ -462,31 +462,38 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     {
       title: 'Lernstand eines Kindes',
       description:
-        'Lernstand: pro Liste die Stufen neu / am Lernen / fast sicher / sicher und fällige Karten, „Heute zu tun“ (erledigt?), die letzten 7 Tage, Serie, Wochenziel, Level, Punkte, Tagesziel und Abzeichen, schwierigste Wörter, Vokabeltests (Termine, auch vergangene mit Stand am Testtag) und die letzten geschriebenen Tests.',
+        'Lernstand: oben die Ampel (Status der letzten 7 Tage, die letzten 14 Tage als Ampel, nächster Vokabeltest), darunter Details: pro Liste die Wörter je Stufe (Sitzt / Fast sicher / Wird geübt / Noch nicht dran) und fällige Wörter, wann alle neuen Wörter dran sind, „Heute zu tun“ (erledigt?), die letzten 7 Tage, Serie, Wochenziel, Level, Punkte und Abzeichen, schwierigste Wörter, Vokabeltests (Termine, auch vergangene mit Stand am Testtag) und die letzten geschriebenen Tests.',
       inputSchema: { kid: kidRef },
       annotations: { readOnlyHint: true },
     },
     async (a) => {
       const kid = await data.findKid(db, family.id, a.kid);
-      const [p, todos, days, exams] = await Promise.all([
+      const [p, todos, days, exams, overview] = await Promise.all([
         data.kidProgress(db, kid),
         data.kidTodos(db, kid),
         data.kidRecentDays(db, kid.id),
         data.kidExams(db, kid, { includePast: true }),
+        kidOverview(db, kid),
       ]);
-      const levels = (l: data.ListProgress) =>
-        (['secure', 'almost', 'learning', 'new'] as const).map((k) => `${l.levels[k]} ${LEVEL_LABEL[k]}`).join(', ');
+      const pace = data.newWordsPace(p.lists, kid.daily_new_limit);
       const lines = [
         `${kid.emoji} ${kid.name}`,
+        ...statusLines(overview),
+        '',
+        'Details:',
         `Heute: ${p.reviewsToday} Abfragen, davon ${p.correctToday} gewusst`,
         `Heute zu tun: ${todos.items.filter((i) => i.done).length} von ${todos.items.length} erledigt${todos.items.length ? ` (${todos.items.map((i) => `${i.done ? '✅' : '⬜'} ${i.title}${i.tag ? ` – ${i.tag}` : ''}`).join('; ')})` : ''}`,
         `Letzte 7 Tage: ${days.map((d) => `${weekdayOf(d.date).slice(0, 2)} ${shortDate(d.date)} ${d.rounds} Runden/${d.answers} Antworten`).join(' · ')}`,
         ...(await gamificationLines(db, kid)),
         '',
+        'Listen (gezählt in Wörtern; ein Wort in beiden Richtungen zählt einmal, mit seiner schwächeren Richtung):',
         ...p.lists.map(
           (l) =>
-            `- „${l.name}“${l.active ? '' : ' (pausiert)'}: ${l.cards} Karten: ${levels(l)} · ${l.due} jetzt fällig`,
+            `- „${l.name}“${l.active ? '' : ' (pausiert)'}: ${l.words} Wörter: ${levelSummary(l.levels, ', ')} · ${l.due} jetzt fällig`,
         ),
+        ...(pace.newWords
+          ? [`Noch nicht dran: ${pace.newWords} Wörter – bis zu ${pace.wordsPerDay} neue pro Tag (Limit ${kid.daily_new_limit} neue Karten/Tag, jede Richtung zählt einzeln), alle in etwa ${pace.days} ${pace.days === 1 ? 'Tag' : 'Tagen'} dran, wenn täglich geübt wird.`]
+          : []),
       ];
       if (exams.length) lines.push('', 'Vokabeltests:', ...exams.map((e) => `- ${examLine(e)}`));
       if (p.hardest.length)
@@ -637,7 +644,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     {
       title: 'Vokabeltests anzeigen',
       description:
-        'Zeigt die eingetragenen Vokabeltests (eigene und Klassentests; alle Kinder oder eins), mit Wörtern und Bereitschaft (sicher / fast sicher / am Lernen / neu); vergangene Tests mit dem Stand am Testtag.',
+        'Zeigt die eingetragenen Vokabeltests (eigene und Klassentests; alle Kinder oder eins), mit Wörtern und Bereitschaft (Wörter: Sitzt / Fast sicher / Wird geübt / Noch nicht dran); vergangene Tests mit dem Stand am Testtag.',
       inputSchema: {
         kid: optStr('Optional: Name oder ID des Kindes'),
         include_past: z.boolean().optional().describe('Auch vergangene Tests zeigen (Standard true)'),
