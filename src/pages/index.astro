@@ -13,7 +13,7 @@ const due = await Promise.all(kids.map((k) => buildSession(db(), k).then((s) => 
     {kids.length === 0 ? (
       <div class="card">
         <p>Noch keine Kinder angelegt.</p>
-        <a class="btn" href="/eltern">Im Elternbereich Kinder anlegen</a>
+        <a class="btn" href="/eltern/verwalten/kind/neu">Kind anlegen</a>
       </div>
     ) : (
       <div class="kids">
