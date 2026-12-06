@@ -1,6 +1,7 @@
 import type { SessionCard } from '../lib/db';
 import { matchScore, type Verdict, verdictOf } from '../lib/match';
 import { languageName } from '../lib/langs';
+import { reportRound } from './celebrate';
 
 type Grade = 'again' | 'hard' | 'good';
 interface Payload {
@@ -185,6 +186,7 @@ export const start = () => {
     $('counter').textContent = `${total} / ${total}`;
     $('done-title').textContent = `Super gemacht, ${data.kidName}!`;
     $('done-text').textContent = `${total} ${total === 1 ? 'Karte' : 'Karten'} geschafft, ${firstTryGood} davon gleich beim ersten Mal gewusst.`;
+    void reportRound({ kidId: data.kidId, home: data.home, mode: data.mode, cards: total, firstTryGood, mount: $('done') });
     if (data.mode === 'cram') {
       const btn = $('again-round');
       btn.hidden = false;

@@ -1,6 +1,7 @@
 ---
 import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
+import KidStats from '../../../components/KidStats.astro';
 import { db } from '../../../lib/config';
 import { buildSession, findKid, kidProgress, languageName, openTest, UserError } from '../../../lib/db';
 
@@ -28,6 +29,8 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
         </div>
       </div>
     </div>
+
+    <KidStats kid={kid} />
 
     <div class="card start">
       {n > 0 ? (

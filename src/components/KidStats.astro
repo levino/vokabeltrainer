@@ -1,0 +1,98 @@
+---
+/** Kid home widget: level, points, daily-goal ring, newest badge and a link
+ * to "Meine Abzeichen". Self-contained (loads its own data), inserted with
+ * one line on src/pages/k/[kid]/index.astro. */
+import { db } from '../lib/config';
+import { kidGamification } from '../lib/gamification';
+import WeekDots from './WeekDots.astro';
+
+interface Props {
+  kid: { id: string; color: string };
+}
+const { kid } = Astro.props;
+const g = await kidGamification(db(), kid, { evaluate: true });
+const R = 44;
+const C = 2 * Math.PI * R;
+---
+<section class="kidstats card" style={`--c:${kid.color}`} aria-label="Punkte und Abzeichen">
+  <div class="goal" title={`Tagesziel: ${g.daily.done} von ${g.daily.goal} Karten`}>
+    <svg viewBox="0 0 100 100" width="104" height="104" role="img" aria-label={`Tagesziel ${Math.min(g.daily.done, g.daily.goal)} von ${g.daily.goal}`}>
+      <circle cx="50" cy="50" r={R} class="track" />
+      <circle cx="50" cy="50" r={R} class="fill" stroke-dasharray={`${C * g.daily.progress} ${C}`} transform="rotate(-90 50 50)" />
+    </svg>
+    <div class="goal-text">
+      {g.daily.reached ? <span class="goal-done">🎯</span> : <strong>{g.daily.done}</strong>}
+      <span class="small muted">{g.daily.reached ? 'geschafft!' : `von ${g.daily.goal}`}</span>
+    </div>
+    <div class="small goal-label">Tagesziel</div>
+  </div>
+
+  <div class="lvl">
+    <div class="lvl-head">
+      <span class="lvl-emoji">{g.level.emoji}</span>
+      <div>
+        <div class="small muted">Level {g.level.level}</div>
+        <strong class="lvl-name">{g.level.name}</strong>
+      </div>
+    </div>
+    <div class="bar" title={g.level.next ? `Noch ${g.level.toNext} Punkte bis Level ${g.level.next.level}` : 'Höchstes Level!'}>
+      <span style={`width:${Math.round(g.level.progress * 100)}%; background: var(--c)`}></span>
+    </div>
+    <div class="small"><strong class="points">⭐ {g.points} Punkte</strong>{g.level.next && <span class="muted"> · noch {g.level.toNext} bis „{g.level.next.name}“</span>}</div>
+  </div>
+
+  <a class="newest" href={`/k/${kid.id}/abzeichen`}>
+    {g.newest ? (
+      <>
+        <span class="newest-emoji">{g.newest.emoji}</span>
+        <span class="small"><span class="muted">Neuestes Abzeichen</span><br /><strong>{g.newest.name}</strong></span>
+      </>
+    ) : (
+      <>
+        <span class="newest-emoji locked">🏅</span>
+        <span class="small"><span class="muted">Noch kein Abzeichen</span><br /><strong>Hol dir das erste!</strong></span>
+      </>
+    )}
+    <span class="pill">Meine Abzeichen ({g.unlockedCount}) →</span>
+  </a>
+
+  <div class="week">
+    <p class="msg">{g.message}</p>
+    <div class="week-row">
+      <WeekDots days={g.week.days} color={kid.color} />
+      <div class="small">
+        <strong class="week-count">{g.week.practised} von 7 Tagen geübt</strong>
+        <span class="muted">{g.week.reached ? ' · Wochenziel geschafft! 🎉' : ` · Wochenziel: ${g.week.goal} Tage`}</span><br />
+        <span class="muted">🔥 Serie: {g.streak.current} {g.streak.current === 1 ? 'Tag' : 'Tage'} · Rekord: {g.streak.best}</span>
+      </div>
+    </div>
+  </div>
+</section>
+<style>
+  .kidstats { display: grid; grid-template-columns: auto 1fr auto; gap: 1.2rem; align-items: center; margin-bottom: 1rem; }
+  .goal { position: relative; display: grid; justify-items: center; }
+  .goal svg { display: block; }
+  .track { fill: none; stroke: #efe9de; stroke-width: 10; }
+  .fill { fill: none; stroke: var(--c); stroke-width: 10; stroke-linecap: round; transition: stroke-dasharray 0.6s; }
+  .goal-text { position: absolute; top: 0; left: 0; right: 0; height: 104px; display: grid; place-content: center; text-align: center; line-height: 1.1; }
+  .goal-text strong { font-size: 1.7rem; }
+  .goal-done { font-size: 2rem; }
+  .goal-label { font-weight: 700; margin-top: 0.2rem; }
+  .lvl { display: grid; gap: 0.45rem; min-width: 0; }
+  .lvl-head { display: flex; gap: 0.6rem; align-items: center; }
+  .lvl-emoji { font-size: 2.6rem; }
+  .lvl-name { font-size: 1.3rem; }
+  .points { color: #b45309; }
+  .newest { display: grid; justify-items: center; gap: 0.3rem; text-align: center; text-decoration: none; color: var(--ink); padding: 0.4rem; border-radius: 16px; }
+  .newest-emoji { font-size: 2.6rem; }
+  .week { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-top: 0.8rem; display: grid; gap: 0.5rem; }
+  .msg { margin: 0; font-size: 1.15rem; font-weight: 650; }
+  .week-row { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }
+  .week-count { font-size: 1rem; }
+  .newest-emoji.locked { filter: grayscale(1); opacity: 0.5; }
+  @media (max-width: 640px) {
+    .kidstats { grid-template-columns: auto 1fr; }
+    .newest { grid-column: 1 / -1; grid-template-columns: auto 1fr auto; justify-items: start; text-align: left; align-items: center; }
+  }
+  @media (prefers-reduced-motion: reduce) { .fill { transition: none; } }
+</style>

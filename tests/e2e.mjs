@@ -122,12 +122,32 @@ assert(await page.isVisible('#done'), 'session finished');
 assert(seen.length === 5 && seen[0] === seen[4] && seen[0] === 'the dog', `forgotten card repeated (${seen.join(', ')})`);
 assert((await page.textContent('#done-text')).includes('3 davon gleich beim ersten Mal'), 'summary counts first-try answers');
 await shot('09-done');
+// Gamification: the finished round is reported, the first badge is celebrated.
+await page.waitForSelector('.vt-cel .badge[data-code="first-round"]', { timeout: 20000 });
+assert(true, 'round celebration shows the new badge "Erste Runde"');
+assert(/\+\d+ Punkte/.test(await page.textContent('#done .vt-sum')), 'done screen shows the points earned');
+await page.waitForTimeout(700); // let the pop-in animation finish for the screenshot
+await shot('09b-celebration');
+await page.click('.vt-cel-ok');
+assert(!(await page.isVisible('.vt-cel')), 'celebration closes with "Weiter"');
 await page.waitForFunction(() => localStorage.getItem('vt-outbox') === '[]', null, { timeout: 10000 });
 assert(true, 'all answers were sent to the server');
 
 await page.goto(`${BASE}/`);
 await page.click(`a.kid:has-text("${kidName}")`);
 assert(await page.isVisible('text=Für heute ist alles geschafft'), 'nothing left today');
+assert(await page.isVisible('.kidstats >> text=Level 1'), 'kid home shows the level widget');
+assert(await page.isVisible('.kidstats >> text=1 von 7 Tagen geübt'), 'kid home week view counts today (a whole round)');
+assert(await page.isVisible('.kidstats >> text=Erste Runde'), 'kid home shows the newest badge');
+await shot('09c-kid-home-stats');
+await page.click('a:has-text("Meine Abzeichen")');
+await page.waitForURL(/\/abzeichen$/);
+assert(await page.isVisible('.badge.unlocked[data-code="first-round"] >> text=Erste Runde'), 'badges page lists the unlocked badge');
+assert(await page.isVisible('.badge.locked[data-code="streak-7"]'), 'badges page shows locked badges with a hint');
+assert(await page.isVisible('text=Punkte und Abzeichen bleiben dir immer'), 'badges page promises nothing is ever taken away');
+await shot('09d-badges');
+await page.goto(`${BASE}/`);
+await page.click(`a.kid:has-text("${kidName}")`);
 await page.click('a:has-text("Pauken (alle Wörter)")');
 await page.waitForSelector('#prompt');
 assert((await page.textContent('#counter')).trim() === '0 / 4', 'cram session contains all 4 words');
@@ -158,6 +178,9 @@ assert((await page.locator('#results li.good').count()) === 4, 'the kid can over
 await page.click('#finish');
 await page.waitForSelector('#done:not([hidden])');
 assert((await page.textContent('#score')).trim() === '4 von 4 richtig', 'score after finishing');
+await page.waitForSelector('.vt-cel .badge[data-code="perfect-test"]', { timeout: 10000 });
+assert(true, 'perfect test is celebrated with its badge');
+await page.click('.vt-cel-ok');
 await shot('15-test-done');
 
 // Without a photo: self-correction with the usual three buttons.
@@ -191,6 +214,9 @@ assert(await page.isVisible('text=Fremdsprache → Deutsch'), 'kid page shows th
 assert(await page.isVisible('text=Lernmethode: FSRS'), 'kid page shows the method');
 assert(await page.isVisible('td:has-text("4 von 4")'), 'kid page lists the photo test');
 assert(await page.isVisible('td:has-text("3 von 4")'), 'kid page lists the self-corrected test');
+assert(await page.isVisible('text=Punkte & Abzeichen'), 'kid page shows points and badges');
+assert(await page.isVisible('td:has-text("Perfekter Test")'), 'kid page lists unlocked badges');
+assert(await page.isVisible('text=Letzte 7 Tage'), 'kid page shows the last 7 days');
 await noForms('kid page');
 await shot('11-kid-progress');
 await page.click(`a:has-text("${listName}")`);
@@ -212,6 +238,7 @@ assert(overview.includes(kidName), 'MCP overview sees the kid');
 const prog = await call('kid_progress', { kid: kidName });
 assert(prog.includes('4/4 Karten gesehen'), 'MCP progress reflects the learning session');
 assert(prog.includes('Letzte Tests:') && prog.includes('3 von 4 richtig'), 'MCP progress lists the tests');
+assert(/Level \d+ .* Punkte/.test(prog) && prog.includes('Erste Runde') && prog.includes('Wochenziel:'), 'MCP progress shows level, points, badges and weekly goal');
 
 await browser.close();
 console.log('All e2e checks passed.');

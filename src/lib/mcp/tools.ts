@@ -5,6 +5,7 @@ import { z } from 'zod';
 import * as data from '../db';
 import { type Family, type Kid, languageName, type User, UserError } from '../db';
 import { ALGORITHMS, schedulers } from '../srs';
+import { gamificationLines, getGoals, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from '../gamification';
 
 /** Context every tool runs in: the authenticated parent and their family. */
 export interface ToolContext {
@@ -110,7 +111,7 @@ export const registerTools = (server: McpServer, { db, family }: ToolContext) =>
     'update_kid',
     {
       title: 'Kind ändern',
-      description: `Ändert Name, Avatar, Lernmethode oder Limits eines Kindes. Methoden: ${ALGORITHMS.map((n) => `${n} = ${schedulers[n].description}`).join(' | ')}`,
+      description: `Ändert Name, Avatar, Lernmethode, Limits, Tages- oder Wochenziel eines Kindes. Methoden: ${ALGORITHMS.map((n) => `${n} = ${schedulers[n].description}`).join(' | ')}`,
       inputSchema: {
         kid: kidRef,
         name: optStr('Neuer Name'),
@@ -118,12 +119,20 @@ export const registerTools = (server: McpServer, { db, family }: ToolContext) =>
         algorithm: algorithm.optional(),
         daily_new_limit: optInt(),
         session_size: optInt(),
+        daily_goal: optInt('Tagesziel: Karten pro Tag für den Ring auf der Startseite (Standard 20)'),
+        weekly_goal: optInt('Wochenziel: an wie vielen Tagen pro Woche (Mo–So) geübt werden soll, 1–7 (Standard 5)'),
       },
       annotations: { idempotentHint: true },
     },
-    async ({ kid: ref, ...patch }) => {
+    async ({ kid: ref, daily_goal, weekly_goal, ...patch }) => {
       const kid = await data.findKid(db, family.id, ref);
-      return `Gespeichert: ${kidLine(await data.updateKid(db, kid, patch))}`;
+      if (daily_goal !== undefined) validateDailyGoal(daily_goal);
+      if (weekly_goal !== undefined) validateWeeklyGoal(weekly_goal);
+      const next = await data.updateKid(db, kid, patch);
+      if (daily_goal !== undefined) await setDailyGoal(db, kid, daily_goal);
+      if (weekly_goal !== undefined) await setWeeklyGoal(db, kid, weekly_goal);
+      const goals = await getGoals(db, kid);
+      return `Gespeichert: ${kidLine(next)} · Tagesziel ${goals.daily} Karten · Wochenziel ${goals.weekly} Tage`;
     },
   );
 
@@ -320,7 +329,7 @@ export const registerTools = (server: McpServer, { db, family }: ToolContext) =>
     'kid_progress',
     {
       title: 'Lernstand eines Kindes',
-      description: 'Lernstand: pro Liste gesehen/sicher/fällig, heute geübt, Serie (Tage in Folge), die schwierigsten Wörter und die letzten Tests.',
+      description: 'Lernstand: pro Liste gesehen/sicher/fällig, heute geübt, Serie (aktuell und beste), letzte 7 Tage, Wochenziel, Level, Punkte, Tagesziel und Abzeichen, die schwierigsten Wörter und die letzten Tests.',
       inputSchema: { kid: kidRef },
       annotations: { readOnlyHint: true },
     },
@@ -330,6 +339,7 @@ export const registerTools = (server: McpServer, { db, family }: ToolContext) =>
       const lines = [
         `${kid.emoji} ${kid.name} · Methode ${schedulers[kid.algorithm].label}`,
         `Heute: ${p.reviewsToday} Abfragen, davon ${p.correctToday} gewusst · Serie: ${p.streak} Tage`,
+        ...(await gamificationLines(db, kid)),
         '',
         ...p.lists.map(
           (l) =>
