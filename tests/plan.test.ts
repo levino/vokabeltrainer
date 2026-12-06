@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { berlinDate, countdown, daysBetween, examCapDays, examDueAt, examReadiness, isIsoDate, type ExamItemState } from '../src/lib/exam';
-import { fillPackage, newWordBudget, parsePackageSize, type RestCandidate, roundCap } from '../src/lib/packages';
+import { endRepeatCount, fillPackage, newWordBudget, parsePackageSize, type RestCandidate, roundCap } from '../src/lib/packages';
 import { allTodosDone, buildTodos, doneKey, type TodoLangInput } from '../src/lib/plan';
 import { DAY } from '../src/lib/srs';
 
@@ -45,6 +45,14 @@ describe('packages', () => {
     expect(roundCap(15, 10)).toBe(15);
     expect(roundCap('all', 50)).toBe(20);
     expect(roundCap(null, 0)).toBe(10);
+  });
+
+  it('repeats wrong words once at the end, at most 5 (3 when time is up)', () => {
+    expect(endRepeatCount(0, false)).toBe(0);
+    expect(endRepeatCount(2, false)).toBe(2);
+    expect(endRepeatCount(8, false)).toBe(5);
+    expect(endRepeatCount(8, true)).toBe(3);
+    expect(endRepeatCount(2, true)).toBe(2);
   });
 
   it('fills due first, then new, then an extra round of the weakest words', () => {

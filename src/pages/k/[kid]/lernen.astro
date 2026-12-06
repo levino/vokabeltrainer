@@ -142,7 +142,7 @@ const payload = {
     )}
 
     <section id="stage" class="stage" hidden>
-      <div class="meta"><span id="list-name"></span><span id="new-badge" class="pill new" hidden>Neu</span><span id="cram-badge" class="pill" hidden>Wiederholung</span><span id="extra-badge" class="pill extra" hidden>Extra-Runde</span><ReportProblem /></div>
+      <div class="meta"><span id="list-name"></span><span id="new-badge" class="pill new" hidden>Neu</span><span id="cram-badge" class="pill" hidden>Nochmal</span><span id="extra-badge" class="pill extra" hidden>Extra-Runde</span><ReportProblem /></div>
       <p id="notice" class="notice" hidden></p>
 
       <div class="cardarea">
@@ -207,6 +207,17 @@ const payload = {
           <button type="button" id="override" class="btn-ghost"></button>
           <button type="button" id="next" class="btn-big next">Weiter ▶</button>
         </div>
+      </div>
+    </section>
+
+    <section id="repeat-intro" class="intro" hidden>
+      <div class="intro-card">
+        <div class="intro-icon">🔁</div>
+        <h1>Zum Schluss nochmal die schwierigen Wörter</h1>
+        <p class="big"><span id="repeat-count"></span> – jetzt weißt du sie bestimmt!</p>
+      </div>
+      <div class="actions">
+        <button type="button" id="repeat-go" class="btn-big go">Los ▶</button>
       </div>
     </section>
 

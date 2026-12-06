@@ -1,7 +1,7 @@
 import type { SessionCard } from '../lib/db';
 import { type ExamItemState, examReadiness } from '../lib/exam';
 import { languageName } from '../lib/langs';
-import { ROUND_TIME_MS } from '../lib/packages';
+import { endRepeatCount, ROUND_TIME_MS } from '../lib/packages';
 import type { PronLevel, SpokenVerdict, WordScore } from '../lib/speech';
 import { canSpeak, configureSpeech, speak, stopSpeaking } from './audio';
 import { reportRound } from './celebrate';
@@ -35,7 +35,7 @@ interface Payload {
 }
 interface QueueItem {
   card: SessionCard;
-  /** First showing counts for the schedule; repeats are practice. */
+  /** First showing counts for the schedule; the end repeat ("Zum Schluss nochmal") is practice. */
   repeat: boolean;
 }
 interface Answer {
@@ -165,23 +165,24 @@ export const start = (): (() => void) | void => {
   if (!data.style || !data.cards.length) return; // the mode chooser is plain links; nothing to learn: the empty screen
   configureSpeech({ serverVoices: data.serverVoices });
   const queue: QueueItem[] = data.cards.map((card) => ({ card, repeat: false }));
-  const missed = new Set<string>();
+  /** Cards answered wrong in the regular part, in answer order (for "Zum Schluss nochmal"). */
+  const missed: SessionCard[] = [];
   /** First answer per card in this round (for the exam feedback). */
   const firstGrade = new Map<string, Grade>();
-  /** The round is limited by effort, not by outcome: every answer (right or
-   * wrong) uses one of `cap` attempts; a missed card comes back at most once,
-   * and only if that still fits. The rest is FSRS's job (src/lib/packages.ts). */
-  const cap = Math.max(1, Math.min(data.roundSize || 10, queue.length * 2));
-  /** Attempts the round will take as planned now (grows only when a repeat is added). */
-  const planned = () => Math.min(cap, attempts + queue.length + (current ? 1 : 0));
-  let total = Math.min(cap, queue.length);
+  /** The round is limited by effort, not by outcome: `total` different cards
+   * (right or wrong, at most roundSize) or ROUND_TIME_MS. Then the words
+   * answered wrong come back once more at the end ("Zum Schluss nochmal",
+   * see endRepeatCount); the rest is FSRS's job (src/lib/packages.ts). */
+  const total = Math.max(0, Math.min(data.roundSize || 10, queue.length));
+  queue.length = total;
   let startedAt = Date.now();
+  /** Answers in the regular part. */
   let attempts = 0;
-  let finished = 0;
   let firstTryGood = 0;
-  /** Cards that already came back once in this round. */
-  const repeated = new Set<string>();
-  let repeatsDone = 0;
+  /** End repeat: null = still in the regular part. */
+  let repeatPhase: { total: number; done: number; fixed: number } | null = null;
+  /** The current card was already praised (oral verdict or auto-next). */
+  let praised = false;
   let current: QueueItem | null = null;
   let alive = true;
   /** Oral mode for the rest of the round (switches off if the mic or the service fails). */
@@ -251,9 +252,35 @@ export const start = (): (() => void) | void => {
   const foreignOf = (c: SessionCard) =>
     c.direction === 'to_native' ? { text: c.prompt, lang: c.promptLang } : { text: c.answer, lang: c.answerLang };
 
+  /** Regular part over: the words answered wrong come back once ("Zum
+   * Schluss nochmal"), most recent ones if there are too many. */
+  const startRepeat = (timeUp: boolean) => {
+    const n = endRepeatCount(missed.length, timeUp);
+    repeatPhase = { total: n, done: 0, fixed: 0 };
+    queue.length = 0;
+    if (!n) return false;
+    const picked = missed.slice(-n);
+    queue.push(...picked.map((card) => ({ card, repeat: true })));
+    current = null;
+    cardEvent('shown');
+    cancelRecording();
+    $('stage').hidden = true;
+    $('repeat-intro').hidden = false;
+    $('repeat-count').textContent = n === 1 ? '1 Wort' : `${n} Wörter`;
+    $<HTMLSpanElement>('progress').style.width = '100%';
+    $('counter').textContent = `Nochmal: 0/${n}`;
+    return true;
+  };
+  const continueRepeat = () => {
+    if ($('repeat-intro').hidden) return;
+    $('repeat-intro').hidden = true;
+    $('stage').hidden = false;
+    show();
+  };
+
   const show = () => {
     cancelRecording();
-    current = attempts < cap ? (queue.shift() ?? null) : null;
+    current = queue.shift() ?? null;
     spoken = null;
     if (!current) {
       cardEvent('shown');
@@ -263,6 +290,7 @@ export const start = (): (() => void) | void => {
     decided = null;
     busy = false;
     bestScore = null;
+    praised = false;
     cardOral = oral && canSpeak(c.answerLang);
     $('list-name').textContent = c.listName;
     $('new-badge').hidden = !c.isNew || current.repeat;
@@ -303,9 +331,13 @@ export const start = (): (() => void) | void => {
     $('practice-result').hidden = true;
     $('pron').hidden = true;
     document.querySelector('.cardarea')?.scrollTo({ top: 0 });
-    total = planned();
-    $('counter').textContent = `${attempts} / ${total}`;
-    $<HTMLSpanElement>('progress').style.width = `${(attempts / total) * 100}%`;
+    if (repeatPhase) {
+      $('counter').textContent = `Nochmal: ${repeatPhase.done + 1}/${repeatPhase.total}`;
+      $<HTMLSpanElement>('progress').style.width = '100%';
+    } else {
+      $('counter').textContent = `${attempts} / ${total}`;
+      $<HTMLSpanElement>('progress').style.width = `${(attempts / total) * 100}%`;
+    }
     const pc = $('prompt-card');
     pc.classList.remove('enter');
     void pc.offsetWidth;
@@ -343,35 +375,48 @@ export const start = (): (() => void) | void => {
       vocabId: c.vocabId,
       direction: c.direction,
       grade: g,
-      // Repeats and receptive introductions are practice; Extra-Runde cards barely touch the schedule.
+      // The end repeat and receptive introductions are practice (only the first
+      // answer counts for FSRS); Extra-Runde cards barely touch the schedule.
       mode: current.repeat || c.intro ? 'practice' : c.extra ? 'extra' : 'learn',
       style: styleNow(),
       at: Date.now(),
     });
     cardEvent('answered', g);
     const key = `${c.vocabId}|${c.direction}`;
-    if (!current.repeat && !c.intro && !firstGrade.has(key)) firstGrade.set(key, g);
-    attempts++;
-    if (current.repeat) repeatsDone++;
-    if (g === 'again') {
-      missed.add(key);
-      // Not known: the card comes back once, a few cards later – only if that
-      // still fits in the round. Otherwise FSRS brings it back soon (the
-      // first answer was "again"); repeats are logged as practice, so a card
-      // is never penalised twice.
-      const left = cap - attempts;
-      const at = Math.min(queue.length, 3, left - 1);
-      if (!repeated.has(key) && left > 0 && (at >= 1 || queue.length === 0)) {
-        repeated.add(key);
-        queue.splice(Math.max(0, at), 0, { card: c, repeat: true });
+    if (repeatPhase) {
+      // End repeat: each word exactly once, right or wrong (no loop).
+      repeatPhase.done++;
+      if (g === 'good') {
+        repeatPhase.fixed++;
+        if (!praised) praise();
       }
-    } else {
-      finished++;
-      if (!missed.has(key)) firstTryGood++;
+      return show();
     }
-    // Soft time cap: the card just answered was the last one.
-    if (Date.now() - startedAt > ROUND_TIME_MS) queue.length = 0;
+    if (!c.intro && !firstGrade.has(key)) firstGrade.set(key, g);
+    attempts++;
+    // Not known: FSRS brings it back soon (the first answer was "again"); it
+    // also comes back once at the end of this round, logged as practice.
+    // Receptive introductions are followed by the real question anyway.
+    if (g === 'again') {
+      if (!c.intro && !missed.some((m) => `${m.vocabId}|${m.direction}` === key)) missed.push(c);
+    } else firstTryGood++;
+    // Soft time cap: the card just answered was the last regular one.
+    const timeUp = Date.now() - startedAt > ROUND_TIME_MS;
+    if (timeUp || !queue.length) {
+      if (startRepeat(timeUp)) return;
+    }
     show();
+  };
+
+  /** A word answered wrong is right now: "Jetzt sitzt es!" for a moment (over the next card). */
+  const praise = () => {
+    const f = $('flash');
+    f.textContent = 'Jetzt sitzt es! 🎉';
+    f.hidden = false;
+    buzz(12);
+    later(() => {
+      if (f.textContent === 'Jetzt sitzt es! 🎉') f.hidden = true;
+    }, 1100);
   };
 
   const done = () => {
@@ -384,11 +429,13 @@ export const start = (): (() => void) | void => {
     $('counter').textContent = `${attempts} / ${attempts}`;
     // Encouraging also after many wrong answers: the effort counts, FSRS does the rest.
     const words = (n: number) => (n === 1 ? '1 Wort' : `${n} Wörter`);
-    const hard = missed.size;
+    const hard = missed.length;
+    const fixed = repeatPhase?.fixed ?? 0;
     $('done-title').textContent = hard > attempts / 2 ? `Geschafft, ${data.kidName}! 💪` : `Super gemacht, ${data.kidName}!`;
     $('done-text').textContent =
       `${attempts} ${attempts === 1 ? 'Aufgabe' : 'Aufgaben'} geübt, ${words(firstTryGood)} gleich gewusst.` +
-      (hard ? ` Die schwierigen Wörter kommen bald wieder – so lernst du sie Schritt für Schritt.` : ' Stark!');
+      (fixed ? ` ${words(fixed)} beim zweiten Versuch richtig. 🎉` : '') +
+      (!hard ? ' Stark!' : fixed < hard ? ` Die schwierigen Wörter kommen bald wieder – so lernst du sie Schritt für Schritt.` : '');
     buzz([15, 60, 15]);
     void reportRound({
       kidId: data.kidId,
@@ -400,8 +447,8 @@ export const start = (): (() => void) | void => {
       lang: data.round.lang,
       // An oral round that fell back to written counts as written.
       style: oral ? 'oral' : 'written',
-      // Different cards answered (a repeat is the same card again).
-      cards: attempts - repeatsDone,
+      // Different cards answered (the end repeat shows the same cards again).
+      cards: attempts,
       firstTryGood,
       startedAt,
       mount: $('done'),
@@ -529,7 +576,9 @@ export const start = (): (() => void) | void => {
     const v = $('verdict');
     v.hidden = false;
     v.className = `verdict ${g}`;
-    v.textContent = g === 'good' ? '✅ Richtig!' : '❌ Nicht ganz.';
+    const fixedNow = g === 'good' && !!current?.repeat;
+    v.textContent = fixedNow ? '✅ Jetzt sitzt es! 🎉' : g === 'good' ? '✅ Richtig!' : '❌ Nicht ganz.';
+    praised = fixedNow;
     $('override').textContent = g === 'good' ? 'War doch falsch' : 'War doch richtig ✅';
     cardEvent('answered');
   };
@@ -585,6 +634,8 @@ export const start = (): (() => void) | void => {
   /** Right and well pronounced: "Richtig!" for a moment, then the next card by itself. */
   const autoNext = (card: SessionCard) => {
     const f = $('flash');
+    praised = !!current?.repeat;
+    f.textContent = praised ? 'Jetzt sitzt es! 🎉' : '✅ Richtig!';
     f.hidden = false;
     buzz(12);
     later(() => {
@@ -702,6 +753,7 @@ export const start = (): (() => void) | void => {
   };
   const offs = [
     on('start', 'click', () => void begin()),
+    on('repeat-go', 'click', continueRepeat),
     on('reveal', 'click', () => {
       reveal(false);
       const c = current?.card;
@@ -736,6 +788,13 @@ export const start = (): (() => void) | void => {
       if (e.key === ' ' || e.key === 'Enter') {
         e.preventDefault();
         void begin();
+      }
+      return;
+    }
+    if (!$('repeat-intro').hidden) {
+      if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault();
+        continueRepeat();
       }
       return;
     }
