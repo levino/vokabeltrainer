@@ -3,7 +3,7 @@ import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
 import { db, speechFor } from '../../../lib/config';
 import { findKid, UserError } from '../../../lib/db';
-import { kidGamification, LEVELS } from '../../../lib/gamification';
+import { kidGamification, LEVELS, tage } from '../../../lib/gamification';
 import WeekDots from '../../../components/WeekDots.astro';
 
 const family = Astro.locals.family!;
@@ -41,7 +41,7 @@ const locked = g.badges.filter((b) => !b.unlockedAt);
       <p class="small">
         <strong>Diese Woche: {g.week.practised} von 7 Tagen geübt</strong>
         <span class="muted">{g.week.reached ? ' – Wochenziel geschafft! 🎉' : ` – Wochenziel: ${g.week.goal} Tage`}</span><br />
-        🔥 Serie: {g.streak.current} {g.streak.current === 1 ? 'Tag' : 'Tage'} · Rekord: {g.streak.best} {g.streak.best === 1 ? 'Tag' : 'Tage'}<br />
+        🔥 Serie: {tage(g.streak.current)} · Rekord: {tage(g.streak.best)}<br />
         <span class="muted">Ein Tag zählt als geübt, wenn du dein Tagesziel ({g.daily.goal} Karten) schaffst oder eine ganze Runde lernst.</span>
       </p>
     </div>

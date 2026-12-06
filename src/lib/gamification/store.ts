@@ -6,13 +6,13 @@ import {
   ACHIEVEMENTS,
   achievementByCode,
   type DailyGoal,
-  bestStreak,
-  currentStreak,
   DEFAULT_DAILY_GOAL,
   DEFAULT_WEEKLY_GOAL,
   dailyGoal,
   dayIndex,
   encouragement,
+  streakOf,
+  tage,
   isValidWeeklyGoal,
   lastDays,
   practisedDaysOf,
@@ -443,6 +443,19 @@ export interface KidGamification {
   newest: BadgeView | null;
 }
 
+/** Just the streak ("Serie") of a kid – the same numbers as
+ * kidGamification().streak (rules.ts#streakOf). */
+export const kidStreak = async (
+  db: D1Database,
+  kid: KidRef,
+  opts: { t?: number; oral?: boolean } = {},
+): Promise<{ current: number; best: number }> => {
+  const t = opts.t ?? now();
+  const goals = await getGoals(db, kid);
+  const stats = await loadStats(db, kid, goals.daily, goals.weekly, { oral: opts.oral !== false, t });
+  return streakOf(stats.practisedDays, dayIndex(t));
+};
+
 /** Level, points, daily goal and badges for one kid. With `evaluate`, newly
  * earned achievements are unlocked first (kid pages); parent pages and MCP
  * only read. */
@@ -472,6 +485,7 @@ export const kidGamification = async (
   const newest = earned.reduce<BadgeView | null>((n, b) => (!n || b.unlockedAt! >= n.unlockedAt! ? b : n), null);
   const today = dayIndex(t);
   const week = weekView(today, stats.practisedDays, stats.reviewDays, goals.weekly);
+  const streak = streakOf(stats.practisedDays, today);
   return {
     points,
     level: levelFor(points),
@@ -479,8 +493,8 @@ export const kidGamification = async (
     week,
     last7: lastDays(today, stats.practisedDays, stats.reviewDays),
     // A day of the streak is a day with everything of "Heute zu tun" done.
-    streak: { current: currentStreak(stats.practisedDays, today), best: bestStreak(stats.practisedDays) },
-    message: encouragement({ today, reviewDays: stats.reviewDays, week }),
+    streak,
+    message: encouragement({ today, reviewDays: stats.reviewDays, week, streak: streak.current }),
     badges: [...earned, ...locked],
     unlockedCount: earned.length,
     newest,
@@ -491,7 +505,6 @@ export const kidGamification = async (
 export const gamificationLines = async (db: D1Database, kid: KidRef, t = now()) => {
   const g = await kidGamification(db, kid, { t });
   const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-  const tage = (n: number) => `${n} ${n === 1 ? 'Tag' : 'Tage'}`;
   const unlocked = g.badges.filter((b) => b.unlockedAt);
   return [
     `Level ${g.level.level} „${g.level.name}“ ${g.level.emoji} · ${g.points} Punkte` +

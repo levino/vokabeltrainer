@@ -3,6 +3,7 @@ import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
 import KidStats from '../../../components/KidStats.astro';
 import { db, speechFor } from '../../../lib/config';
+import { kidStreak, tage } from '../../../lib/gamification';
 import { findKid, kidProgress, kidTodos, languageName, openTest, UserError } from '../../../lib/db';
 import { choicesFor, type Direction, directionLabel, directionParam } from '../../../lib/directions';
 import { countdown } from '../../../lib/exam';
@@ -19,7 +20,12 @@ try {
   throw e;
 }
 const oral = !!speechFor(Astro.url).recognize;
-const [progress, open, todos] = await Promise.all([kidProgress(db(), kid), openTest(db(), kid), kidTodos(db(), kid, undefined, { oral })]);
+const [progress, open, todos, streak] = await Promise.all([
+  kidProgress(db(), kid),
+  openTest(db(), kid),
+  kidTodos(db(), kid, undefined, { oral }),
+  kidStreak(db(), kid, { oral }),
+]);
 const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 const learn = (params: Record<string, string | number | undefined>) =>
   `/k/${kid.id}/lernen?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`;
@@ -39,7 +45,7 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
       <div>
         <h1>Hallo {kid.name}!</h1>
         <div class="row">
-          {progress.streak > 0 && <span class="pill">🔥 {progress.streak} {progress.streak === 1 ? 'Tag' : 'Tage'} in Folge</span>}
+          {streak.current > 0 && <span class="pill">🔥 {tage(streak.current)} in Folge</span>}
           {progress.reviewsToday > 0 && <span class="pill">Heute {progress.correctToday} von {progress.reviewsToday} gewusst</span>}
         </div>
       </div>

@@ -39,24 +39,23 @@ const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fr
     <h2>Lernstand</h2>
     <div class="card">
       <p class="row">
-        <span class="pill">🔥 Serie: {progress.streak} Tage</span>
         <span class="pill">Heute: {progress.correctToday}/{progress.reviewsToday} gewusst</span>
       </p>
       {progress.lists.length === 0 ? (
         <p class="muted">Noch keine Listen zugewiesen. Bitte in Claude: „Weise {kid.name} die Liste … zu.“</p>
       ) : (
-        <table>
+        <table class="progress">
           <thead><tr><th>Liste</th><th>Richtung</th><th>Gesehen</th><th>Sicher</th><th>Fast sicher</th><th>Am Lernen</th><th>Fällig</th></tr></thead>
           <tbody>
             {progress.lists.map((l) => (
               <tr>
-                <td><a href={`/eltern/liste/${l.listId}`}>{l.name}</a>{!l.active && <span class="pill" style="margin-left:.4rem">pausiert</span>}</td>
-                <td class="small">{DIR[l.direction]}</td>
-                <td>{l.seen}/{l.cards}</td>
-                <td>{l.levels.secure}</td>
-                <td>{l.levels.almost}</td>
-                <td>{l.levels.learning}</td>
-                <td>{l.due}</td>
+                <td class="name"><a href={`/eltern/liste/${l.listId}`}>{l.name}</a>{!l.active && <span class="pill" style="margin-left:.4rem">pausiert</span>}</td>
+                <td class="small dir">{DIR[l.direction]}</td>
+                <td data-label="Gesehen">{l.seen}/{l.cards}</td>
+                <td data-label="Sicher">{l.levels.secure}</td>
+                <td data-label="Fast sicher">{l.levels.almost}</td>
+                <td data-label="Am Lernen">{l.levels.learning}</td>
+                <td data-label="Fällig">{l.due}</td>
               </tr>
             ))}
           </tbody>
@@ -73,10 +72,15 @@ const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fr
           {todos.items.map((it) => <li>{it.done ? '✅' : '⬜'} {it.title}{it.tag && <span class="pill" style="margin-left:.4rem">{it.tag}</span>}</li>)}
         </ul>
       )}
-      <table class="days">
-        <thead><tr>{days.map((d) => <th>{weekdayOf(d.date).slice(0, 2)} {shortDate(d.date)}</th>)}</tr></thead>
-        <tbody><tr>{days.map((d) => <td class="small">{d.rounds > 0 ? '✅' : d.answers > 0 ? '·' : '–'}<br />{d.rounds} Runden<br />{d.answers} Antworten</td>)}</tr></tbody>
-      </table>
+      <ul class="days">
+        {days.map((d) => (
+          <li>
+            <strong class="small">{weekdayOf(d.date).slice(0, 2)} {shortDate(d.date)}</strong>
+            <span>{d.rounds > 0 ? '✅' : d.answers > 0 ? '·' : '–'}</span>
+            <span class="small">{d.rounds} {d.rounds === 1 ? 'Runde' : 'Runden'}<br />{d.answers} {d.answers === 1 ? 'Antwort' : 'Antworten'}</span>
+          </li>
+        ))}
+      </ul>
     </div>
 
     <h2>Vokabeltests</h2>
@@ -151,6 +155,21 @@ const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fr
 </Layout>
 <style>
   .plain { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.3rem; }
-  .days th, .days td { text-align: center; }
+  /* Recent days: a row of 7 on wide screens, wrapping on phones (no sideways scrolling). */
+  .days { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(5.2rem, 1fr)); gap: 0.4rem; }
+  .days li { display: flex; flex-direction: column; align-items: center; gap: 0.15rem; text-align: center; padding: 0.4rem 0.2rem; border: 1px solid var(--line); border-radius: 12px; }
+  .days strong { color: var(--muted); font-weight: 600; }
   tr.past { opacity: 0.75; }
+  /* Phones: one small card per list instead of 7 columns (no sideways scrolling). */
+  @media (max-width: 640px) {
+    .progress thead { display: none; }
+    .progress, .progress tbody { display: block; }
+    .progress tr { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.2rem 0.5rem; padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
+    .progress tr:last-child { border-bottom: 0; }
+    .progress td { border: 0; padding: 0; min-width: 0; }
+    .progress td.name { grid-column: 1 / -1; font-weight: 600; }
+    .progress td.dir { grid-column: 1 / -1; color: var(--muted); }
+    .progress td[data-label] { font-variant-numeric: tabular-nums; }
+    .progress td[data-label]::before { content: attr(data-label); display: block; font-size: 0.7rem; line-height: 1.2; color: var(--muted); overflow-wrap: anywhere; }
+  }
 </style>

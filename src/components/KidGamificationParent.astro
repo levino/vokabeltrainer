@@ -2,7 +2,7 @@
 /** Parent area (read-only): level, points, daily goal and badges of a kid.
  * Inserted with one line on src/pages/eltern/kind/[id].astro. */
 import { db, speechFor } from '../lib/config';
-import { kidGamification } from '../lib/gamification';
+import { kidGamification, tage } from '../lib/gamification';
 import WeekDots from './WeekDots.astro';
 
 interface Props {
@@ -21,7 +21,7 @@ const locked = g.badges.filter((b) => !b.unlockedAt);
     <span class="pill">⭐ {g.points} Punkte</span>
     <span class="pill">🎯 Heute zu tun: {g.daily.done}/{g.daily.goal} {g.daily.unit}{g.daily.reached && " ✔"}</span>
     <span class="pill">🏅 {g.unlockedCount} Abzeichen</span>
-    <span class="pill">🔥 Serie {g.streak.current} · beste {g.streak.best}</span>
+    <span class="pill">🔥 Serie: {tage(g.streak.current)} · beste {tage(g.streak.best)}</span>
   </p>
   <div>
     <div class="small muted">Letzte 7 Tage (✔ = alles von „Heute zu tun“ geschafft – je Sprache eine mündliche und eine schriftliche Runde, • = ein bisschen):</div>

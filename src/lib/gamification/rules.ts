@@ -186,8 +186,7 @@ export const weeksReached = (practisedDays: number[], goal: number) => {
 export const bestWeekRun = (practisedDays: number[], goal: number) =>
   bestStreak(weeksReached(practisedDays, goal).map((w) => w / 7));
 
-/** Days in a row up to today (or up to yesterday while today is still open) –
- * the same rule as the streak on the kid home. */
+/** Days in a row up to today (or up to yesterday while today is still open). */
 export const currentStreak = (days: number[], today: number) => {
   const set = new Set(days);
   let n = 0;
@@ -195,12 +194,27 @@ export const currentStreak = (days: number[], today: number) => {
   return n;
 };
 
+/** THE streak ("Serie"), the single rule for every place that shows one (kid
+ * home, week widget, badges page, parent pages, MCP, streak badges): a day
+ * counts when it is practised (see practisedDaysOf), i.e. the same days that
+ * get a ✔ in the week dots. Load it with store.ts#kidStreak or read
+ * kidGamification().streak – never count review days directly. */
+export const streakOf = (practisedDays: number[], today: number) => ({
+  current: currentStreak(practisedDays, today),
+  best: bestStreak(practisedDays),
+});
+
+/** "1 Tag", "2 Tage", "0 Tage". */
+export const tage = (n: number) => `${n} ${n === 1 ? 'Tag' : 'Tage'}`;
+
 /** A friendly line about consistency. Never shaming: a pause is welcomed,
  * missed days are not mentioned. */
 export const encouragement = (o: {
   today: number;
   reviewDays: number[];
   week: WeekView;
+  /** Current streak (streakOf(...).current). */
+  streak: number;
 }): string => {
   const days = [...new Set(o.reviewDays)].filter((d) => d <= o.today).sort((a, b) => a - b);
   if (!days.length) return 'Los geht’s – deine erste Runde wartet auf dich! 🚀';
@@ -208,8 +222,7 @@ export const encouragement = (o: {
   const last = before.at(-1);
   // Back after a pause of at least 3 days (today or about to start).
   if (last !== undefined && o.today - last - 1 >= 3) return 'Schön, dass du wieder da bist! Heute geht’s weiter. 🌈';
-  const streak = currentStreak(days, o.today);
-  if (streak >= 3) return `Du hast die letzten ${streak} Tage super durchgehalten! 🔥`;
+  if (o.streak >= 3) return `Du hast die letzten ${o.streak} Tage super durchgehalten! 🔥`;
   if (o.week.reached) return 'Wochenziel geschafft – super fleißig diese Woche! 🎉';
   if (o.week.practised >= 2) return `Super fleißig diese Woche – schon ${o.week.practised} Tage geübt! 💪`;
   if (days.at(-1) === o.today) return 'Toll, dass du heute geübt hast! 🌟';
@@ -371,25 +384,25 @@ export const ACHIEVEMENTS: readonly Achievement[] = [
     code: 'streak-3',
     emoji: '🔥',
     name: '3 Tage am Stück',
-    description: 'Drei Tage hintereinander gelernt.',
-    hint: 'Lerne an 3 Tagen hintereinander.',
-    ...count(3, (s) => bestStreak(s.reviewDays)),
+    description: 'Drei Tage hintereinander geübt.',
+    hint: 'Schaffe an 3 Tagen hintereinander alles von „Heute zu tun“.',
+    ...count(3, (s) => bestStreak(s.practisedDays)),
   },
   {
     code: 'streak-7',
     emoji: '🚀',
     name: '7 Tage am Stück',
-    description: 'Eine ganze Woche jeden Tag gelernt!',
-    hint: 'Lerne an 7 Tagen hintereinander.',
-    ...count(7, (s) => bestStreak(s.reviewDays)),
+    description: 'Eine ganze Woche jeden Tag geübt!',
+    hint: 'Schaffe an 7 Tagen hintereinander alles von „Heute zu tun“.',
+    ...count(7, (s) => bestStreak(s.practisedDays)),
   },
   {
     code: 'streak-30',
     emoji: '🏅',
     name: '30 Tage am Stück',
     description: 'Einen ganzen Monat jeden Tag. Unglaublich!',
-    hint: 'Lerne an 30 Tagen hintereinander.',
-    ...count(30, (s) => bestStreak(s.reviewDays)),
+    hint: 'Schaffe an 30 Tagen hintereinander alles von „Heute zu tun“.',
+    ...count(30, (s) => bestStreak(s.practisedDays)),
   },
   {
     code: 'daily-goal',

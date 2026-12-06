@@ -73,6 +73,11 @@ describe('streaks and weeks', () => {
     expect(g.currentStreak([1, 2, 3], 5)).toBe(0);
     expect(g.longestPause([1, 2, 10])).toBe(7);
   });
+  it('has one streak rule and a German plural', () => {
+    expect(g.streakOf([1, 2, 3, 7, 8], 8)).toEqual({ current: 2, best: 3 });
+    expect(g.streakOf([], 8)).toEqual({ current: 0, best: 0 });
+    expect([0, 1, 2].map(g.tage)).toEqual(['0 Tage', '1 Tag', '2 Tage']);
+  });
   it('knows weekdays (Monday first)', () => {
     expect(g.weekday(MON)).toBe(0);
     expect(g.weekday(MON + 6)).toBe(6);
@@ -117,7 +122,7 @@ describe('streaks and weeks', () => {
 
 describe('encouraging messages', () => {
   const msg = (today: number, reviewDays: number[], practised = reviewDays, goal = 5) =>
-    g.encouragement({ today, reviewDays, week: g.weekView(today, practised, reviewDays, goal) });
+    g.encouragement({ today, reviewDays, week: g.weekView(today, practised, reviewDays, goal), streak: g.streakOf(practised, today).current });
   it('invites a beginner', () => {
     expect(msg(MON, [])).toContain('erste Runde');
   });
@@ -151,9 +156,9 @@ describe('achievement rules', () => {
     ['mastered-50', { cardsMastered: 50 }, { cardsMastered: 49 }],
     ['mastered-100', { cardsMastered: 100 }, { cardsMastered: 99 }],
     ['mastered-500', { cardsMastered: 500 }, { cardsMastered: 499 }],
-    ['streak-3', { reviewDays: [1, 2, 3] }, { reviewDays: [1, 2, 4] }],
-    ['streak-7', { reviewDays: [1, 2, 3, 4, 5, 6, 7] }, { reviewDays: [1, 2, 3, 4, 5, 6] }],
-    ['streak-30', { reviewDays: Array.from({ length: 30 }, (_, i) => i) }, { reviewDays: Array.from({ length: 29 }, (_, i) => i) }],
+    ['streak-3', { practisedDays: [1, 2, 3] }, { practisedDays: [1, 2, 4] }],
+    ['streak-7', { practisedDays: [1, 2, 3, 4, 5, 6, 7] }, { practisedDays: [1, 2, 3, 4, 5, 6] }],
+    ['streak-30', { practisedDays: Array.from({ length: 30 }, (_, i) => i) }, { practisedDays: Array.from({ length: 29 }, (_, i) => i) }],
     ['daily-goal', { goalDays: 1 }, {}],
     ['daily-goal-10', { goalDays: 10 }, { goalDays: 9 }],
     ['weekly-goal', { practisedDays: [MON, MON + 1, MON + 2, MON + 3, MON + 4], weeklyGoal: 5 }, { practisedDays: [MON, MON + 1, MON + 2, MON + 3, MON + 7], weeklyGoal: 5 }],

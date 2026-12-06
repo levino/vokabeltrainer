@@ -3,7 +3,7 @@
  * to "Meine Abzeichen". Self-contained (loads its own data), inserted with
  * one line on src/pages/k/[kid]/index.astro. */
 import { db, speechFor } from '../lib/config';
-import { kidGamification } from '../lib/gamification';
+import { kidGamification, tage } from '../lib/gamification';
 import WeekDots from './WeekDots.astro';
 
 interface Props {
@@ -63,7 +63,7 @@ const C = 2 * Math.PI * R;
       <div class="small">
         <strong class="week-count">{g.week.practised} von 7 Tagen geübt</strong>
         <span class="muted">{g.week.reached ? ' · Wochenziel geschafft! 🎉' : ` · Wochenziel: ${g.week.goal} Tage`}</span><br />
-        <span class="muted">🔥 Serie: {g.streak.current} {g.streak.current === 1 ? 'Tag' : 'Tage'} · Rekord: {g.streak.best}</span>
+        <span class="muted">🔥 Serie: {tage(g.streak.current)} · Rekord: {tage(g.streak.best)}</span>
       </div>
     </div>
   </div>

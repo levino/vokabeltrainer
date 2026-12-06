@@ -1104,10 +1104,8 @@ export const kidProgress = async (db: D1Database, kid: Kid, t = now()) => {
       .bind(kid.id, DAY, t - 60 * DAY)
       .all<{ day: number; n: number; good: number }>()
   ).results;
+  // The streak ("Serie") is not here: it lives in gamification (streakOf / kidStreak).
   const todayIdx = Math.floor(t / DAY);
-  let streak = 0;
-  const daySet = new Set(days.map((d) => d.day));
-  for (let d = daySet.has(todayIdx) ? todayIdx : todayIdx - 1; daySet.has(d); d--) streak++;
   const today = days.find((d) => d.day === todayIdx);
   const hardest = (
     await db
@@ -1121,7 +1119,6 @@ export const kidProgress = async (db: D1Database, kid: Kid, t = now()) => {
   ).results;
   return {
     lists,
-    streak,
     reviewsToday: today?.n ?? 0,
     correctToday: today?.good ?? 0,
     last60Days: days,

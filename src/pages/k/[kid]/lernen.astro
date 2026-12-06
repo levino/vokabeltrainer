@@ -309,8 +309,12 @@ const payload = {
   .grade { flex-direction: column; min-height: clamp(72px, 14vh, 110px); font-size: 2rem; border-radius: 22px; color: white; }
   .grade span { font-size: 1.05rem; }
   .grade.again { background: var(--again); } .grade.good { background: var(--good); }
-  .oral-grade { display: flex; gap: 0.7rem; justify-content: center; align-items: center; flex-wrap: wrap; }
+  /* One row: "War doch …" and "Weiter" side by side, so the feedback above keeps its room. */
+  .oral-grade { display: flex; gap: 0.6rem; justify-content: center; align-items: stretch; flex-wrap: wrap; }
+  .oral-grade #override { flex: none; padding-inline: 1rem; }
+  .oral-grade .next { flex: 1 1 8rem; max-width: 22rem; }
   .next { background: var(--c); min-width: min(14rem, 100%); }
+  .oral-grade .next { min-width: 0; }
   .done { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 0.5rem; }
   .exam-feedback { font-size: 1.15rem; max-width: 34rem; background: #fff7ed; border: 2px solid #fdba74; border-radius: 16px; padding: 0.8rem 1rem; }
   .trophy { font-size: 5rem; }
@@ -320,6 +324,20 @@ const payload = {
   /* Last item of the full-height column (not fixed): the card area shrinks, so
    * the banner never covers the action buttons at the bottom. */
   .offline { flex: none; margin-top: 0.5rem; background: #fef3c7; text-align: center; padding: 0.5rem; border-radius: 12px; font-weight: 600; }
+  /* Answer shown on a phone: question and answer cards get compact, so the
+   * feedback (verdict, pronunciation colours, tip) fits in the card area above
+   * the pinned buttons instead of disappearing below them. */
+  @media (max-width: 600px), (max-height: 760px) {
+    .stage:has(#answer-box:not([hidden])) .side { padding: 0.6rem 2.6rem 0.55rem; border-radius: 18px; }
+    .stage:has(#answer-box:not([hidden])) .word { font-size: clamp(1.3rem, 5.6vw, 2.4rem); margin: 0.1rem 0; }
+    .stage:has(#answer-box:not([hidden])) .speak { top: 50%; transform: translateY(-50%); }
+    .stage:has(#answer-box:not([hidden])) .verdict { font-size: 1.2rem; padding: 0.35rem; }
+    .stage:has(#answer-box:not([hidden])) .answer-box, .stage:has(#answer-box:not([hidden])) .cardarea { gap: 0.5rem; }
+    .pron { padding: 0.45rem 0.7rem; }
+    .pron-words { margin-top: 0.3rem; }
+    .legend { margin-top: 0.3rem; }
+    .oral-grade .btn-big { min-height: 56px; font-size: 1.15rem; padding: 0.6rem 1rem; }
+  }
   @media (max-width: 420px), (max-height: 700px) {
     .side { padding: 1.1rem 0.8rem 0.9rem; border-radius: 20px; }
     .btn-big { min-height: 60px; font-size: 1.2rem; padding: 0.7rem 1.2rem; }

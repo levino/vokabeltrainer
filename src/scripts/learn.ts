@@ -289,6 +289,7 @@ export const start = (): (() => void) | void => {
     $('comment').hidden = true;
     $('practice-result').hidden = true;
     $('pron').hidden = true;
+    document.querySelector('.cardarea')?.scrollTo({ top: 0 });
     $('counter').textContent = `${finished} / ${total}`;
     $<HTMLSpanElement>('progress').style.width = `${(finished / total) * 100}%`;
     const pc = $('prompt-card');
@@ -501,6 +502,14 @@ export const start = (): (() => void) | void => {
     cardEvent('answered');
   };
 
+  const revealInCardArea = (el: HTMLElement) => {
+    const area = el.closest<HTMLElement>('.cardarea');
+    if (!area) return;
+    const a = area.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.bottom > a.bottom) area.scrollBy({ top: Math.min(r.bottom - a.bottom + 8, r.top - a.top), behavior: 'smooth' });
+  };
+
   const showComment = (card: SessionCard, r: SpokenResult, target: 'answer' | 'foreign') => {
     const box = $('comment');
     box.hidden = false;
@@ -509,6 +518,9 @@ export const start = (): (() => void) | void => {
       if (current?.card !== card) return;
       box.textContent = text ? `💬 ${text}` : '';
       box.hidden = !text;
+      // The tip arrives late: if it ended up below the visible part of the
+      // card area (small phones), scroll it in – never behind the buttons.
+      if (text) revealInCardArea(box);
     });
   };
 

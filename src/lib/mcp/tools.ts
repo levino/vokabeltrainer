@@ -478,7 +478,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         (['secure', 'almost', 'learning', 'new'] as const).map((k) => `${l.levels[k]} ${LEVEL_LABEL[k]}`).join(', ');
       const lines = [
         `${kid.emoji} ${kid.name}`,
-        `Heute: ${p.reviewsToday} Abfragen, davon ${p.correctToday} gewusst · Serie: ${p.streak} Tage`,
+        `Heute: ${p.reviewsToday} Abfragen, davon ${p.correctToday} gewusst`,
         `Heute zu tun: ${todos.items.filter((i) => i.done).length} von ${todos.items.length} erledigt${todos.items.length ? ` (${todos.items.map((i) => `${i.done ? '✅' : '⬜'} ${i.title}${i.tag ? ` – ${i.tag}` : ''}`).join('; ')})` : ''}`,
         `Letzte 7 Tage: ${days.map((d) => `${weekdayOf(d.date).slice(0, 2)} ${shortDate(d.date)} ${d.rounds} Runden/${d.answers} Antworten`).join(' · ')}`,
         ...(await gamificationLines(db, kid)),
