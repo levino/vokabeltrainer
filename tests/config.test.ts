@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 const vars: Record<string, string | undefined> = {};
 vi.mock('cloudflare:workers', () => ({ env: vars }));
 
-const { devLoginAllowed, devLoginEnabled } = await import('../src/lib/config');
+const { backgroundSynthesizer, devLoginAllowed, devLoginEnabled, speechServices } = await import('../src/lib/config');
+const { stubRecognizer, stubSynthesizer } = await import('../src/lib/speech');
 
 const u = (s: string) => new URL(s);
 const PROD = 'https://vokabeltrainer.levinkeller.de/login';
@@ -40,5 +41,30 @@ describe('devLoginEnabled (reads the Worker env)', () => {
     expect(devLoginEnabled(u(PREVIEW))).toBe(true);
     expect(devLoginEnabled(u(PROD))).toBe(false);
     delete vars.PREVIEW;
+  });
+});
+
+describe('speechServices', () => {
+  it('uses the stubs only with SPEECH_STUB=1 on localhost', () => {
+    const local = speechServices({ SPEECH_STUB: '1' }, u(LOCAL));
+    expect(local.synth).toBe(stubSynthesizer);
+    expect(local.recognize).toBe(stubRecognizer);
+    expect(local.comment).not.toBeNull();
+    const prod = speechServices({ SPEECH_STUB: '1' }, u(PROD));
+    expect(prod).toEqual({ synth: null, recognize: null, comment: null });
+  });
+
+  it('uses Azure and Claude when their keys are set, nothing otherwise (previews: "nicht eingerichtet")', () => {
+    const prod = speechServices({ AZURE_SPEECH_KEY: 'k', AZURE_SPEECH_REGION: 'germanywestcentral', ANTHROPIC_API_KEY: 'a' }, u(PROD));
+    expect(prod.synth?.id).toBe('azure');
+    expect(prod.recognize).toBeTypeOf('function');
+    expect(prod.comment).toBeTypeOf('function');
+    expect(speechServices({}, u(PREVIEW))).toEqual({ synth: null, recognize: null, comment: null });
+  });
+
+  it('gives the queue consumer Azure, the stub in development, or nothing', () => {
+    expect(backgroundSynthesizer({ AZURE_SPEECH_KEY: 'k' })?.id).toBe('azure');
+    expect(backgroundSynthesizer({ SPEECH_STUB: '1' })).toBe(stubSynthesizer);
+    expect(backgroundSynthesizer({})).toBeNull();
   });
 });

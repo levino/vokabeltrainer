@@ -112,8 +112,8 @@ export const claudeTranscriber =
   };
 
 /** Local development and e2e: "reads" the expected answers, with a typo in
- * the first one so the "fast" path is visible. Never used in production
- * (see transcriberFor in config.ts). */
+ * the first one so the "small slip: right, spelling shown" path is visible.
+ * Never used in production (see transcriberFor in config.ts). */
 export const stubTranscriber =
   (test: { items: TestItem[] }): Transcriber =>
   async (_image, items) =>
@@ -122,5 +122,5 @@ export const stubTranscriber =
       return { number: it.n, text: it.n === 1 ? typo(expected) : expected, legible: true };
     });
 
-/** "der Hund" → "der Hunt": swaps the last letter (keeps it "fast"). */
+/** "der Hund" → "der Hunt": swaps the last letter (one slip: still right). */
 const typo = (s: string) => (s.length > 3 ? s.slice(0, -1) + (s.at(-1) === 't' ? 'd' : 't') : s);

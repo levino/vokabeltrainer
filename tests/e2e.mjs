@@ -1,6 +1,8 @@
 // End-to-end walk-through against a running dev server (npm run dev):
 //   BASE_URL=http://localhost:4321 node tests/e2e.mjs [screenshot-dir]
-// Uses /auth/dev-login (DEV_LOGIN=1 in .dev.vars, localhost only).
+// Uses /auth/dev-login (DEV_LOGIN=1 in .dev.vars, localhost only) and the
+// speech stubs (SPEECH_STUB=1: Azure STT/TTS and Claude's comment). The
+// microphone is Chromium's fake device (a beep), permission auto-granted.
 import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 
@@ -13,8 +15,8 @@ const assert = (cond, msg) => {
   console.log(`✓ ${msg}`);
 };
 
-const browser = await chromium.launch();
-const ctx = await browser.newContext({ ...devices['iPad (gen 7) landscape'], locale: 'de-DE' });
+const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+const ctx = await browser.newContext({ ...devices['iPad (gen 7) landscape'], locale: 'de-DE', permissions: ['microphone'] });
 const page = await ctx.newPage();
 page.on('pageerror', (e) => console.error('pageerror', e));
 const shot = async (name) => shots && page.screenshot({ path: `${shots}/${name}.png`, fullPage: true });
@@ -105,10 +107,17 @@ await page.goto(`${BASE}/`);
 await shot('05-kid-picker');
 await page.click(`a.kid:has-text("${kidName}")`);
 assert(await page.isVisible('text=4 Karten warten'), 'kid home shows 4 waiting cards');
+assert(await page.isVisible('a.go:has-text("Mündlich")'), 'kid home offers written and oral practice');
 await shot('06-kid-home');
-await page.click('a.go');
+await page.click('a.go:has-text("Schriftlich")');
 await page.waitForSelector('#prompt');
 await shot('07-learn-prompt');
+// Read-aloud goes through /api/audio/<lang>/<text> (Azure in production, stub clip here).
+const [tts] = await Promise.all([page.waitForResponse((r) => r.url().includes('/api/audio/')), page.click('#speak-prompt')]);
+assert([200, 206].includes(tts.status()) && (tts.headers()['content-type'] ?? '').startsWith('audio/'), `speaker plays a server clip (${tts.status()})`);
+const again = await page.request.get(tts.url());
+assert(again.headers()['x-audio-cache'] === 'hit', 'the clip is cached in R2');
+assert((await page.locator('.grade').count()) === 2, 'written mode has only richtig / falsch');
 const seen = [];
 for (let i = 0; i < 12 && !(await page.isVisible('#done')); i++) {
   const prompt = await page.textContent('#prompt');
@@ -129,8 +138,11 @@ await page.goto(`${BASE}/`);
 await page.click(`a.kid:has-text("${kidName}")`);
 assert(await page.isVisible('text=Für heute ist alles geschafft'), 'nothing left today');
 await page.click('a:has-text("Pauken (alle Wörter)")');
+assert(await page.isVisible('text=Wie willst du üben?'), 'cramming asks for the practice mode first');
+await page.click('a.mode-btn:has-text("Schriftlich")');
 await page.waitForSelector('#prompt');
 assert((await page.textContent('#counter')).trim() === '0 / 4', 'cram session contains all 4 words');
+
 
 // Written test: photo of the sheet, read by the stub transcriber (TRANSCRIBE_STUB=1,
 // localhost only), which "reads" the right answers with a typo in no. 1.
@@ -149,12 +161,15 @@ await page.setInputFiles('#photo', { name: 'zettel.jpg', mimeType: 'image/jpeg',
 await page.waitForSelector('#review:not([hidden])');
 assert((await page.locator('#results li').count()) === 4, 'all 4 answers come back graded');
 const first = page.locator('#results li[data-n="1"]');
-assert((await first.getAttribute('class')).includes('hard'), 'the typo in no. 1 is graded "fast"');
-assert((await first.textContent()).includes('Richtig:'), 'the mistake shows the correction');
-assert((await page.locator('#results li.good').count()) === 3, 'the other 3 answers are right');
+assert((await first.getAttribute('class')).includes('good'), 'the small typo in no. 1 still counts as right');
+assert((await first.textContent()).includes('Richtig:'), 'the typo shows the correct spelling');
+assert((await page.locator('#results li.good').count()) === 4, 'all 4 answers are right');
+assert((await page.locator('#results li.hard').count()) === 0, 'no "fast" grade any more');
 await shot('14-test-review');
+await first.locator('button:has-text("doch falsch")').click();
+assert((await page.locator('#results li.good').count()) === 3, 'the kid can overrule a grade');
 await first.locator('button:has-text("war doch richtig")').click();
-assert((await page.locator('#results li.good').count()) === 4, 'the kid can overrule a grade');
+assert((await page.locator('#results li.good').count()) === 4, '… and back');
 await page.click('#finish');
 await page.waitForSelector('#done:not([hidden])');
 assert((await page.textContent('#score')).trim() === '4 von 4 richtig', 'score after finishing');
@@ -166,12 +181,72 @@ await page.click(`a.kid:has-text("${kidName}")`);
 await page.click('button:has-text("Test schreiben")');
 await page.waitForURL(/\/test\/[^/]+$/);
 await page.click('#write .self-btn');
+assert((await page.locator('#results li').first().locator('.grade-btns button').count()) === 2, 'self-correction: richtig / falsch only');
 assert(await page.isVisible('#finish:disabled'), 'self-correction needs a grade for every answer');
 const rows = page.locator('#results li');
 for (let i = 0; i < 4; i++) await rows.nth(i).locator(`button[data-grade="${i === 0 ? 'again' : 'good'}"]`).click();
 await page.click('#finish');
 await page.waitForSelector('#done:not([hidden])');
 assert((await page.textContent('#score')).trim() === '3 von 4 richtig', 'self-corrected test is saved');
+
+// Oral mode: a French list learned German → French, so answers get pronunciation scores.
+const frName = `Französisch ${run}`;
+await call('create_list', { name: frName, foreign_lang: 'fr' });
+await call('add_vocab', { list: frName, items: [{ foreign: 'le chien', native: 'der Hund' }, { foreign: 'la maison', native: 'das Haus' }] });
+await call('assign_list', { kid: kidName, list: frName, direction: 'to_foreign' });
+await page.goto(`${BASE}/`);
+await page.click(`a.kid:has-text("${kidName}")`);
+assert(await page.isVisible('text=2 Karten warten'), 'the two new French words are waiting');
+await page.click('a.go:has-text("Mündlich")');
+await page.waitForSelector('#record');
+assert(await page.isVisible('text=Sag die Lösung auf Französisch'), 'oral mode asks to say the answer');
+// The stub hears the expected answer; e2e picks its variant per request.
+// weak (1st answer), normal (practice), silent + wrong (2nd card).
+const variants = ['weak', '', 'silent', 'wrong'];
+await page.route('**/api/speech?*', (route) => {
+  const v = variants.shift();
+  return route.continue({ url: v ? `${route.request().url()}&stub=${v}` : route.request().url() });
+});
+// The fake microphone beeps with pauses, so recording may also stop by
+// itself (pause detection); otherwise the second tap stops it.
+const say = async () => {
+  await page.click('#record');
+  await page.waitForSelector('#record.on');
+  await page.waitForTimeout(700);
+  await page.locator('#record.on').click({ force: true, timeout: 1000 }).catch(() => {});
+};
+// 1st card: right, one weak word → pronunciation shown, weak word marked, Claude's tip.
+await say();
+await page.waitForSelector('#answer-box:not([hidden])');
+assert((await page.textContent('#verdict')).includes('Richtig'), 'spoken answer judged right');
+assert(await page.isVisible('#pron'), 'pronunciation score is shown');
+assert((await page.locator('#pron-words .w.bad').count()) === 1, 'the weak word is highlighted');
+await page.waitForFunction(() => /„/.test(document.getElementById('comment')?.textContent ?? ''));
+assert(true, 'a short AI comment follows for weak pronunciation');
+await shot('16-oral-weak');
+await page.click('#practice');
+await page.waitForTimeout(700);
+if ((await page.textContent('#practice')).includes('Fertig')) await page.click('#practice', { force: true, timeout: 1000 }).catch(() => {});
+await page.waitForFunction(() => /ausgesprochen|Richtig gesagt|Übe noch/.test(document.getElementById('practice-result')?.textContent ?? ''));
+assert(true, 'pronunciation practice of the foreign word');
+await page.click('#next');
+// 2nd card: nothing understood → retry offered; then wrong → comment, kid overrules.
+await say();
+await page.waitForSelector('#self-check:not([hidden])');
+assert((await page.textContent('#hint')).includes('nichts verstanden'), 'nothing understood: retry or check yourself');
+await say();
+await page.waitForSelector('#answer-box:not([hidden])');
+assert((await page.textContent('#verdict')).includes('Nicht ganz'), 'wrong spoken answer is judged wrong');
+assert(!(await page.isVisible('#pron')), 'no pronunciation score for a wrong word');
+await page.waitForFunction(() => (document.getElementById('comment')?.textContent ?? '').includes('Richtig ist'));
+assert(true, 'AI comment names the right answer');
+await shot('17-oral-wrong');
+await page.click('#override');
+assert((await page.textContent('#verdict')).includes('Richtig'), 'kid can overrule: "war doch richtig"');
+await page.click('#next');
+await page.waitForSelector('#done:not([hidden])');
+assert((await page.textContent('#done-text')).includes('2 Karten geschafft'), 'oral round finished');
+await page.unroute('**/api/speech?*');
 
 // Read-only parent area reflects what Claude set up and the kid learned.
 const noForms = async (what) => {

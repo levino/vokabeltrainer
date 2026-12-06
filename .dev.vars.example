@@ -6,3 +6,7 @@ DEV_LOGIN=1
 TRANSCRIBE_STUB=1
 # Or read them for real (production: wrangler secret put ANTHROPIC_API_KEY):
 # ANTHROPIC_API_KEY=
+# Oral mode and read-aloud: stubs for Azure Speech (recognition, TTS) and Claude's comment (localhost only).
+SPEECH_STUB=1
+# Or for real (production: wrangler secret put AZURE_SPEECH_KEY); then remove SPEECH_STUB:
+# AZURE_SPEECH_KEY=

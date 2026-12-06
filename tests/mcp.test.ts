@@ -13,6 +13,10 @@ beforeAll(async () => {
 });
 afterAll(() => dispose());
 
+/** Records what the MCP tools enqueue for read-aloud pre-generation. */
+const enqueued: { text: string; lang: string }[] = [];
+const speechQueue = { sendBatch: async (m: Iterable<{ body: { text: string; lang: string } }>) => void enqueued.push(...[...m].map((x) => x.body)) };
+
 let id = 0;
 const post = (method: string, params: Record<string, unknown> = {}, asUser = userId) =>
   handleMcp(
@@ -23,6 +27,7 @@ const post = (method: string, params: Record<string, unknown> = {}, asUser = use
     }),
     db,
     asUser,
+    speechQueue,
   );
 
 const rpc = async (method: string, params?: Record<string, unknown>): Promise<any> => {
@@ -104,5 +109,30 @@ describe('mcp protocol', () => {
   it('rejects unknown users', async () => {
     const res = await post('tools/list', {}, 'no-such-user');
     expect(res.status).toBe(403);
+  });
+});
+
+describe('read-aloud pre-generation', () => {
+  it('add_vocab, update_vocab and a language change enqueue the texts', async () => {
+    await call('create_list', { name: 'Queue-Liste', foreign_lang: 'fr' });
+    enqueued.length = 0;
+    await call('add_vocab', { list: 'Queue-Liste', items: [{ foreign: 'le chien', native: 'der Hund' }] });
+    expect(enqueued).toEqual([
+      { text: 'le chien', lang: 'fr' },
+      { text: 'der Hund', lang: 'de' },
+    ]);
+    const listed = (await call('list_vocab', { list: 'Queue-Liste' })).text;
+    const vid = /\[id ([^\]]+)\]/.exec(listed)![1];
+    enqueued.length = 0;
+    await call('update_vocab', { id: vid, foreign: 'le chat' });
+    expect(enqueued).toEqual([
+      { text: 'le chat', lang: 'fr' },
+      { text: 'der Hund', lang: 'de' },
+    ]);
+    enqueued.length = 0;
+    await call('update_vocab', { id: vid, notes: 'nur Notiz' });
+    expect(enqueued).toEqual([]);
+    await call('update_list', { list: 'Queue-Liste', foreign_lang: 'es' });
+    expect(enqueued).toContainEqual({ text: 'le chat', lang: 'es' });
   });
 });

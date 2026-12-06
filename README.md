@@ -3,12 +3,37 @@
 Vokabeltrainer für die Kinder, gebaut fürs Tablet. Ein Elternteil meldet sich einmal über
 `id.levinkeller.de` (Zitadel) an, danach tippen die Kinder ihr Profil an und lernen:
 
-1. Das Wort erscheint (auf Wunsch vorgelesen 🔊).
-2. Das Kind schreibt die Lösung auf einen Zettel **oder sagt sie** (🎤, Spracherkennung im Browser).
-3. **Aufdecken**, dann ehrlich bewerten: ❌ Nicht gewusst · 🤔 Fast · ✅ Gewusst.
-   Nach dem Sprechen schlägt die App die Bewertung vor.
-4. Nicht gewusste Wörter kommen in derselben Runde ein paar Karten später noch einmal.
-5. **Aussprache üben** 🗣️: Wort vorsprechen lassen, nachsprechen, die Spracherkennung prüft.
+Vor jeder Runde wählt das Kind, **wie** es übt (auf der Kinderseite zwei Knöpfe, sonst eine
+Auswahlseite):
+
+**✏️ Schriftlich**
+1. Das Wort erscheint (🔊 liest es vor, neue Fremdwörter einmal automatisch).
+2. Das Kind schreibt die Lösung auf einen Zettel, tippt **Aufdecken** und bewertet ehrlich:
+   nur noch ❌ **Falsch** · ✅ **Richtig** (kein „Fast“ mehr; `again` / `good` im Lernplan).
+
+**🎤 Mündlich**
+1. Das Kind tippt auf das große 🎤 und sagt die Lösung (Aufnahme endet nach einer Sprechpause, nach
+   8 s oder auf Tippen).
+2. Die Aufnahme geht als 16-kHz-WAV an den Server, der sie an **Azure AI Speech** weiterreicht. Zwei
+   Anfragen laufen parallel: eine reine Erkennung entscheidet, *was* gesagt wurde (dieselbe unscharfe
+   Prüfung wie beim Test, für Gesprochenes etwas strenger: kurze Wörter müssen stimmen), eine
+   **Aussprachebewertung** (Pronunciation Assessment, Referenz = Lösung) sagt, *wie gut*. Getrennt,
+   weil die Referenz die Erkennung verbiegt: ein „the house“ gegen die Referenz „the mouse“ kommt als
+   „the mouse“ (88/100) zurück.
+3. Das Kind sieht ✅ Richtig / ❌ Nicht ganz, was verstanden wurde, bei Fremdsprache die Aussprache
+   (Sterne, Punkte, schwache Wörter farbig markiert) und kann **„War doch richtig“** / „War doch falsch“
+   tippen, dann **Weiter**. Bei falscher Antwort wird die Lösung vorgelesen.
+4. Nur wenn die Antwort falsch oder die Aussprache schwach war (gesamt < 70 oder ein Wort < 60), schreibt
+   **Claude** (`claude-sonnet-5-5`, `effort: low`, ohne Denken, Server-Fallback) ein, zwei ermutigende
+   Sätze dazu – getrennt nachgeladen, damit das Ergebnis sofort da ist.
+5. Nach dem Aufdecken: 🔊 **Richtig anhören** und 🗣️ **Nachsprechen üben** (bewertet nur die Aussprache
+   des Fremdworts, ändert die Bewertung nicht). 🤷 **Weiß ich nicht** zeigt die Lösung (zählt als falsch).
+6. Rückfall auf Selbstbewertung: nichts verstanden → „Noch mal?“ oder **Selbst prüfen**; Mikrofon
+   verweigert/nicht vorhanden, Dienst gestört oder nicht eingerichtet → für den Rest der Runde
+   Aufdecken + ❌/✅ mit Hinweis. Sprachen ohne Azure-Stimme (Latein) prüft das Kind immer selbst.
+
+Nicht gewusste Wörter kommen in derselben Runde ein paar Karten später noch einmal. Ältere gespeicherte
+Bewertungen „fast“ (`hard`) bleiben gültig; die Lernverfahren kennen sie weiterhin.
 
 **Pauken** ist der Modus vor der Klassenarbeit: alle Wörter einer Liste, gemischt, bis jedes einmal
 sitzt. Er verschiebt den Lernplan nicht.
@@ -21,11 +46,12 @@ nummeriert. Das Kind schreibt „1. …, 2. …“ auf Papier und fotografiert d
 Browser auf max. 1600 px verkleinert, an den Server geschickt und **nicht gespeichert**:
 Claude (`claude-sonnet-5-5`, offizielles `@anthropic-ai/sdk`, Structured Outputs, `effort: low`,
 Server-Fallback bei Ablehnung) schreibt nur ab, was dasteht – inkl. Rechtschreibfehlern. Das Modell
-bekommt je Nummer nur die erwartete *Sprache*, nie die Lösung. Bewertet wird in der App mit derselben
-unscharfen Prüfung wie beim Lernen (Artikel, Akzente, kleine Tippfehler → richtig / fast / falsch).
+bekommt je Nummer nur die erwartete *Sprache*, nie die Lösung. Bewertet wird in der App mit einer
+unscharfen Prüfung: Artikel und Akzente egal, ein kleiner Tippfehler zählt **richtig**, die richtige
+Schreibweise wird aber angezeigt; sonst falsch (nur noch richtig/falsch).
 Das Kind sieht pro Nummer, was gelesen wurde, die Lösung und die Bewertung und kann jede korrigieren
 („war doch richtig“ / „doch falsch“), dann **Fertig** → „6 von 8 richtig“. Klappt das Lesen nicht:
-neues Foto oder **selbst korrigieren** (Lösungen aufdecken, ❌ 🤔 ✅).
+neues Foto oder **selbst korrigieren** (Lösungen aufdecken, ❌ ✅).
 
 Jede Antwort geht als Abfrage mit `mode = 'test'` in den Lernplan (wie beim Lernen, also mit
 Wirkung auf die Wiederholungstermine – eine aufgeschriebene Antwort ohne Hilfe ist ein mindestens so
@@ -36,6 +62,41 @@ D1 (`tests`, `migrations/0002_tests.sql`); Eltern sehen sie auf der Kind-Seite, 
 Secret: `wrangler secret put ANTHROPIC_API_KEY`. Lokal liest mit `TRANSCRIBE_STUB=1` in `.dev.vars`
 ein Platzhalter „die Lösungen mit einem Tippfehler“ (nur auf localhost wirksam); für echtes Lesen
 stattdessen `ANTHROPIC_API_KEY=…` in `.dev.vars` eintragen.
+
+## Vorlesen und Sprache (Azure AI Speech) 🔊
+
+- **Vorlesen** überall mit Azure-Neural-Stimmen statt der Browserstimme: `GET /api/audio/<sprache>/<text>`
+  (hinter dem Login, eine feste URL je Text, `cache-control: private, max-age=31536000, immutable`; der
+  PWA-Service-Worker cacht `/api/audio/` cache-first). Der Server holt den Clip aus **R2**
+  (`vokabeltrainer-audio`, Binding `AUDIO`; Schlüssel `tts/azure/<stimme>/sha256(stimme, tempo, text)`)
+  oder erzeugt ihn per REST (SSML, `-10 %` Tempo, mp3 24 kHz/48 kbit) und legt ihn ab.
+- **Vorab erzeugen:** `add_vocab`, `update_vocab` (geänderter Text) und `update_list` (geänderte
+  Sprache) legen je Text eine Nachricht `{text, lang}` in die **Queue** `vokabeltrainer-tts`
+  (dedupliziert, `sendBatch`). Der `queue()`-Handler in `src/worker.ts` erzeugt fehlende Clips unter
+  demselben Schlüssel (vorhandene werden übersprungen); Fehler → `retry` mit Backoff, nach 5 Versuchen
+  in die Dead-Letter-Queue `vokabeltrainer-tts-dlq`. Hängt die Queue, erzeugt die Abspiel-Route den
+  Clip beim ersten Tippen (≈ 0,8 s). Einmalig für alle vorhandenen Wörter:
+  `NODE_USE_ENV_PROXY=1 node scripts/backfill-tts.mjs` (`--dry-run` zählt nur).
+- **Stimmen** (`src/lib/voices.ts`): en-GB Sonia, fr-FR Denise, es-ES Elvira, it-IT Elsa, de-DE Katja,
+  nl-NL Fenna, pt-PT Raquel, ru-RU Svetlana, pl-PL Zofia, tr-TR Emel, zh-CN Xiaoxiao, ja-JP Nanami,
+  el-GR Athina, sv-SE Sofie, da-DK Christel (Standard-Neural: klar und günstig; HD-Stimmen wären
+  doppelt so teuer und bei Einzelwörtern kaum besser). Latein hat keine Stimme: kein 🔊.
+- **Rückfall:** Kann der Server nicht vorlesen (Previews ohne Schlüssel, Störung), liest die
+  Browserstimme (`speechSynthesis`) – nur als dieser Notfall. Die Browser-Spracherkennung
+  (`webkitSpeechRecognition`) ist entfernt.
+- **Erkennung:** `POST /api/speech?vocab=…&direction=…&target=answer|foreign` mit WAV-Body (im Browser
+  per Web Audio aufgenommen und auf 16 kHz mono 16 bit umgerechnet, `src/lib/wav.ts`; max. 10 s). Die
+  erwartete Lösung lädt der Server aus D1. `POST /api/speech/comment` holt den Claude-Kommentar.
+
+Azure-Ressourcen: Ressourcengruppe `vokabeltrainer`, Speech-Ressource `vokabeltrainer-speech`
+(S0, `germanywestcentral`); Var `AZURE_SPEECH_REGION`, Secret `AZURE_SPEECH_KEY`
+(`wrangler secret put AZURE_SPEECH_KEY`). Gemessen (Dez. 2026, aus Deutschland): Vorlesen ≈ 0,7–0,9 s
+beim ersten Mal, danach aus R2 ≈ 20 ms; Erkennung + Aussprache parallel ≈ 0,95–1,05 s.
+
+**Kosten** (Listenpreise S0, grob): Vorlesen 15 $ je 1 Mio. Zeichen – ein Wort wird nur einmal erzeugt,
+1000 Wörter ≈ 15 000 Zeichen ≈ 0,25 $. Erkennung ≈ 1 $ je Audiostunde, Aussprachebewertung ähnlich; eine
+Antwort (≈ 3 s, zwei Anfragen) ≈ 0,002 $, 100 Karten am Tag ≈ 5 $ im Monat. Claude-Kommentar nur bei
+falsch/schwach, je ≈ 0,002 $. R2 und Queues liegen im kostenlosen Rahmen.
 
 ## Lernmethoden (pro Kind einstellbar)
 
@@ -60,7 +121,7 @@ Schema: `migrations/`.
 Elternbereich: `/eltern` ist **nur lesend** (Kinder, Listen, Vokabeln, Zuweisungen, Lernstand,
 schwierige Wörter, Einstellungen). Anlegen, Ändern und Löschen läuft ausschließlich über Claude mit dem
 MCP-Connector (siehe unten). Vom Web aus wird nur geschrieben, was die Kinder beim Lernen antworten
-(`POST /api/review`) und im Test (`POST /k/<kind>/test`, `/api/tests/<id>/read|finish`), sowie An- und Abmelden.
+(`POST /api/review`; `/api/speech` und `/api/audio` schreiben nichts in D1) und im Test (`POST /k/<kind>/test`, `/api/tests/<id>/read|finish`), sowie An- und Abmelden.
 
 ## KI / MCP
 
@@ -86,8 +147,9 @@ Tools: `overview`, `create_kid`, `update_kid`, `delete_kid`, `create_list`, `upd
 | Domain | `vokabeltrainer.levinkeller.de` (Custom Domain des Workers `vokabeltrainer`, Account „Levins Projekte“) |
 | Datenbank | D1 `vokabeltrainer` (`64aafd3e-…`), Migrationen in `migrations/`, laufen bei jedem Deploy |
 | OAuth-Speicher | KV `vokabeltrainer-oauth` (`OAUTH_KV`) |
+| Audio | R2 `vokabeltrainer-audio` (`AUDIO`), Queue `vokabeltrainer-tts` (+ `-dlq`), Azure Speech `vokabeltrainer-speech` |
 | Login | Zitadel `id.levinkeller.de`, Projekt `vokabeltrainer`, App `vokabeltrainer-web` (Code-Flow, Client-Secret **und** PKCE) |
-| Secrets | `OIDC_CLIENT_SECRET`, `ANTHROPIC_API_KEY` (Worker-Secrets). Der Schlüssel für Session-Cookies erzeugt die App selbst und legt ihn in D1 ab (`app_secrets`). |
+| Secrets | `OIDC_CLIENT_SECRET`, `ANTHROPIC_API_KEY`, `AZURE_SPEECH_KEY` (Worker-Secrets). Der Schlüssel für Session-Cookies erzeugt die App selbst und legt ihn in D1 ab (`app_secrets`). |
 | Deploy | Cloudflare Workers Builds aus `main`: Build `npm run build`, Deploy `npm run deploy` |
 | Previews | Jeder andere Branch: `npm run deploy:preview` → `wrangler preview`, eigene D1 `vokabeltrainer-preview` und KV `vokabeltrainer-preview-oauth`, mit Demodaten |
 
@@ -98,8 +160,12 @@ Branches außer `main` werden als Preview des Workers ausgerollt
 Sie berühren keine Produktionsdaten:
 
 - Der `previews`-Block in `wrangler.jsonc` bindet `DB` an die D1
-  `vokabeltrainer-preview` und `OAUTH_KV` an die KV `vokabeltrainer-preview-oauth`
-  und setzt `PREVIEW=1` (Vars und Bindings werden nicht von oben geerbt).
+  `vokabeltrainer-preview`, `OAUTH_KV` an die KV `vokabeltrainer-preview-oauth` und
+  `AUDIO` an den R2-Bucket `vokabeltrainer-audio-preview` und setzt `PREVIEW=1` (Vars
+  und Bindings werden nicht von oben geerbt). Previews haben keine Secrets: Mündlich
+  zeigt „nicht eingerichtet“, Vorlesen nimmt die Browserstimme, Fotos lesen geht nicht.
+  Keine Queue: `wrangler preview` bindet nur Producer, keine Consumer – ohne
+  `TTS_QUEUE` wird schlicht nichts vorab erzeugt.
 - `npm run deploy:preview` wendet die Migrationen auf die Preview-DB an
   (über `scripts/preview-db.wrangler.jsonc`, das nur diese DB kennt), spielt
   `scripts/seed-preview.sql` ein (idempotent: Familie Demo, Mia 🦊 und Ben 🐼,
@@ -133,6 +199,11 @@ cp .dev.vars.example .dev.vars
 ```bash
 npm install && npm run dev
 ```
+Mit `SPEECH_STUB=1` in `.dev.vars` (nur auf localhost wirksam) ersetzen Stubs Azure (Erkennung „hört“
+die Lösung, Vorlesen liefert ein stilles WAV) und den Claude-Kommentar; die e2e-Tests wählen per
+`&stub=weak|wrong|silent` die anderen Fälle und nutzen Chromiums Fake-Mikrofon. Ein optionaler
+Live-Test gegen Azure: `AZURE_SPEECH_KEY=… AZURE_LIVE_WAV=clip.wav npx vitest run tests/azure-live.test.ts`.
+
 Lokal gibt es unter `/login` einen Test-Login (nur mit `DEV_LOGIN=1` und nur auf localhost). Mit `npx wrangler d1 execute DB --local --file scripts/seed-preview.sql` bekommt er dieselben Demodaten wie die Previews.
 
 ```bash

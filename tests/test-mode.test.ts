@@ -78,7 +78,7 @@ describe('grading', () => {
     { n: 5, vocab_id: 'v5', direction: 'to_native', prompt: 'the tree', expected: 'der Baum', lang: 'de' },
     { n: 6, vocab_id: 'v6', direction: 'to_native', prompt: 'green', expected: 'grün', lang: 'de' },
   ];
-  it('uses the learning-mode match (articles, alternatives, typos)', () => {
+  it('is binary: articles, alternatives and a small typo are right (spelling shown), the rest wrong', () => {
     const r = data.gradeAnswers(items, [
       { number: 1, text: 'Hund', legible: true },
       { number: 2, text: 'cat', legible: true },
@@ -87,7 +87,8 @@ describe('grading', () => {
       { number: 5, text: 'Baum', legible: false },
       // number 6 missing on the sheet
     ]);
-    expect(r.map((x) => x.auto)).toEqual(['good', 'good', 'good', 'hard', 'again', 'again']);
+    expect(r.map((x) => x.auto)).toEqual(['good', 'good', 'good', 'good', 'again', 'again']);
+    expect(r.map((x) => x.exact)).toEqual([true, true, true, false, false, false]);
     expect(r.map((x) => x.grade)).toEqual(r.map((x) => x.auto));
     expect(r[4]).toMatchObject({ read: 'Baum', legible: false });
     expect(r[5]).toMatchObject({ read: '', legible: false });
@@ -106,20 +107,21 @@ describe('finishing a test', () => {
     const transcribe: Transcriber = stubTranscriber(test);
     const answers = await transcribe({ data: '', mediaType: 'image/jpeg' }, test.items.map((i) => ({ n: i.n, lang: i.lang })));
     const results = data.gradeAnswers(test.items, answers);
-    expect(results.map((r) => r.auto)).toEqual(['hard', 'good', 'good']); // the stub's typo in no. 1
+    // The stub's typo in no. 1 counts as right, but not exact (the sheet shows the spelling).
+    expect(results.map((r) => [r.auto, r.exact])).toEqual([['good', false], ['good', true], ['good', true]]);
     expect(await data.claimTestRead(db, test)).toBe(true);
     await data.saveTestReading(db, test, results);
 
     const reloaded = await data.getTest(db, family.id, test.id);
     expect(reloaded).toMatchObject({ source: 'photo', reads: 1 });
-    // The kid says no. 1 was right after all, and no. 3 was actually wrong.
+    // The kid says no. 3 was actually wrong (misread).
     const t = Date.now();
     const r = await data.finishTest(db, kid, reloaded, { grades: ['good', 'good', 'again'], source: 'photo' }, t);
     expect(r).toEqual({ score: 2, total: 3, alreadyFinished: false });
 
     const done = await data.getTest(db, family.id, test.id);
     expect(done.finished_at).toBe(t);
-    expect(done.results![0]).toMatchObject({ n: 1, auto: 'hard', grade: 'good' });
+    expect(done.results![0]).toMatchObject({ n: 1, auto: 'good', exact: false, grade: 'good' });
     expect(done.results![0].read).not.toBe('der Hund');
 
     const reviews = (
@@ -148,6 +150,7 @@ describe('finishing a test', () => {
     await expect(data.finishTest(db, kid, test, { grades: ['good', 'nope' as data.TestResult['grade']], source: 'self' })).rejects.toThrow(
       data.UserError,
     );
+    // "hard" is no longer offered but still accepted (pages loaded before the update).
     const r = await data.finishTest(db, kid, test, { grades: ['hard', 'good'], source: 'self' });
     expect(r.score).toBe(1);
     const [done] = await data.kidTests(db, kid.id);

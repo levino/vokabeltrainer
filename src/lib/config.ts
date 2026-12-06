@@ -1,7 +1,10 @@
 import { env } from 'cloudflare:workers';
 import { randomToken } from './crypto';
 import type { TestItem } from './db';
+import { claudeCommenter, type Commenter, stubCommenter } from './feedback';
+import { type AudioStore, azureRecognizer, azureSynthesizer, type Recognizer, stubRecognizer, stubSynthesizer, type Synthesizer } from './speech';
 import { claudeTranscriber, stubTranscriber, type Transcriber } from './transcribe';
+import type { JobQueue } from './tts-queue';
 
 /** Typed access to the Worker's bindings and settings. */
 export const db = (): D1Database => env.DB;
@@ -69,3 +72,51 @@ export const transcriberFor = (url: URL, test: { items: TestItem[] }): Transcrib
   if (e.TRANSCRIBE_STUB === '1' && isLocalhost(url)) return stubTranscriber(test);
   return e.ANTHROPIC_API_KEY ? claudeTranscriber(e.ANTHROPIC_API_KEY) : null;
 };
+
+export interface SpeechVars {
+  SPEECH_STUB?: string;
+  AZURE_SPEECH_KEY?: string;
+  AZURE_SPEECH_REGION?: string;
+  ANTHROPIC_API_KEY?: string;
+}
+export interface SpeechServices {
+  /** Text to speech (null: not set up → the browser's own voice as fallback). */
+  synth: Synthesizer | null;
+  /** Speech recognition with pronunciation assessment (null: oral mode unavailable). */
+  recognize: Recognizer | null;
+  /** Claude's short comment after a spoken answer (null: no comment). */
+  comment: Commenter | null;
+}
+
+/** Azure Speech and Claude for oral mode and read-aloud. SPEECH_STUB=1
+ * (local .dev.vars only) swaps all three for stubs – like TRANSCRIBE_STUB
+ * it is ignored unless the request goes to localhost. Previews have no
+ * secrets, so there everything is null and the UI says "nicht eingerichtet". */
+export const speechServices = (vars: SpeechVars, url: URL): SpeechServices => {
+  if (vars.SPEECH_STUB === '1' && isLocalhost(url)) return { synth: stubSynthesizer, recognize: stubRecognizer, comment: stubCommenter };
+  const region = vars.AZURE_SPEECH_REGION || 'germanywestcentral';
+  const key = vars.AZURE_SPEECH_KEY;
+  return {
+    synth: key ? azureSynthesizer(key, region) : null,
+    recognize: key ? azureRecognizer(key, region) : null,
+    comment: vars.ANTHROPIC_API_KEY ? claudeCommenter(vars.ANTHROPIC_API_KEY) : null,
+  };
+};
+
+export const speechFor = (url: URL): SpeechServices => speechServices(env as unknown as SpeechVars, url);
+
+/** Synthesizer for the queue consumer, which has no request URL: Azure if
+ * the key is set, else the stub when SPEECH_STUB=1 (its clips live under
+ * their own cache keys, which only the localhost play route reads). */
+export const backgroundSynthesizer = (vars: SpeechVars): Synthesizer | null =>
+  vars.AZURE_SPEECH_KEY
+    ? azureSynthesizer(vars.AZURE_SPEECH_KEY, vars.AZURE_SPEECH_REGION || 'germanywestcentral')
+    : vars.SPEECH_STUB === '1'
+      ? stubSynthesizer
+      : null;
+
+/** R2 bucket with the generated clips (AUDIO), if bound. */
+export const audioStore = (): AudioStore | null => (env as unknown as { AUDIO?: AudioStore }).AUDIO ?? null;
+
+/** Queue for pre-generating clips (TTS_QUEUE); not bound on previews. */
+export const speechQueue = (): JobQueue | null => (env as unknown as { TTS_QUEUE?: JobQueue }).TTS_QUEUE ?? null;

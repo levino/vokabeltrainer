@@ -1,5 +1,5 @@
 import { newId } from './crypto';
-import { matchScore, verdictOf } from './match';
+import { judgeAnswer } from './match';
 import {
   type AlgorithmName,
   DAY,
@@ -434,6 +434,17 @@ export const getVocabInFamily = async (db: D1Database, familyId: string, vocabId
   return v;
 };
 
+/** What a spoken answer is checked against: the card's answer or, for
+ * pronunciation practice after revealing (target "foreign"), the foreign
+ * word. `native` = the kid's own language (no pronunciation scores). */
+export const spokenTarget = async (db: D1Database, familyId: string, vocabId: string, direction: string, target: string) => {
+  const v = await getVocabInFamily(db, familyId, vocabId);
+  const list = await findList(db, familyId, v.list_id);
+  return target === 'foreign' || direction === 'to_foreign'
+    ? { expected: v.foreign_text, lang: list.foreign_lang, native: false }
+    : { expected: v.native_text, lang: list.native_lang, native: true };
+};
+
 export const updateVocab = async (
   db: D1Database,
   familyId: string,
@@ -795,8 +806,10 @@ export interface TestResult {
   /** What was read on the photo; null when the kid corrected the test herself. */
   read: string | null;
   legible: boolean | null;
-  /** The app's grade for `read`; null without photo. */
+  /** The app's grade for `read` (good or again; old tests may hold "hard"); null without photo. */
   auto: Grade | null;
+  /** `read` matched exactly; false = counted right despite a small slip (the UI shows the spelling). */
+  exact?: boolean;
   /** Final grade (the kid may overrule `auto`, since reading can go wrong). */
   grade: Grade;
 }
@@ -886,14 +899,16 @@ export const openTest = async (db: D1Database, kid: Kid, t = now()) => {
 };
 
 /** Compares what was read with the expected answers – the same fuzzy match
- * as in learning mode (articles, accents and small typos). Missing or
- * unreadable answers count as wrong; the kid can overrule that. */
+ * as for spoken answers: articles, accents and a small typo are forgiven
+ * (right, with the correct spelling shown), anything else is wrong. Missing
+ * or unreadable answers count as wrong; the kid can overrule that. */
 export const gradeAnswers = (items: TestItem[], answers: ReadAnswer[]): TestResult[] =>
   items.map((it) => {
     const a = answers.find((x) => x.number === it.n);
     const text = a?.text.trim() ?? '';
-    const auto: Grade = a?.legible && text ? verdictOf(matchScore([text], it.expected)) : 'again';
-    return { n: it.n, read: text, legible: a ? a.legible : false, auto, grade: auto };
+    const j = a?.legible && text ? judgeAnswer([text], it.expected) : { correct: false, exact: false };
+    const auto: Grade = j.correct ? 'good' : 'again';
+    return { n: it.n, read: text, legible: a ? a.legible : false, auto, exact: j.exact, grade: auto };
   });
 
 export const MAX_TEST_READS = 5;
@@ -932,7 +947,7 @@ export const finishTest = async (
   const read = input.source === 'photo' && test.source === 'photo' ? (test.results ?? []) : [];
   const results: TestResult[] = test.items.map((it, i) => {
     const r = read.find((x) => x.n === it.n);
-    return { n: it.n, read: r?.read ?? null, legible: r?.legible ?? null, auto: r?.auto ?? null, grade: input.grades[i] };
+    return { n: it.n, read: r?.read ?? null, legible: r?.legible ?? null, auto: r?.auto ?? null, exact: r?.exact, grade: input.grades[i] };
   });
   const score = results.filter((r) => r.grade === 'good').length;
   const claimed = await db

@@ -23,7 +23,10 @@
     // Zitadel app "vokabeltrainer-web" (confidential: OIDC_CLIENT_SECRET + PKCE).
     // Every account on id.levinkeller.de may log in and gets its own family;
     // further parents join via the MCP tool invite_parent.
-    "OIDC_CLIENT_ID": "402762012213444705"
+    "OIDC_CLIENT_ID": "402762012213444705",
+    // Azure AI Speech resource "vokabeltrainer-speech" (resource group
+    // vokabeltrainer). Key: secret AZURE_SPEECH_KEY.
+    "AZURE_SPEECH_REGION": "germanywestcentral"
   },
   "d1_databases": [
     {
@@ -34,6 +37,22 @@
     }
   ],
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "d48f6292185344e781a89470eff0dfe2" }],
+  // Read-aloud clips (Azure neural TTS, mp3), cached by voice + text.
+  "r2_buckets": [{ "binding": "AUDIO", "bucket_name": "vokabeltrainer-audio" }],
+  // Pre-generation of the clips when words are added or changed
+  // (src/lib/tts-queue.ts; consumer = queue() in src/worker.ts).
+  "queues": {
+    "producers": [{ "binding": "TTS_QUEUE", "queue": "vokabeltrainer-tts" }],
+    "consumers": [
+      {
+        "queue": "vokabeltrainer-tts",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 5,
+        "dead_letter_queue": "vokabeltrainer-tts-dlq"
+      }
+    ]
+  },
   // Preview deployments (`wrangler preview`, Workers Builds on non-production
   // branches). Vars and bindings are NOT inherited from the top level, so
   // everything is listed again here, pointing at separate preview resources.
@@ -43,7 +62,8 @@
       "OIDC_ISSUER": "https://id.levinkeller.de",
       "OIDC_CLIENT_ID": "402762012213444705",
       // Enables the demo login (/auth/dev-login) on preview hostnames only.
-      "PREVIEW": "1"
+      "PREVIEW": "1",
+      "AZURE_SPEECH_REGION": "germanywestcentral"
     },
     "d1_databases": [
       {
@@ -53,6 +73,11 @@
         "migrations_dir": "migrations"
       }
     ],
-    "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "25fe25efec794a54990ab8f5ff12cf50" }]
+    "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "25fe25efec794a54990ab8f5ff12cf50" }],
+    "r2_buckets": [{ "binding": "AUDIO", "bucket_name": "vokabeltrainer-audio-preview" }]
+    // No queue: `wrangler preview` only binds producers, never consumers, and
+    // previews have no Azure key anyway. Without TTS_QUEUE the app skips
+    // pre-generation; the play route generates on demand (here: "nicht
+    // eingerichtet" → browser voice).
   }
 }

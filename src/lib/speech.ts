@@ -1,0 +1,308 @@
+import { judgeAnswer } from './match';
+import { hasPronunciation, type Voice, voiceFor } from './voices';
+import { silentWav } from './wav';
+
+/** Azure AI Speech over REST: neural text-to-speech (cached in R2) and
+ * short-audio recognition with pronunciation assessment. The key stays on
+ * the server; the browser talks to /api/audio/… and /api/speech. Everything is
+ * injectable so tests and local development run without Azure. */
+
+export class SpeechError extends Error {
+  constructor(
+    message: string,
+    readonly reason: 'nothing' | 'unavailable',
+  ) {
+    super(message);
+  }
+}
+
+const TIMEOUT_MS = 15_000;
+
+// ─────────────────────────────── text to speech ───────────────────────────────
+
+export interface Synthesizer {
+  /** Part of the cache key: stub clips never mix with real ones. */
+  readonly id: string;
+  readonly contentType: string;
+  synthesize(text: string, voice: Voice): Promise<ArrayBuffer>;
+}
+
+/** Slightly slower than normal: the listeners are learning the word. */
+export const SPEAK_RATE = '-10%';
+
+/** What gets read: the card text as shown, with whitespace tidied. Used for
+ * the cache key, so the queue (pre-generation) and the play route agree. */
+export const speakableText = (text: string): string => text.normalize('NFC').replace(/\s+/g, ' ').trim();
+
+export const escapeXml = (s: string): string =>
+  s.replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c]!);
+
+export const ssml = (text: string, voice: Voice): string =>
+  `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${voice.locale}">` +
+  `<voice name="${voice.voice}"><prosody rate="${SPEAK_RATE}">${escapeXml(text)}</prosody></voice></speak>`;
+
+export const azureSynthesizer = (key: string, region: string, fetcher: typeof fetch = fetch): Synthesizer => ({
+  id: 'azure',
+  contentType: 'audio/mpeg',
+  async synthesize(text, voice) {
+    const res = await fetcher(`https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+      method: 'POST',
+      headers: {
+        'Ocp-Apim-Subscription-Key': key,
+        'Content-Type': 'application/ssml+xml',
+        'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3',
+        'User-Agent': 'vokabeltrainer',
+      },
+      body: ssml(text, voice),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      console.error('tts: azure', res.status, await res.text().catch(() => ''));
+      throw new SpeechError('Vorlesen klappt gerade nicht.', 'unavailable');
+    }
+    return res.arrayBuffer();
+  },
+});
+
+/** Development and e2e: a short silent WAV (see speechFor in config.ts). */
+export const stubSynthesizer: Synthesizer = {
+  id: 'stub',
+  contentType: 'audio/wav',
+  synthesize: async () => silentWav(),
+};
+
+const sha256Hex = async (s: string) =>
+  [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+
+/** R2 key of a clip: synthesizer / voice / sha256(voice, rate, text). A
+ * changed voice or speaking rate gives new keys, so stale clips are never served. */
+export const speechCacheKey = async (synthId: string, voice: Voice, text: string): Promise<string> =>
+  `tts/${synthId}/${voice.voice}/${await sha256Hex(`${voice.voice}\n${SPEAK_RATE}\n${speakableText(text)}`)}`;
+
+/** The part of R2Bucket the cache needs (a Map-backed fake in tests). */
+export interface AudioStore {
+  get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer> } | null>;
+  head(key: string): Promise<unknown>;
+  put(key: string, value: ArrayBuffer, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
+}
+
+/** The clip for `text` in `lang`: from the store, else synthesized and stored. */
+export const cachedSpeech = async (store: AudioStore | null, synth: Synthesizer, text: string, lang: string) => {
+  const voice = voiceFor(lang);
+  if (!voice) throw new SpeechError('Für diese Sprache gibt es keine Stimme.', 'nothing');
+  const key = await speechCacheKey(synth.id, voice, text);
+  const hit = await store?.get(key);
+  if (hit) return { audio: await hit.arrayBuffer(), cached: true };
+  const audio = await synth.synthesize(speakableText(text), voice);
+  await store?.put(key, audio, { httpMetadata: { contentType: synth.contentType } });
+  return { audio, cached: false };
+};
+
+/** Pre-generation (queue consumer): makes sure the clip exists, without
+ * downloading it. Returns false when it was already there. */
+export const ensureSpeech = async (store: AudioStore, synth: Synthesizer, text: string, lang: string) => {
+  const voice = voiceFor(lang);
+  if (!voice) return false;
+  const key = await speechCacheKey(synth.id, voice, text);
+  if (await store.head(key)) return false;
+  const audio = await synth.synthesize(speakableText(text), voice);
+  await store.put(key, audio, { httpMetadata: { contentType: synth.contentType } });
+  return true;
+};
+
+// ─────────────────────────────── speech to text ───────────────────────────────
+
+export interface WordScore {
+  word: string;
+  accuracy: number;
+  /** None | Mispronunciation | Omission | Insertion (Azure ErrorType). */
+  error: string;
+}
+export interface Pronunciation {
+  /** Overall PronScore 0..100 (accuracy, fluency and completeness combined). */
+  score: number;
+  accuracy: number;
+  fluency: number;
+  completeness: number;
+  words: WordScore[];
+}
+export interface Heard {
+  /** Recognised alternatives (lexical and display forms), best first; empty = nothing understood. */
+  texts: string[];
+  display: string | null;
+  pronunciation: Pronunciation | null;
+}
+export interface RecognizeOptions {
+  /** The expected answer: reference text for the pronunciation assessment. */
+  reference: string;
+  /** Run the pronunciation assessment (foreign-language answers only). */
+  assess: boolean;
+  /** Stub only: 'wrong' | 'weak' | 'silent' (e2e). */
+  variant?: string | null;
+}
+export type Recognizer = (wav: ArrayBuffer, lang: string, opts: RecognizeOptions) => Promise<Heard>;
+
+/** Base64 JSON for the Pronunciation-Assessment header. */
+export const pronunciationHeader = (reference: string): string => {
+  const json = JSON.stringify({
+    ReferenceText: reference,
+    GradingSystem: 'HundredMark',
+    Granularity: 'Word',
+    Dimension: 'Comprehensive',
+    EnableMiscue: 'True',
+  });
+  return btoa(String.fromCharCode(...new TextEncoder().encode(json)));
+};
+
+interface AzureNBest {
+  Lexical?: string;
+  Display?: string;
+  AccuracyScore?: number;
+  FluencyScore?: number;
+  CompletenessScore?: number;
+  PronScore?: number;
+  Words?: { Word?: string; AccuracyScore?: number; ErrorType?: string }[];
+}
+interface AzureResult {
+  RecognitionStatus?: string;
+  DisplayText?: string;
+  NBest?: AzureNBest[];
+}
+
+/** Recognised text from a `format=detailed` response; [] for NoMatch,
+ * InitialSilenceTimeout and BabbleTimeout. */
+export const parseRecognition = (json: unknown): { status: string; texts: string[]; display: string | null } => {
+  const r = (json ?? {}) as AzureResult;
+  const status = r.RecognitionStatus ?? 'Error';
+  if (status !== 'Success') return { status, texts: [], display: null };
+  const texts = [...new Set((r.NBest ?? []).flatMap((n) => [n.Lexical, n.Display]).concat(r.DisplayText).filter((t): t is string => !!t?.trim()))];
+  return { status, texts, display: r.DisplayText ?? r.NBest?.[0]?.Display ?? texts[0] ?? null };
+};
+
+const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? Math.round(x) : 0);
+
+/** Scores of the best result of a response with pronunciation assessment. */
+export const parsePronunciation = (json: unknown): Pronunciation | null => {
+  const r = (json ?? {}) as AzureResult;
+  const best = r.RecognitionStatus === 'Success' ? r.NBest?.[0] : undefined;
+  if (!best || typeof best.PronScore !== 'number') return null;
+  return {
+    score: num(best.PronScore),
+    accuracy: num(best.AccuracyScore),
+    fluency: num(best.FluencyScore),
+    completeness: num(best.CompletenessScore),
+    words: (best.Words ?? []).map((w) => ({ word: w.Word ?? '', accuracy: num(w.AccuracyScore), error: w.ErrorType ?? 'None' })),
+  };
+};
+
+/**
+ * Two requests in parallel: a plain recognition decides *what* was said,
+ * the pronunciation assessment says *how well*. One request with a
+ * reference text is not enough: the reference biases the recogniser (a clip
+ * of "the house" assessed against "the mouse" comes back as "the mouse",
+ * 88/100), so it cannot tell a wrong word from a right one.
+ */
+export const azureRecognizer =
+  (key: string, region: string, fetcher: typeof fetch = fetch): Recognizer =>
+  async (wav, lang, opts) => {
+    const voice = voiceFor(lang);
+    if (!voice) throw new SpeechError('Diese Sprache kann ich nicht verstehen.', 'unavailable');
+    const url = `https://${region}.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1?language=${voice.locale}&format=detailed`;
+    const call = async (extra: Record<string, string>) => {
+      const res = await fetcher(url, {
+        method: 'POST',
+        headers: {
+          'Ocp-Apim-Subscription-Key': key,
+          'Content-Type': 'audio/wav; codecs=audio/pcm; samplerate=16000',
+          Accept: 'application/json',
+          ...extra,
+        },
+        body: wav,
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        console.error('stt: azure', res.status, await res.text().catch(() => ''));
+        throw new SpeechError('Die Spracherkennung klappt gerade nicht.', 'unavailable');
+      }
+      return res.json();
+    };
+    const assess = opts.assess && hasPronunciation(lang) && opts.reference.trim().length > 0;
+    const [plain, scored] = await Promise.all([
+      call({}),
+      assess
+        ? call({ 'Pronunciation-Assessment': pronunciationHeader(opts.reference) }).catch((e) => {
+            // Recognition alone still decides right/wrong.
+            console.error('stt: pronunciation assessment failed', e);
+            return null;
+          })
+        : null,
+    ]);
+    const { texts, display } = parseRecognition(plain);
+    return { texts, display, pronunciation: texts.length ? parsePronunciation(scored) : null };
+  };
+
+/** Development and e2e: "hears" the expected answer; variants for the other paths. */
+export const stubRecognizer: Recognizer = async (_wav, _lang, opts) => {
+  if (opts.variant === 'silent') return { texts: [], display: null, pronunciation: null };
+  const said = opts.variant === 'wrong' ? 'keine Ahnung' : opts.reference;
+  const words = opts.reference.split(/\s+/).filter(Boolean);
+  const weak = opts.variant === 'weak';
+  return {
+    texts: [said],
+    display: said,
+    pronunciation:
+      opts.assess && opts.variant !== 'wrong'
+        ? {
+            score: weak ? 58 : 92,
+            accuracy: weak ? 55 : 93,
+            fluency: 90,
+            completeness: 100,
+            words: words.map((w, i) => ({
+              word: w,
+              accuracy: weak && i === words.length - 1 ? 41 : 94,
+              error: weak && i === words.length - 1 ? 'Mispronunciation' : 'None',
+            })),
+          }
+        : null,
+  };
+};
+
+// ─────────────────────────────────── decision ───────────────────────────────────
+
+/** Below these the pronunciation counts as weak (Azure HundredMark scale). */
+export const WEAK_WORD = 60;
+export const WEAK_OVERALL = 70;
+
+export interface SpokenVerdict {
+  heard: string | null;
+  correct: boolean;
+  exact: boolean;
+  /** Only when the answer was right: scores of a wrong word against the reference mean nothing. */
+  pronunciation: Pronunciation | null;
+  weakWords: string[];
+  pronunciationWeak: boolean;
+  /** Ask Claude for a short tip: wrong answer or weak pronunciation (saves latency and cost otherwise). */
+  wantComment: boolean;
+}
+
+export const judgeSpoken = (heard: Heard, expected: string): SpokenVerdict => {
+  if (!heard.texts.length)
+    return { heard: null, correct: false, exact: false, pronunciation: null, weakWords: [], pronunciationWeak: false, wantComment: false };
+  const { correct, exact } = judgeAnswer(heard.texts, expected, { spoken: true });
+  const pronunciation = correct ? heard.pronunciation : null;
+  const weakWords = (pronunciation?.words ?? [])
+    .filter((w) => w.error !== 'Insertion' && w.error !== 'Omission' && (w.accuracy < WEAK_WORD || w.error === 'Mispronunciation'))
+    .map((w) => w.word);
+  const pronunciationWeak = !!pronunciation && (pronunciation.score < WEAK_OVERALL || weakWords.length > 0);
+  return {
+    heard: heard.display ?? heard.texts[0],
+    correct,
+    exact,
+    pronunciation,
+    weakWords,
+    pronunciationWeak,
+    wantComment: !correct || pronunciationWeak,
+  };
+};

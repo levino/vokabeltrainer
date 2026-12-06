@@ -5,15 +5,18 @@ import { z } from 'zod';
 import * as data from '../db';
 import { type Family, type Kid, languageName, type User, UserError } from '../db';
 import { ALGORITHMS, schedulers } from '../srs';
+import { enqueueSpeech, type JobQueue, vocabJobs } from '../tts-queue';
 
 /** Context every tool runs in: the authenticated parent and their family. */
 export interface ToolContext {
   db: D1Database;
   user: User;
   family: Family;
+  /** Pre-generates the read-aloud clips of new or changed words (absent on previews and in tests). */
+  speechQueue?: JobQueue | null;
 }
 
-export const INSTRUCTIONS = `Vokabeltrainer für Kinder. Eltern pflegen hier Vokabellisten und weisen sie ihren Kindern zu; die Kinder lernen am Tablet (Wort sehen, auf Papier schreiben oder sagen, aufdecken, selbst bewerten).
+export const INSTRUCTIONS = `Vokabeltrainer für Kinder. Eltern pflegen hier Vokabellisten und weisen sie ihren Kindern zu; die Kinder lernen am Tablet – schriftlich (Wort sehen, auf Papier schreiben, aufdecken, richtig/falsch) oder mündlich (Lösung sagen, die App prüft Antwort und Aussprache).
 Typischer Ablauf: overview → create_list → add_vocab (z. B. aus einem Foto der Schulbuchseite) → assign_list.
 Nichts erfinden: Wörter nur aus Unterlagen des Menschen übernehmen; bei Unklarheit nachfragen. Löschen nur nach ausdrücklicher Zustimmung (erst Vorschau, dann confirm=true).`;
 
@@ -51,7 +54,7 @@ interface ToolConfig<S extends ZodRawShapeCompat> {
 }
 
 /** Registers all parent-facing tools on the given server. */
-export const registerTools = (server: McpServer, { db, family }: ToolContext) => {
+export const registerTools = (server: McpServer, { db, family, speechQueue }: ToolContext) => {
   const tool = <S extends ZodRawShapeCompat>(name: string, config: ToolConfig<S>, run: (args: ShapeOutput<S>) => Promise<string>) => {
     const handler = async (args: ShapeOutput<S>): Promise<CallToolResult> => {
       try {
@@ -174,6 +177,8 @@ export const registerTools = (server: McpServer, { db, family }: ToolContext) =>
     async ({ list, ...patch }) => {
       const l = await data.findList(db, family.id, list);
       const n = await data.updateList(db, l, patch);
+      if (n.foreign_lang !== l.foreign_lang || n.native_lang !== l.native_lang)
+        await enqueueSpeech(speechQueue, vocabJobs(await data.listVocab(db, n.id), n));
       return `Gespeichert: „${n.name}“ (${languageName(n.foreign_lang)} → ${languageName(n.native_lang)}).`;
     },
   );
@@ -208,6 +213,7 @@ export const registerTools = (server: McpServer, { db, family }: ToolContext) =>
     async (a) => {
       const l = await data.findList(db, family.id, a.list);
       const { added, skipped } = await data.addVocab(db, l, a.items);
+      await enqueueSpeech(speechQueue, vocabJobs(added, l));
       return `${added.length} Wörter zu „${l.name}“ hinzugefügt${skipped.length ? `, ${skipped.length} Dubletten übersprungen` : ''}.`;
     },
   );
@@ -244,6 +250,7 @@ export const registerTools = (server: McpServer, { db, family }: ToolContext) =>
     },
     async ({ id, ...patch }) => {
       const v = await data.updateVocab(db, family.id, id, patch);
+      if (patch.foreign || patch.native) await enqueueSpeech(speechQueue, vocabJobs([v], await data.findList(db, family.id, v.list_id)));
       return `Gespeichert: ${v.foreign_text} = ${v.native_text}`;
     },
   );

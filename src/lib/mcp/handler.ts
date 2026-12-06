@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { familyOf, getUser } from '../db';
+import type { JobQueue } from '../tts-queue';
 import type { McpProps } from './provider';
 import { INSTRUCTIONS, registerTools, type ToolContext } from './tools';
 
@@ -12,11 +13,11 @@ export const buildServer = (ctx: ToolContext) => {
 };
 
 /** Stateless Streamable HTTP: one server and transport per request. */
-export const handleMcp = async (request: Request, db: D1Database, userId: string) => {
+export const handleMcp = async (request: Request, db: D1Database, userId: string, speechQueue: JobQueue | null = null) => {
   const user = await getUser(db, userId);
   const family = user ? await familyOf(db, user.id) : null;
   if (!user || !family) return new Response('Unknown user', { status: 403 });
-  const server = buildServer({ db, user, family });
+  const server = buildServer({ db, user, family, speechQueue });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   return transport.handleRequest(request);
@@ -27,6 +28,6 @@ export const mcpHandler = {
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const props = ctx.props as McpProps | undefined;
     if (!props?.userId) return new Response('Unauthorized', { status: 401 });
-    return handleMcp(request, env.DB, props.userId);
+    return handleMcp(request, env.DB, props.userId, (env as { TTS_QUEUE?: JobQueue }).TTS_QUEUE ?? null);
   },
 };

@@ -1,7 +1,7 @@
 ---
 import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
-import { db } from '../../../lib/config';
+import { db, speechFor } from '../../../lib/config';
 import { buildSession, findKid, kidProgress, languageName, openTest, UserError } from '../../../lib/db';
 
 const family = Astro.locals.family!;
@@ -15,6 +15,7 @@ try {
 const [session, progress, open] = await Promise.all([buildSession(db(), kid), kidProgress(db(), kid), openTest(db(), kid)]);
 const n = session.cards.length;
 const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
+const oralReady = !!speechFor(Astro.url).recognize;
 ---
 <Layout title={kid.name} back={{ href: '/', label: 'Wer lernt?' }}>
   <main style={`--c:${kid.color}`}>
@@ -35,7 +36,11 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
           <p class="big">{n} {n === 1 ? 'Karte wartet' : 'Karten warten'} auf dich
             {session.cards.some((c) => c.isNew) && <span class="muted"> · davon {session.cards.filter((c) => c.isNew).length} neue Wörter</span>}
           </p>
-          <a class="btn btn-big go" href={`/k/${kid.id}/lernen`}>Los geht's! ▶</a>
+          <div class="row center">
+            <a class="btn btn-big go" href={`/k/${kid.id}/lernen?modus=schriftlich`}>✏️ Schriftlich</a>
+            {oralReady && <a class="btn btn-big go" href={`/k/${kid.id}/lernen?modus=muendlich`}>🎤 Mündlich</a>}
+          </div>
+          <p class="muted small">{oralReady ? 'Schriftlich: auf den Zettel schreiben. Mündlich: laut sagen, ich höre zu.' : 'Auf den Zettel schreiben, aufdecken, selbst prüfen.'}</p>
         </>
       ) : progress.lists.length === 0 ? (
         <p class="big">Dir wurden noch keine Vokabeln zugewiesen. Frag Mama oder Papa!</p>
@@ -85,6 +90,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
   .start { text-align: center; padding: 2rem 1rem; border: 3px solid var(--c); }
   .big { font-size: 1.35rem; font-weight: 650; }
   .go { background: var(--c); font-size: 1.6rem; min-width: 14rem; }
+  .center { justify-content: center; }
   .testcard { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; margin-top: 1rem; }
   .testcard form { margin: 0; }
   .testbtn { background: var(--c); font-size: 1.2rem; min-height: 60px; }

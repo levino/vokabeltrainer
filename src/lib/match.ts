@@ -1,4 +1,7 @@
-/** Fuzzy comparison of a spoken (recognised) answer with the expected one. */
+/** Fuzzy comparison of an answer (recognised speech or handwriting read from
+ * a photo) with the expected one. The result is binary – right or wrong –
+ * because that is all the kid is asked; `exact` tells whether a small slip
+ * (typo, recogniser near miss) was forgiven, so the UI can show the spelling. */
 
 const ARTICLES = new Set([
   'der', 'die', 'das', 'ein', 'eine', 'the', 'a', 'an', 'to', 'le', 'la', 'les', "l'", 'un', 'une', 'el', 'los', 'las', 'il', 'lo', 'gli', 'uno',
@@ -40,18 +43,33 @@ export const similarity = (a: string, b: string): number => {
   return max === 0 ? 1 : 1 - levenshtein(a, b) / max;
 };
 
-/** Best similarity (0..1) of any recognised transcript to any accepted answer. */
-export const matchScore = (transcripts: string[], answer: string): number => {
-  const wanted = [normalize(answer), ...alternatives(answer)].filter(Boolean);
-  let best = 0;
-  for (const t of transcripts.map(normalize))
-    for (const w of wanted) {
-      best = Math.max(best, similarity(t, w));
-      // The child may say more than the answer ("dog, that's Hund").
-      if (t.split(' ').length > w.split(' ').length && ` ${t} `.includes(` ${w} `)) best = Math.max(best, 0.95);
-    }
-  return best;
-};
+/** Edits forgiven as a small slip in writing: none for very short words,
+ * one up to 7 letters, two for longer ones. Spoken answers are stricter: a
+ * recogniser writes real words, so one letter off is usually another word
+ * ("mouse" for "house") rather than a slip; there only long words get one. */
+export const allowedSlips = (length: number, spoken = false): number =>
+  spoken ? (length <= 5 ? 0 : length <= 9 ? 1 : 2) : length <= 3 ? 0 : length <= 7 ? 1 : 2;
 
-export type Verdict = 'good' | 'hard' | 'again';
-export const verdictOf = (score: number): Verdict => (score >= 0.85 ? 'good' : score >= 0.6 ? 'hard' : 'again');
+export interface Judgement {
+  correct: boolean;
+  /** Matches an accepted answer exactly (after normalising case, accents, articles). */
+  exact: boolean;
+}
+
+/** Right or wrong, given one or more readings (recogniser alternatives) of the answer. */
+export const judgeAnswer = (readings: string[], answer: string, opts: { spoken?: boolean } = {}): Judgement => {
+  const wanted = [...new Set([normalize(answer), ...alternatives(answer)].filter(Boolean))];
+  let correct = false;
+  let exact = false;
+  for (const t of readings.map(normalize)) {
+    if (!t) continue;
+    for (const w of wanted) {
+      const d = levenshtein(t, w);
+      if (d === 0) return { correct: true, exact: true };
+      if (d <= allowedSlips(w.length, opts.spoken)) correct = true;
+      // The child may say or write more than the answer ("dog, that's Hund").
+      else if (t.split(' ').length > w.split(' ').length && ` ${t} `.includes(` ${w} `)) correct = true;
+    }
+  }
+  return { correct, exact };
+};

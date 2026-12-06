@@ -55,7 +55,8 @@ export const start = () => {
   const data = JSON.parse($('test-data').textContent ?? '{}') as Payload;
   const items = data.items;
   let source: TestSource = 'photo';
-  /** Final grade per item (index = n - 1); null = not graded yet (self-correction). */
+  /** Final grade per item (index = n - 1); null = not graded yet (self-correction).
+   * good or again; "hard" only in tests finished before it was dropped. */
   let grades: (Grade | null)[] = [];
   let read: TestResult[] = [];
 
@@ -78,7 +79,8 @@ export const start = () => {
           line.appendChild(el('q', undefined, r.read));
         }
         body.appendChild(line);
-        if (g !== 'good' || r.auto !== 'good') body.appendChild(el('div', 'fix', `Richtig: ${it.expected}`));
+        // Wrong, overruled, or right with a small slip: show the correct spelling.
+        if (g !== 'good' || r.auto !== 'good' || r.exact === false) body.appendChild(el('div', 'fix', `Richtig: ${it.expected}`));
       } else {
         body.appendChild(el('div', 'fix', `Lösung: ${it.expected}`));
       }
@@ -100,11 +102,10 @@ export const start = () => {
           if (g !== 'again') set('again', 'doch falsch');
         }
       } else {
-        // Self-correction: the usual three buttons.
+        // Self-correction: right or wrong.
         const btns = el('div', 'grade-btns');
         for (const [grade, label, title] of [
           ['again', '❌', 'Falsch'],
-          ['hard', '🤔', 'Fast'],
           ['good', '✅', 'Richtig'],
         ] as const) {
           const b = el('button', `${grade}${g === grade ? ' on' : ''}`, label);
@@ -132,7 +133,7 @@ export const start = () => {
     $('review-hint').textContent =
       source === 'photo'
         ? 'Habe ich etwas falsch gelesen? Dann tippe auf „war doch richtig“ oder „doch falsch“.'
-        : 'Vergleiche mit deinem Zettel und tippe bei jeder Antwort: ❌ falsch, 🤔 fast oder ✅ richtig.';
+        : 'Vergleiche mit deinem Zettel und tippe bei jeder Antwort: ❌ falsch oder ✅ richtig.';
     $('finish-error').hidden = true;
     render(false);
     showOnly('review');
@@ -194,14 +195,12 @@ export const start = () => {
     $('score').textContent = `${score} von ${total} richtig`;
     const ratio = total ? score / total : 0;
     $('done-emoji').textContent = ratio === 1 ? '🏆' : ratio >= 0.75 ? '🌟' : ratio >= 0.5 ? '👍' : '💪';
-    const fast = grades.filter((g) => g === 'hard').length;
     $('done-text').textContent =
       (ratio === 1
         ? `Alles richtig, ${data.kidName}! Super!`
         : ratio >= 0.5
           ? `Gut gemacht, ${data.kidName}!`
-          : `Nicht schlimm, ${data.kidName} – die Wörter kommen beim Lernen bald wieder.`) +
-      (fast ? ` ${fast}× fast richtig.` : '');
+          : `Nicht schlimm, ${data.kidName} – die Wörter kommen beim Lernen bald wieder.`);
     showOnly('done');
   };
 
