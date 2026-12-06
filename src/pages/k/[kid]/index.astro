@@ -80,6 +80,12 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
       )}
     </div>
 
+    {langs.length > 0 && (
+      <div class="row quick" aria-label="Frei üben">
+        {langs.map((l) => <a class="btn btn-ghost" href={learn({ lang: l, n: 10, mehr: 1 })} data-quick={l}>{languageName(l)} üben ▶</a>)}
+      </div>
+    )}
+
     <KidStats kid={kid} />
 
     {todos.exams.map(({ exam, daysLeft, readiness: r }) => (
@@ -179,6 +185,7 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
   </main>
 </Layout>
 <style>
+  .quick { gap: 0.6rem; flex-wrap: wrap; margin: 0 0 1rem; }
   .hero { display: flex; gap: 1rem; align-items: center; margin-bottom: 1rem; }
   .hero h1 { margin: 0 0 0.4rem; }
   .emoji { font-size: 4.5rem; width: 6rem; height: 6rem; display: grid; place-items: center; border-radius: 50%; background: color-mix(in srgb, var(--c) 22%, white); border: 4px solid var(--c); }

@@ -7,7 +7,7 @@ import { findKid, kidExams, kidProgress, kidTests, kidTodos, newWordsPace, UserE
 import { kidOverview } from '../../../lib/gamification';
 import { classLabel, myClasses } from '../../../lib/classes';
 import { countdown, shortDate, weekdayOf } from '../../../lib/exam';
-import { newWordsPerDay } from '../../../lib/packages';
+import { NEW_WORDS_PER_ROUND } from '../../../lib/packages';
 import { FSRS_DESCRIPTION, FSRS_LABEL, LEVEL_LABEL, levelSummary } from '../../../lib/srs';
 
 // Read-only. Settings and assignments are changed through Claude (MCP).
@@ -28,7 +28,7 @@ const [overview, progress, tests, exams, todos, classes] = await Promise.all([
   kidTodos(db(), kid, undefined, { oral }),
   myClasses(db(), family.id),
 ]);
-const pace = newWordsPace(progress.lists, kid.daily_new_limit);
+const pace = newWordsPace(progress.lists);
 const kidClasses = classes.filter((c) => c.my_kids.some((k) => k.id === kid.id));
 const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Berlin' });
 const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fremdsprache', both: 'beide Richtungen' };
@@ -74,7 +74,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
             ))}
           </ul>
           {pace.newWords > 0 && (
-            <p class="small muted">Noch nicht dran: {pace.newWords} {pace.newWords === 1 ? 'Wort' : 'Wörter'}. Pro Übungstag kommen bis zu {pace.wordsPerDay} neue Wörter dazu (höchstens 3 pro Runde, in den 3 Tagen vor einem Test nur Testwörter) – alle in etwa {pace.days} {pace.days === 1 ? 'Tag' : 'Tagen'} dran, wenn täglich geübt wird.</p>
+            <p class="small muted">Noch nicht dran: {pace.newWords} {pace.newWords === 1 ? 'Wort' : 'Wörter'}. Mit den täglichen Aufgaben kommen etwa {pace.wordsPerDay} neue Wörter pro Tag dazu (höchstens {NEW_WORDS_PER_ROUND} pro Runde, kein Tageslimit – wer mehr übt, bekommt mehr; in den 3 Tagen vor einem Test nur Testwörter) – alle in etwa {pace.days} {pace.days === 1 ? 'Tag' : 'Tagen'} dran, wenn täglich geübt wird.</p>
           )}
           <p class="small muted">Gezählt werden Wörter: Ein Wort, das in beiden Richtungen geübt wird, zählt einmal – mit der Richtung, die schlechter sitzt.</p>
         </>
@@ -121,10 +121,10 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
       )}
 
       <h3>Einstellungen</h3>
-      <p class="small">{newWordsPerDay(kid.daily_new_limit)} neue Wörter pro Tag (höchstens 5) · {kid.session_size} Aufgaben pro Runde · Lernmethode: {FSRS_LABEL}</p>
+      <p class="small">Bis {NEW_WORDS_PER_ROUND} neue Wörter pro Runde · {kid.session_size} Aufgaben pro Runde · Lernmethode: {FSRS_LABEL}</p>
       <p class="small muted">So wird geübt: Schriftlich (auf Papier) nur Deutsch → Fremdsprache – richtig ist es nur, wenn es genau so dasteht, mit Artikel und Akzenten. Mündlich 70 % Deutsch → Fremdsprache und 30 % Hören → Deutsch. Ein neues Wort wird zuerst einmal gezeigt, vorgelesen und abgeschrieben (ohne Bewertung), ein paar Aufgaben später abgefragt.</p>
       <p class="small muted">Vor einem Vokabeltest mischen die Runden Testwörter und übrigen Wortschatz: mehr als 7 Tage vorher 2 von 10 Aufgaben, 4–7 Tage vorher 5, 2–3 Tage vorher 6, am Vortag 7 – dann ist die schriftliche Runde ein Probetest auf Papier mit allen Testwörtern. Am Testtag gelten die Aufgaben als erledigt; Aufwärmen ist freiwillig.</p>
-      <p class="small muted">{FSRS_DESCRIPTION} Ändern über Claude, z. B. „Stelle bei {kid.name} 3 neue Wörter pro Tag ein.“</p>
+      <p class="small muted">{FSRS_DESCRIPTION} Ändern über Claude, z. B. „Stelle bei {kid.name} 15 Aufgaben pro Runde ein.“</p>
     </details>
   </main>
 </Layout>

@@ -82,19 +82,24 @@ Eine Runde hat immer **eine Sprache** (ohne Angabe die mit den meisten fälligen
 derselben Sprache werden gemischt. Gefüllt wird (`src/lib/packages.ts`):
 
 1. fällige Karten (die ältesten zuerst),
-2. neue Wörter, gezählt in **Wörtern** (nicht Karten) und **je Sprache**: **5 pro Tag, höchstens 3 pro Runde**
-   (`NEW_WORDS_PER_DAY`, `NEW_WORDS_PER_ROUND`). Ein neues Wort kostet zwei Aufgaben
-   (Kennenlernen + Abfrage). In den **3 Tagen vor einem Test** der Sprache kommen keine neuen Wörter
-   aus dem Wortschatz dazu; neue Testwörter werden sofort eingeführt. Die Kind-Einstellung
-   `daily_new_limit` (früher „neue Karten pro Tag“, Standard 10) wird als Wörter pro Tag gelesen und
-   auf 5 begrenzt: Eltern können sie senken, der alte Standard 10 bedeutet 5 (keine Migration nötig),
-3. freie Plätze: **Extra-Runde** mit den wackligsten bzw. am längsten nicht gesehenen Wörtern. Diese
-   Antworten werden mit `mode = 'extra'` gespeichert und verändern den Plan kaum: falsch → spätestens
-   morgen wieder fällig, richtig → nichts (so blähen Extra-Runden keine Abstände auf).
-   Jedes Wort kommt pro Runde höchstens einmal dran (Extra nur für Wörter, die noch nicht in der Runde
-   sind). Reicht das nicht, füllen **weitere neue Wörter** über das Tageslimit hinaus die Runde (außer
-   kurz vor einem Test); ist die Liste erschöpft, endet die Runde früher. Neue Testwörter zählen nicht
-   gegen das Tageslimit des Wortschatzes.
+2. neue Wörter, gezählt in **Wörtern** (nicht Karten). **Kein Tageslimit** – begrenzt ist nur die
+   Runde („Lerneinheit“): höchstens **3 brandneue Wörter pro Runde** (`NEW_WORDS_PER_ROUND`), in einer
+   Runde, die das Kind selbst anfordert („Weiter üben“, „Englisch üben“), höchstens 4. Ein neues Wort
+   kostet zwei Aufgaben (Kennenlernen + Abfrage). In den **3 Tagen vor einem Test** der Sprache kommen
+   keine neuen Wörter aus dem Wortschatz dazu; Testwörter plant die Testmischung (s. u.). Die alte
+   Kind-Einstellung `daily_new_limit` wird nicht mehr verwendet,
+3. freie Plätze: **Extra-Runde** mit den wackligsten (bei „Weiter üben“: am längsten nicht geübten)
+   Wörtern, Wörter von heute zuletzt. Diese Antworten werden mit `mode = 'extra'` gespeichert und
+   verändern den Plan kaum: falsch → spätestens morgen wieder fällig, richtig → nichts.
+   Jedes Wort kommt pro Runde höchstens einmal dran. Reicht das nicht, füllen **weitere neue Wörter**
+   die Runde (außer kurz vor einem Test); ist die Liste erschöpft, endet die Runde früher.
+
+**Englisch und Französisch sind getrennte Welten:** alles (neue Wörter, Grenzen, Testplanung,
+Auswahl) wird je Sprache berechnet; was in einer Sprache passiert, ändert nichts an der anderen.
+
+Auf der Startseite gibt es je Sprache eine Abkürzung **„Englisch üben“** (10 Aufgaben); am Ende jeder
+Runde **„Weiter üben (10 mehr)“** und **Anpassen** (10 / 15 / 20). Diese Runden (`mehr=1`) bringen
+fällige, dann neue, dann am längsten nicht geübte Wörter – andere als heute schon geübt, wo möglich.
 Ein Paket hat nie mehr Karten als die Runde Aufgaben. Auch Test- und Extra-Runden sind gedeckelt; „bis alles sitzt“-Schleifen gibt es nicht mehr.
 
 ## Test schreiben 📝
@@ -279,7 +284,10 @@ und MCP sehen ihn weiter mit dem Stand am Testtag (Antworten bis zum Testtag mit
   | Testtag | beide Aufgaben gelten als erledigt; freiwilliges **Aufwärmen** mit allen Testwörtern |
   | danach | 0 – die Wörter laufen normal über FSRS weiter |
 
-  Reihenfolge der Testwörter: fällige, dann neue, dann die am längsten nicht geübten; jedes höchstens
+  **Vorziehen:** Alle Testwörter sollen spätestens 3 Tage vor dem Test eingeführt sein
+  (`examIntroPace`): die noch neuen Wörter werden auf die Tage bis dahin verteilt (bei vielen Wörtern
+  kurz vorher entsprechend schneller) und gehen in der Runde vor. Sonst: fällige, dann neue, dann die am
+  längsten nicht geübten; jedes höchstens
   einmal pro Runde (plus „Zum Schluss nochmal“). Gibt es weniger Testwörter, füllt der Wortschatz auf –
   eine Runde hat immer volle Größe. Am Testtag zählen die Aufgaben der Sprache auch für Tagesziel und
   Serie als erledigt (`kidExamDays`). Begründung: Cepeda et al. 2008 (Abstände 20–40 % der Zeit bis zum

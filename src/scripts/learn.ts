@@ -500,11 +500,6 @@ export const start = (): (() => void) | void => {
       fb.textContent = `📅 ${data.exam.name}: ${examReadiness(items, data.exam.date, data.exam.daysLeft).message}`;
       fb.hidden = false;
     }
-    if (data.explicit) {
-      const btn = $('again-round');
-      btn.hidden = false;
-      btn.onclick = () => void whenSent().then(() => location.reload());
-    }
     // Leave only once the answers are stored (or after 3 s), so the home page
     // already shows the to-do as done.
     $('done')

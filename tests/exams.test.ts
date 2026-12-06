@@ -62,20 +62,22 @@ describe('a fresh kid learns', () => {
 });
 
 describe('packages', () => {
-  it('limits new words per round and per day (in words), fills with extras, then with more new words', async () => {
-    const { kid, added } = await setup({ words: 30, daily: 4, size: 10 });
+  it('limits new words per round (no daily limit) and fills a chosen package with other words', async () => {
+    const { kid, added } = await setup({ words: 30, size: 10 });
     const normal = await data.buildPackage(db, kid, {}, T);
-    expect(normal.cards).toHaveLength(3); // at most 3 per round
+    expect(normal.cards).toHaveLength(3); // at most 3 new per round
     // A chosen package is filled: nothing to review, so more new words rather than an empty round.
     const big = await data.buildPackage(db, kid, { size: 20 }, T);
     expect(big.cards.filter((c) => c.isNew)).toHaveLength(20);
     for (const v of added.slice(0, 3)) await answer(kid, v.id, 'good', T);
+    // Today's 3 words wait; new words fill the round.
     const filled = await data.buildPackage(db, kid, { size: 10 }, T + 1000);
-    // 1 new word (4 a day), the 3 known words once each as extras, then new words fill the round.
-    expect(filled.cards.filter((c) => c.extra)).toHaveLength(3);
-    expect(filled.cards.filter((c) => c.isNew)).toHaveLength(7);
-    expect(new Set(filled.cards.map((c) => c.vocabId)).size).toBe(10);
-    expect(filled.extraRound).toBe(false);
+    expect(filled.cards.filter((c) => c.extra)).toHaveLength(0);
+    expect(filled.cards.filter((c) => c.isNew)).toHaveLength(10);
+    // Yesterday's words come back as extras before brand-new ones beyond the round's 3.
+    const next = await data.buildPackage(db, kid, { size: 10 }, T + DAY);
+    expect(next.cards.filter((c) => c.extra)).toHaveLength(3);
+    expect(new Set(next.cards.map((c) => c.vocabId)).size).toBe(10);
   });
 
   it('extra answers only pull a missed word forward', async () => {
@@ -285,6 +287,42 @@ describe('new-word budget per language (Jesse, 6.12.2026)', () => {
     // French: test words did not use up the budget either.
     const frPkg = await data.buildPackage(db, kid, { lang: 'fr', size: 10, style: 'written' }, T);
     expect(frPkg.newToday).toBe(5);
+  });
+});
+
+describe('languages are separate worlds', () => {
+  it('lots of French activity today does not change the English round', async () => {
+    const { family, kid, list: en } = await setup({ words: 30, direction: 'both', size: 10 });
+    const enWords = await data.listVocab(db, en.id);
+    for (const w of enWords.slice(0, 6)) await answer(kid, w.id, 'good', T - 2 * DAY, 'learn', 'to_foreign');
+    const opts = { lang: 'en', size: 10, style: 'written' as const };
+    const before = await data.buildPackage(db, kid, opts, T);
+    const fr = await data.createList(db, family.id, { name: `Fr${n}`, foreign_lang: 'fr' });
+    const frWords = (await data.addVocab(db, fr, Array.from({ length: 40 }, (_, i) => ({ foreign: `mot${i}`, native: `Wort${i}` })))).added;
+    await data.assignList(db, kid, fr, 'both');
+    await data.createExam(db, family.id, kid, { name: 'Contrôle', date: '2026-12-08', list: fr.id }, T);
+    for (const w of frWords) await answer(kid, w.id, 'again', T - 3_600_000, 'learn', 'to_foreign');
+    for (const w of frWords.slice(0, 20)) await answer(kid, w.id, 'good', T - 1_800_000, 'extra', 'to_native');
+    const after = await data.buildPackage(db, kid, opts, T);
+    expect(after.cards).toEqual(before.cards);
+    expect(after.newToday).toBe(before.newToday);
+  });
+
+  it('"Weiter üben" brings other words than already practised today, never the same few again', async () => {
+    const { kid, list } = await setup({ words: 40, direction: 'both', size: 10 });
+    const seenToday = new Set<string>();
+    for (let round = 0; round < 4; round++) {
+      const pkg = await data.buildPackage(db, kid, { lang: 'en', size: 10, style: 'written', more: round > 0 }, T + round * 600_000);
+      const asked = pkg.cards.filter((c) => !c.intro);
+      expect(asked.length).toBeGreaterThan(0);
+      // Different words than the rounds before.
+      expect(asked.filter((c) => seenToday.has(c.vocabId))).toHaveLength(0);
+      for (const c of asked) {
+        seenToday.add(c.vocabId);
+        await answer(kid, c.vocabId, 'good', T + round * 600_000 + 1000, c.extra ? 'extra' : 'learn', c.direction);
+      }
+    }
+    expect(list.id).toBeTruthy();
   });
 });
 

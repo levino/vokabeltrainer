@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { berlinDate, countdown, daysBetween, examCapDays, examDueAt, examReadiness, examRoundKind, examWordsPerRound, isIsoDate, type ExamItemState } from '../src/lib/exam';
-import { endRepeatCount, type ExamCandidate, fillPackage, newWordBudget, newWordsPerDay, parsePackageSize, pickExamWords, type RestCandidate, roundCap } from '../src/lib/packages';
+import { berlinDate, countdown, daysBetween, examCapDays, examDueAt, examIntroPace, examReadiness, examRoundKind, examWordsPerRound, isIsoDate, type ExamItemState } from '../src/lib/exam';
+import { endRepeatCount, type ExamCandidate, fillPackage, newWordBudget, parsePackageSize, pickExamWords, type RestCandidate, roundCap } from '../src/lib/packages';
 import { allTodosDone, buildTodos, doneKey, type TodoLangInput } from '../src/lib/plan';
 import { DAY } from '../src/lib/srs';
 
@@ -113,14 +113,19 @@ describe('packages', () => {
     expect(new Set(words).size).toBe(words.length);
   });
 
-  it('counts new words, not cards: 5 a day, at most 3 a round, none just before a test', () => {
-    expect(newWordsPerDay(10)).toBe(5);
-    expect(newWordsPerDay(3)).toBe(3);
-    expect(newWordBudget({ dailyLimit: 10, introducedToday: 0 })).toBe(3);
-    expect(newWordBudget({ dailyLimit: 10, introducedToday: 3 })).toBe(2);
-    expect(newWordBudget({ dailyLimit: 10, introducedToday: 5 })).toBe(0);
-    expect(newWordBudget({ dailyLimit: 2, introducedToday: 0 })).toBe(2);
-    expect(newWordBudget({ dailyLimit: 10, introducedToday: 0, examSoon: true })).toBe(0);
+  it('limits new words per round only (no daily limit): 3, 4 when the kid asks for more, none just before a test', () => {
+    expect(newWordBudget({})).toBe(3);
+    expect(newWordBudget({ more: true })).toBe(4);
+    expect(newWordBudget({ examSoon: true })).toBe(0);
+    expect(newWordBudget({ examSoon: true, more: true })).toBe(0);
+  });
+
+  it('front-loads test words: all introduced 3 days before the test, faster when added late', () => {
+    expect(examIntroPace(0, 10)).toBe(0);
+    expect(examIntroPace(14, 10)).toBe(1); // 2 a day over 7 days, 1 per round
+    expect(examIntroPace(20, 5)).toBe(5); // 10 a day over 2 days
+    expect(examIntroPace(8, 3)).toBe(4); // already at the deadline: all now
+    expect(examIntroPace(8, 1, 1)).toBe(8);
   });
 
   it('picks test words due → new → longest unpractised, once each, within the tasks', () => {
@@ -136,6 +141,8 @@ describe('packages', () => {
     expect(pickExamWords(cands, 5, 10).map((x) => x.card)).toEqual(['due1', 'due2', 'new1', 'new2', 'old']);
     expect(pickExamWords(cands, 5, 5).map((x) => x.card)).toEqual(['due1', 'due2', 'new1', 'old']);
     expect(pickExamWords(cands, 2, 10).map((x) => x.card)).toEqual(['due1', 'due2']);
+    // Front-loading: new words first.
+    expect(pickExamWords(cands, 3, 10, 2).map((x) => x.card)).toEqual(['new1', 'new2', 'due1']);
   });
 
   it('mixes test words by days left (Testmischung)', () => {

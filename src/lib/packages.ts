@@ -74,29 +74,25 @@ export const roundCap = (size: PackageSize | null, sessionSize: number) =>
 
 /**
  * New words are counted in words, not cards (a word learned in both
- * directions is one new word), per language, without the words of the
- * kid's tests: at most NEW_WORDS_PER_DAY a day and
- * NEW_WORDS_PER_ROUND per round – three introductions plus three questions
- * are six tasks, four stay for reviews (a school handout for year 5: at most
- * 7–10 new words at a time, 5–10 minutes a day).
- * The kid setting daily_new_limit (historically "new cards per day", default
- * 10) is read as words per day and capped at NEW_WORDS_PER_DAY: parents can
- * lower it, the old default 10 means 5.
+ * directions is one new word). There is no daily limit: only a round
+ * ("Lerneinheit") is limited – at most NEW_WORDS_PER_ROUND brand-new words
+ * (three introductions plus three questions are six tasks, four stay for
+ * reviews; a school handout for year 5: at most 7–10 new words at a time),
+ * NEW_WORDS_MORE_ROUND in a round the kid asked for ("Weiter üben") – and by
+ * the test planning (no new words of the normal vocabulary just before a
+ * test; test words follow examIntroPace). With two to-dos a day per language
+ * that is about 6 new words a day; a kid who wants more gets more. A round is
+ * never filled with the same few words again (fillPackage).
+ * The old kid setting daily_new_limit is no longer used.
  */
-export const NEW_WORDS_PER_DAY = 5;
 export const NEW_WORDS_PER_ROUND = 3;
-/** New words per day for a kid's daily_new_limit setting. */
-export const newWordsPerDay = (dailyLimit: number) => Math.max(0, Math.min(Math.floor(dailyLimit), NEW_WORDS_PER_DAY));
+export const NEW_WORDS_MORE_ROUND = 4;
+/** Rounds of "Heute zu tun" per language and day (oral + written), for estimates. */
+export const TODO_ROUNDS_PER_DAY = 2;
 
-/**
- * New words (of the normal vocabulary) allowed in this round: the daily
- * words minus the words introduced today, at most NEW_WORDS_PER_ROUND; none
- * in the last days before a test of this language (`examSoon`) – the kid
- * concentrates on the test words then. Test words themselves are not limited
- * by this (see pickExamWords): the test is a goal set by the parents.
- */
-export const newWordBudget = (o: { dailyLimit: number; introducedToday: number; examSoon?: boolean }): number =>
-  o.examSoon ? 0 : Math.max(0, Math.min(NEW_WORDS_PER_ROUND, newWordsPerDay(o.dailyLimit) - o.introducedToday));
+/** New words (of the normal vocabulary) allowed in this round. */
+export const newWordBudget = (o: { examSoon?: boolean; more?: boolean }): number =>
+  o.examSoon ? 0 : o.more ? NEW_WORDS_MORE_ROUND : NEW_WORDS_PER_ROUND;
 
 export interface RestCandidate<C> {
   card: C;
@@ -152,6 +148,10 @@ export const fillPackage = <C extends { direction: Direction; vocabId: string }>
   /** With extras: if due, new and distinct extra words cannot fill the round,
    * more new words beyond the budget fill it (never the same words again). */
   overflowNew?: boolean;
+  /** Start of today: extras prefer words not practised today. */
+  todayStart?: number;
+  /** Extras: "weakest" first (default) or least recently practised first ("Weiter üben"). */
+  restOrder?: 'weakest' | 'oldest';
 }): FilledPackage<C> => {
   const n = Math.max(0, o.n);
   const cap = Math.max(0, o.receptiveCap ?? receptiveSlots(n, o.share));
@@ -169,10 +169,14 @@ export const fillPackage = <C extends { direction: Direction; vocabId: string }>
   }
   let receptive = picked.filter((c) => c.direction !== 'to_foreign').length;
   const extra: C[] = [];
-  // Each word at most once per round: extras only for words not asked yet.
+  // Each word at most once per round: extras only for words not asked yet;
+  // words practised today only if nothing else is left (not even new words).
   const words = new Set([...picked, ...fresh].map((c) => c.vocabId));
-  if (o.extras)
-    for (const r of [...o.rest].sort(weakestFirst)) {
+  const today = (r: RestCandidate<C>) => (r.lastReviewedAt ?? 0) >= (o.todayStart ?? Infinity);
+  const ordered = [...o.rest].sort((a, b) => (o.restOrder === 'oldest' ? (a.lastReviewedAt ?? 0) - (b.lastReviewedAt ?? 0) : weakestFirst(a, b)));
+  const addExtras = (cands: RestCandidate<C>[]) => {
+    if (!o.extras) return;
+    for (const r of cands) {
       if (left <= 0) break;
       if (words.has(r.card.vocabId)) continue;
       if (r.card.direction !== 'to_foreign') {
@@ -183,8 +187,9 @@ export const fillPackage = <C extends { direction: Direction; vocabId: string }>
       extra.push(r.card);
       left--;
     }
-  // Still room: more new words rather than the same few words again; the
-  // round ends early if the list is exhausted.
+  };
+  addExtras(ordered.filter((r) => !today(r)));
+  // Still room: more new words rather than the same few words again.
   if (o.extras && o.overflowNew)
     for (const c of o.fresh) {
       if (left <= 0) break;
@@ -195,6 +200,8 @@ export const fillPackage = <C extends { direction: Direction; vocabId: string }>
       fresh.push(c);
       left -= cost;
     }
+  // The list is exhausted: today's words once more (each once), else the round ends early.
+  addExtras(ordered.filter(today));
   const due = picked.filter((c) => !isFreshR.has(c));
   return {
     cards: [
@@ -224,9 +231,10 @@ export interface ExamCandidate<C> {
  * The test words of a round: first the due ones (oldest due first), then
  * the new ones (in list order), then the longest unpractised; each word at
  * most once (plus the end repeat after a miss). Up to `words` words within
- * `maxTasks` tasks.
+ * `maxTasks` tasks; `minNew` new words go first (front-loading, see
+ * examIntroPace in exam.ts).
  */
-export const pickExamWords = <C>(cands: ExamCandidate<C>[], words: number, maxTasks: number): ExamCandidate<C>[] => {
+export const pickExamWords = <C>(cands: ExamCandidate<C>[], words: number, maxTasks: number, minNew = 0): ExamCandidate<C>[] => {
   const rank = (c: ExamCandidate<C>) => (c.due ? 0 : c.isNew ? 1 : 2);
   const sorted = cands
     .map((c, i) => ({ c, i }))
@@ -239,7 +247,9 @@ export const pickExamWords = <C>(cands: ExamCandidate<C>[], words: number, maxTa
     .map((x) => x.c);
   const out: ExamCandidate<C>[] = [];
   let tasks = 0;
-  for (const c of sorted) {
+  // Words not introduced yet first, as many as the plan needs today (examIntroPace).
+  const fresh = sorted.filter((c) => c.isNew).slice(0, minNew);
+  for (const c of [...fresh, ...sorted.filter((c) => !fresh.includes(c))]) {
     if (out.length >= words) break;
     if (tasks + c.cost > maxTasks) continue;
     out.push(c);

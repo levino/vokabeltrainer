@@ -86,6 +86,20 @@ export const examWordsPerRound = (daysLeft: number, n = 10): number => {
   const row = EXAM_MIX.find((r) => daysLeft >= r.minDays)!;
   return Math.max(1, Math.round((row.of10 * n) / 10));
 };
+/**
+ * Front-loading: every test word must be introduced early enough to be
+ * repeated a few times before the test – never met for the first time on the
+ * test day or the day before. The words not introduced yet are spread over
+ * the days until EXAM_INTRO_DONE_DAYS before the test (all at once when that
+ * is already reached); with `roundsPerDay` rounds a day, this many new test
+ * words go into each round (more if parents add many words late).
+ */
+export const EXAM_INTRO_DONE_DAYS = 3;
+export const examIntroPace = (unintroduced: number, daysLeft: number, roundsPerDay = 2): number => {
+  if (unintroduced <= 0) return 0;
+  const days = Math.max(1, daysLeft - EXAM_INTRO_DONE_DAYS);
+  return Math.ceil(Math.ceil(unintroduced / days) / Math.max(1, roundsPerDay));
+};
 /** No new words from the normal vocabulary this many days before a test
  * (test words themselves are introduced right away). */
 export const NO_NEW_BEFORE_EXAM_DAYS = 3;

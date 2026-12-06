@@ -66,9 +66,9 @@ describe('vocabulary and sessions', () => {
 
     await data.recordReview(db, kid, { vocabId: added[0].id, direction: 'to_foreign', grade: 'good', mode: 'learn' }, t);
     await data.recordReview(db, kid, { vocabId: added[1].id, direction: 'to_foreign', grade: 'again', mode: 'learn' }, t);
-    // The daily limit of 3 new words counts the 2 introduced today.
+    // No daily limit: the next round brings the words not introduced yet.
     const s2 = await data.buildSession(db, kid, t + 1000);
-    expect(show(s2.cards)).toEqual(['house|to_native|intro', 'das Haus|to_foreign']);
+    expect(show(s2.cards).filter((x) => !x.includes('intro'))).toEqual(['das Haus|to_foreign', 'gehen|to_foreign']);
 
     // Next day: the forgotten word is due (FSRS waits 3 days with the known
     // one), the next words are new; written rounds ask nothing receptively.
@@ -122,10 +122,9 @@ describe('word levels', () => {
     expect(data.wordLevel(['new', 'new'])).toBe('new');
     expect(data.wordLevel(['secure'])).toBe('secure');
   });
-  it('estimates when all new words are "dran" (5 words a day at most)', () => {
+  it('estimates when all new words are "dran" (3 per to-do round, two a day)', () => {
     const l = { active: true, levels: { new: 60, learning: 0, almost: 0, secure: 0 }, newCards: 120 } as data.ListProgress;
-    expect(data.newWordsPace([l], 10)).toEqual({ newWords: 60, wordsPerDay: 5, days: 12 });
-    expect(data.newWordsPace([l], 3)).toEqual({ newWords: 60, wordsPerDay: 3, days: 20 });
-    expect(data.newWordsPace([{ ...l, active: false }], 10)).toEqual({ newWords: 0, wordsPerDay: 0, days: 0 });
+    expect(data.newWordsPace([{ ...l, foreignLang: 'en' }])).toEqual({ newWords: 60, wordsPerDay: 6, days: 10 });
+    expect(data.newWordsPace([{ ...l, active: false }])).toEqual({ newWords: 0, wordsPerDay: 0, days: 0 });
   });
 });

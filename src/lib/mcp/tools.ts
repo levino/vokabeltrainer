@@ -6,7 +6,7 @@ import * as data from '../db';
 import { type Family, type Kid, languageName, type User, UserError } from '../db';
 import { berlinDate, countdown, shortDate, weekdayOf } from '../exam';
 import { gamificationLines, getGoals, kidOverview, statusLines, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from '../gamification';
-import { newWordsPerDay } from '../packages';
+import { NEW_WORDS_PER_ROUND } from '../packages';
 import { levelSummary } from '../srs';
 import { enqueueSpeech, type JobQueue, vocabJobs } from '../tts-queue';
 import { classLabel, classListImpact, myClasses, classLists } from '../classes';
@@ -42,7 +42,7 @@ const DIRECTION_LABEL: Record<data.ListDirection, string> = {
   both: 'beide Richtungen',
 };
 const kidLine = (k: Kid) =>
-  `${k.emoji} ${k.name} (id ${k.id}) · ${newWordsPerDay(k.daily_new_limit)} neue Wörter/Tag · ${k.session_size} Aufgaben/Runde`;
+  `${k.emoji} ${k.name} (id ${k.id}) · bis ${NEW_WORDS_PER_ROUND} neue Wörter/Runde · ${k.session_size} Aufgaben/Runde`;
 
 const berlinToday = () => berlinDate(Date.now());
 const dateLabel = (date: string) => `${weekdayOf(date)}, ${shortDate(date)}${date.slice(0, 4)}`;
@@ -153,7 +153,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       inputSchema: {
         name: required('Vorname des Kindes'),
         emoji: optStr('Optional: Emoji als Avatar, z. B. 🦊'),
-        daily_new_limit: optInt('Neue Wörter pro Tag (gezählt in Wörtern, Standard und höchstens 5; höchstens 3 pro Runde)'),
+        daily_new_limit: optInt('Veraltet, wird nicht mehr verwendet: neue Wörter kommen pro Runde (höchstens 3, auf Wunsch mehr), ohne Tageslimit'),
         session_size: optInt('Aufgaben pro Lernrunde (Standard 10, höchstens 20; jede Antwort zählt, richtig oder falsch)'),
       },
     },
@@ -478,7 +478,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         data.kidExams(db, kid, { includePast: true }),
         kidOverview(db, kid),
       ]);
-      const pace = data.newWordsPace(p.lists, kid.daily_new_limit);
+      const pace = data.newWordsPace(p.lists);
       const lines = [
         `${kid.emoji} ${kid.name}`,
         ...statusLines(overview),
@@ -496,7 +496,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
             `- „${l.name}“${l.active ? '' : ' (pausiert)'}: ${l.words} Wörter: ${levelSummary(l.levels, ', ')} · ${l.due} jetzt fällig`,
         ),
         ...(pace.newWords
-          ? [`Noch nicht dran: ${pace.newWords} Wörter – bis zu ${pace.wordsPerDay} neue Wörter pro Tag (höchstens 3 pro Runde; in den 3 Tagen vor einem Test keine neuen außer Testwörtern), alle in etwa ${pace.days} ${pace.days === 1 ? 'Tag' : 'Tagen'} dran, wenn täglich geübt wird.`]
+          ? [`Noch nicht dran: ${pace.newWords} Wörter – mit den täglichen Aufgaben etwa ${pace.wordsPerDay} neue pro Tag (höchstens 3 pro Runde, kein Tageslimit – wer mehr übt, bekommt mehr; in den 3 Tagen vor einem Test keine neuen außer Testwörtern), alle in etwa ${pace.days} ${pace.days === 1 ? 'Tag' : 'Tagen'} dran, wenn täglich geübt wird.`]
           : []),
       ];
       if (exams.length) lines.push('', 'Vokabeltests:', ...exams.map((e) => `- ${examLine(e)}`));

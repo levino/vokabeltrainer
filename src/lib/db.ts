@@ -1,9 +1,9 @@
 import { newId } from './crypto';
-import { berlinDate, daysBetween, examDueAt, type ExamItemState, examReadiness, examRoundKind, examWordsPerRound, isIsoDate, NO_NEW_BEFORE_EXAM_DAYS, type Readiness } from './exam';
+import { berlinDate, daysBetween, examDueAt, examIntroPace, type ExamItemState, examReadiness, examRoundKind, examWordsPerRound, isIsoDate, NO_NEW_BEFORE_EXAM_DAYS, type Readiness } from './exam';
 import { type DirectionChoice, effectiveChoice, mixDirections, productiveShare, receptiveSlots, withIntros } from './directions';
 import { languageName } from './langs';
 import { judgeAnswer } from './match';
-import { DEFAULT_ROUND_SIZE, type ExamCandidate, fillPackage, MAX_ROUND_SIZE, newWordBudget, newWordsPerDay, NEW_WORDS_PER_DAY, type PackageSize, pickExamWords, type RestCandidate, roundCap } from './packages';
+import { DEFAULT_ROUND_SIZE, type ExamCandidate, fillPackage, MAX_ROUND_SIZE, newWordBudget, NEW_WORDS_PER_ROUND, type PackageSize, TODO_ROUNDS_PER_DAY, pickExamWords, type RestCandidate, roundCap } from './packages';
 import { buildTodos, doneKey, type TodoExamInput, type TodoLangInput } from './plan';
 import {
   ALGORITHM,
@@ -310,7 +310,7 @@ export const createKid = async (db: D1Database, familyId: string, input: KidInpu
     name: input.name.trim(),
     emoji: input.emoji?.trim() || '🦊',
     color: input.color ?? KID_COLORS[existing.length % KID_COLORS.length],
-    daily_new_limit: input.daily_new_limit ?? NEW_WORDS_PER_DAY,
+    daily_new_limit: input.daily_new_limit ?? 10,
     session_size: clampRound(input.session_size) ?? DEFAULT_ROUND_SIZE,
   };
   await db
@@ -895,6 +895,9 @@ export interface PackageOptions {
   direction?: DirectionChoice | null;
   /** Practice style of the round: the productive share of "Gemischt" depends on it. */
   style?: 'oral' | 'written' | null;
+  /** The kid asked for more ("Weiter üben", language shortcut): new words beyond
+   * the day's guide, extras least recently practised first. */
+  more?: boolean;
 }
 
 /** Words (not cards) of one language the kid met for the first time today –
@@ -1030,9 +1033,11 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
         cost: cost(card),
       };
     });
+    // Front-loading: the words not introduced yet are spread so that all are known well before the test.
+    const minNew = examIntroPace(cands.filter((c) => c.isNew).length, examDaysLeft!);
     const picked =
       examKind === 'mix'
-        ? pickExamWords(cands, examWordsPerRound(examDaysLeft!, n), n)
+        ? pickExamWords(cands, Math.max(examWordsPerRound(examDaysLeft!, n), minNew), n, minNew)
         : pickExamWords(cands, Infinity, MAX_ROUND_SIZE);
     examCards = picked.map((p) => (!p.due && !p.isNew ? { ...p.card, extra: true } : p.card));
     examTasks = picked.reduce((sum, p) => sum + p.cost, 0);
@@ -1070,11 +1075,13 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
     n: fundTasks,
     extras: size != null,
     share,
-    newBudget: newWordBudget({ dailyLimit: kid.daily_new_limit, introducedToday, examSoon }),
+    newBudget: newWordBudget({ examSoon, more: opts.more }),
     newCost: cost,
     // The receptive share holds for the whole round, test words included.
     receptiveCap: receptiveSlots(exam ? n : fundTasks, share) - examCards.filter((c) => c.direction === 'to_native').length,
     overflowNew: !examSoon,
+    todayStart: startOfToday(t),
+    restOrder: opts.more ? 'oldest' : 'weakest',
   });
   const fund = filled.cards.map(({ card, kind }) => (kind === 'extra' ? { ...card, extra: true } : card));
   const rowOf = new Map([...rows, ...examRows].map((r) => [r.vocab_id, r]));
@@ -1198,21 +1205,22 @@ export const wordLevel = (dirs: Level[]): Level => {
   return min === 'new' && dirs.some((d) => d !== 'new') ? 'learning' : min;
 };
 
-/** When all words are "dran": new words are introduced at newWordsPerDay
- * (the kid's daily_new_limit read as words, at most 5 a day; see
- * packages.ts#newWordBudget), counted in words – a word learned in both
- * directions is one new word. Assumes the kid practises every day (and no
- * test pauses new words). */
-export const newWordsPace = (lists: ListProgress[], dailyNewLimit: number) => {
+/** When all words are "dran": the to-dos bring up to NEW_WORDS_PER_ROUND new
+ * words per round, TODO_ROUNDS_PER_DAY rounds per language and day (no daily
+ * limit; extra rounds bring more). Counted in words. Assumes the kid does the
+ * to-dos every day (and no test pauses new words). */
+export const newWordsPace = (lists: ListProgress[]) => {
   const active = lists.filter((l) => l.active);
   const newWords = active.reduce((n, l) => n + l.levels.new, 0);
-  const perDay = newWordsPerDay(dailyNewLimit);
-  if (!newWords || perDay < 1) return { newWords, wordsPerDay: 0, days: 0 };
+  const langs = Math.max(1, new Set(active.filter((l) => l.levels.new > 0).map((l) => l.foreignLang)).size);
+  const perDay = NEW_WORDS_PER_ROUND * TODO_ROUNDS_PER_DAY;
+  if (!newWords) return { newWords, wordsPerDay: 0, days: 0 };
   return {
     newWords,
-    /** New words per practised day. */
-    wordsPerDay: perDay,
-    days: Math.ceil(newWords / perDay),
+    /** New words per day with the daily to-dos (all languages together). */
+    wordsPerDay: perDay * langs,
+    days: Math.max(...[...new Set(active.map((l) => l.foreignLang))].map((lang) =>
+      Math.ceil(active.filter((l) => l.foreignLang === lang).reduce((n, l) => n + l.levels.new, 0) / perDay))),
   };
 };
 

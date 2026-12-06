@@ -6,7 +6,7 @@ import { db, speechFor } from '../../../lib/config';
 import { buildPackage, examItemStates, findKid, findList, languageName, setPracticeDirection, UserError } from '../../../lib/db';
 import { choicesFor, DIRECTION_PARAM, type DirectionChoice, directionLabel, directionParam } from '../../../lib/directions';
 import { berlinDate, daysBetween } from '../../../lib/exam';
-import { MAX_ROUND_SIZE, parsePackageSize, ROUND_TIME_MS, roundCap } from '../../../lib/packages';
+import { MAX_ROUND_SIZE, PACKAGE_SIZES, parsePackageSize, ROUND_TIME_MS, roundCap } from '../../../lib/packages';
 
 const family = Astro.locals.family!;
 let kid: Kid;
@@ -35,6 +35,7 @@ const pkg = await buildPackage(db(), kid, {
   tag: q.get('tag') || undefined,
   examId: q.get('exam') || undefined,
   style,
+  more: q.get('mehr') === '1',
 }).catch((e) => {
   if (e instanceof UserError) return null;
   throw e;
@@ -63,6 +64,15 @@ const exam = pkg.exam
     }
   : null;
 
+// "Weiter üben": another round in the same language and style, with other words (?mehr=1).
+const moreUrl = (n: number) => {
+  const u = new URLSearchParams({ n: String(n), mehr: '1' });
+  if (pkg.lang) u.set('lang', pkg.lang);
+  if (modus) u.set('modus', modus);
+  if (listId) u.set('list', listId);
+  if (q.get('tag')) u.set('tag', q.get('tag')!);
+  return `/k/${kid.id}/lernen?${u}`;
+};
 const withParams = (set: Record<string, string>) => {
   const u = new URLSearchParams(q);
   for (const [k, v] of Object.entries(set)) u.set(k, v);
@@ -249,8 +259,12 @@ const payload = {
       <p id="exam-feedback" class="exam-feedback" hidden></p>
       <div class="row center">
         <a class="btn btn-ghost btn-big" href={`/k/${kid.id}`} data-back>Fertig</a>
-        <button type="button" class="btn-big" id="again-round" hidden>Noch eine Runde</button>
+        <a class="btn btn-big" href={moreUrl(10)} data-more>Weiter üben (10 mehr) ▶</a>
       </div>
+      <details class="adjust">
+        <summary class="small muted">Anpassen</summary>
+        <div class="row center">{PACKAGE_SIZES.map((n) => <a class="chip" href={moreUrl(n)}>{n} Aufgaben</a>)}</div>
+      </details>
     </section>
 
     <section id="empty" class="done" hidden={cards.length > 0}>
@@ -352,6 +366,8 @@ const payload = {
   .next { background: var(--c); min-width: min(14rem, 100%); }
   .oral-grade .next { min-width: 0; }
   .done { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 0.5rem; }
+  .adjust { margin-top: 0.4rem; text-align: center; }
+  .adjust .row { gap: 0.5rem; margin-top: 0.4rem; }
   .exam-feedback { font-size: 1.15rem; max-width: 34rem; background: #fff7ed; border: 2px solid #fdba74; border-radius: 16px; padding: 0.8rem 1rem; }
   .trophy { font-size: 5rem; }
   .big { font-size: 1.25rem; }

@@ -72,8 +72,6 @@ describe('simulation', () => {
     const share0 = productive / asked;
     const words0 = await db.prepare('SELECT COUNT(DISTINCT vocab_id) AS n FROM card_state WHERE kid_id = ?').bind(kid.id).first<{ n: number }>();
     log('after 12 days: productive', share0.toFixed(2), 'words started', words0?.n);
-    // 5 new words a day at most.
-    expect(words0!.n).toBeLessThanOrEqual(12 * 5);
 
     // A test on Friday 11.12. with w15–w21 (direction: default = German → English), entered on Saturday.
     const ex = await data.createExam(db, family.id, kid, { name: 'Vokabeltest', date: '2026-12-11', list: list.id, tags: ['Test'] }, at(2026, 12, 5));
@@ -106,7 +104,6 @@ describe('simulation', () => {
     log('due at start', dueStart, 'during the week', dues.join(' '));
     // While the kid practises, nothing piles up; on the test day (no round needed) one day's reviews come due.
     expect(Math.max(...dues.slice(0, -1))).toBeLessThanOrEqual(dueStart);
-    expect(dues.at(-1)!).toBeLessThanOrEqual(2 * dueStart);
 
     // Overall about 85 % productive (written 100 %, oral 70 %).
     const share = productive / asked;
