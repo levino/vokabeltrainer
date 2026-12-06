@@ -38,6 +38,9 @@ const Answers = z.object({
       number: z.number().int().describe('Nummer der Antwort auf dem Blatt (1, 2, …)'),
       text: z.string().describe('Genau das, was geschrieben steht; leer, wenn nichts dasteht'),
       legible: z.boolean().describe('false, wenn die Antwort nicht sicher lesbar ist'),
+      real_word: z
+        .boolean()
+        .describe('true, wenn der Text genau so geschrieben ein richtig geschriebenes echtes Wort bzw. ein echter Ausdruck der erwarteten Sprache ist'),
     }),
   ),
 });
@@ -51,6 +54,7 @@ Rules:
 - If a number has no answer or is missing from the sheet, return an empty text with legible=true.
 - If you cannot read an answer reliably, return your best reading of the letters (or an empty text) with legible=false.
 - If the image is not a handwritten sheet at all, return an empty text with legible=false for every number.
+- real_word: true if the text exactly as written is a correctly spelled, existing word or phrase of the expected language (e.g. "mouse" in English), false if it is misspelled or not a word ("hous"). This is only about spelling, not about whether it is the right answer.
 - Return exactly one entry per number from 1 to N, in order.`;
 
 /** The real transcriber: Claude with structured outputs. */
@@ -105,7 +109,10 @@ export const claudeTranscriber =
       throw new TranscribeError('Das Lesen klappt gerade nicht. Versuch es gleich noch mal.', 'unavailable');
     }
     console.log('transcribe: ok', res.model, `in ${res.usage.input_tokens} / out ${res.usage.output_tokens} tokens`);
-    const answers = items.map((it) => parsed.answers.find((a) => a.number === it.n) ?? { number: it.n, text: '', legible: true });
+    const answers: ReadAnswer[] = items.map((it) => {
+      const a = parsed.answers.find((x) => x.number === it.n);
+      return a ? { number: it.n, text: a.text, legible: a.legible, realWord: a.real_word } : { number: it.n, text: '', legible: true };
+    });
     if (answers.every((a) => !a.legible || !a.text.trim()))
       throw new TranscribeError('Ich kann auf dem Foto keine Antworten erkennen. Ist der Zettel gut zu sehen?', 'unreadable');
     return answers;

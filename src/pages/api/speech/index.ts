@@ -34,7 +34,7 @@ export const POST: APIRoute = async ({ request, url, locals }) => {
   if (!recognize) return Response.json({ error: 'Die Spracherkennung ist nicht eingerichtet.', reason: 'unavailable' }, { status: 503 });
   try {
     const heard = await recognize(wav, t.lang, { reference: t.expected, assess: !t.native, variant: url.searchParams.get('stub') });
-    const verdict = judgeSpoken(heard, t.expected);
+    const verdict = judgeSpoken(heard, t.expected, t.lang);
     if (!verdict.heard) return Response.json({ error: 'Ich habe nichts verstanden.', reason: 'nothing' }, { status: 422 });
     return Response.json({ ...verdict, expected: t.expected, lang: t.lang });
   } catch (e) {

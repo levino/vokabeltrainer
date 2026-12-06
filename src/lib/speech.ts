@@ -323,6 +323,8 @@ export interface SpokenVerdict {
   heard: string | null;
   correct: boolean;
   exact: boolean;
+  /** Why "fast richtig" or wrong (match.ts), e.g. "Der Artikel ist „la“." */
+  note?: string | null;
   /** Only when the answer was right: scores of a wrong word against the reference mean nothing. */
   pronunciation: Pronunciation | null;
   weakWords: string[];
@@ -333,10 +335,10 @@ export interface SpokenVerdict {
   wantComment: boolean;
 }
 
-export const judgeSpoken = (heard: Heard, expected: string): SpokenVerdict => {
+export const judgeSpoken = (heard: Heard, expected: string, lang?: string): SpokenVerdict => {
   if (!heard.texts.length)
     return { heard: null, correct: false, exact: false, pronunciation: null, weakWords: [], pronunciationWeak: false, level: null, wantComment: false };
-  const { correct, exact } = judgeAnswer(heard.texts, expected, { spoken: true });
+  const { correct, exact, note } = judgeAnswer(heard.texts, expected, { spoken: true, lang });
   const pronunciation = correct ? heard.pronunciation : null;
   const weakWords = (pronunciation?.words ?? []).filter((w) => w.error !== 'Insertion' && wordLevel(w) !== 'green').map((w) => w.word);
   const level = pronunciation ? pronunciationLevel(pronunciation) : null;
@@ -345,6 +347,7 @@ export const judgeSpoken = (heard: Heard, expected: string): SpokenVerdict => {
     heard: heard.display ?? heard.texts[0],
     correct,
     exact,
+    note: note ?? null,
     pronunciation,
     weakWords,
     pronunciationWeak,
