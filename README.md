@@ -82,7 +82,7 @@ Eine Runde hat immer **eine Sprache** (ohne Angabe die mit den meisten fälligen
 derselben Sprache werden gemischt. Gefüllt wird (`src/lib/packages.ts`):
 
 1. fällige Karten (die ältesten zuerst),
-2. neue Wörter, gezählt in **Wörtern** (nicht Karten): **5 pro Tag, höchstens 3 pro Runde**
+2. neue Wörter, gezählt in **Wörtern** (nicht Karten) und **je Sprache**: **5 pro Tag, höchstens 3 pro Runde**
    (`NEW_WORDS_PER_DAY`, `NEW_WORDS_PER_ROUND`). Ein neues Wort kostet zwei Aufgaben
    (Kennenlernen + Abfrage). In den **3 Tagen vor einem Test** der Sprache kommen keine neuen Wörter
    aus dem Wortschatz dazu; neue Testwörter werden sofort eingeführt. Die Kind-Einstellung
@@ -91,6 +91,10 @@ derselben Sprache werden gemischt. Gefüllt wird (`src/lib/packages.ts`):
 3. freie Plätze: **Extra-Runde** mit den wackligsten bzw. am längsten nicht gesehenen Wörtern. Diese
    Antworten werden mit `mode = 'extra'` gespeichert und verändern den Plan kaum: falsch → spätestens
    morgen wieder fällig, richtig → nichts (so blähen Extra-Runden keine Abstände auf).
+   Jedes Wort kommt pro Runde höchstens einmal dran (Extra nur für Wörter, die noch nicht in der Runde
+   sind). Reicht das nicht, füllen **weitere neue Wörter** über das Tageslimit hinaus die Runde (außer
+   kurz vor einem Test); ist die Liste erschöpft, endet die Runde früher. Neue Testwörter zählen nicht
+   gegen das Tageslimit des Wortschatzes.
 Ein Paket hat nie mehr Karten als die Runde Aufgaben. Auch Test- und Extra-Runden sind gedeckelt; „bis alles sitzt“-Schleifen gibt es nicht mehr.
 
 ## Test schreiben 📝

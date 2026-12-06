@@ -897,12 +897,21 @@ export interface PackageOptions {
   style?: 'oral' | 'written' | null;
 }
 
-/** Words (not cards) the kid met for the first time today. */
-const introducedOn = async (db: D1Database, kidId: string, t: number) =>
+/** Words (not cards) of one language the kid met for the first time today –
+ * the new-word budget is per language. Words of the kid's tests (today or
+ * later) do not count: introducing test words never uses up the budget of
+ * the normal vocabulary. */
+const introducedOn = async (db: D1Database, kid: Kid, lang: string | null, t: number) =>
   (
     await db
-      .prepare('SELECT COUNT(*) AS n FROM (SELECT vocab_id FROM card_state WHERE kid_id = ? GROUP BY vocab_id HAVING MIN(first_seen_at) >= ?)')
-      .bind(kidId, startOfToday(t))
+      .prepare(
+        `SELECT COUNT(*) AS n FROM (
+           SELECT cs.vocab_id FROM card_state cs JOIN vocab v ON v.id = cs.vocab_id JOIN lists l ON l.id = v.list_id
+           WHERE cs.kid_id = ?1 AND (?3 IS NULL OR l.foreign_lang = ?3)
+             AND cs.vocab_id NOT IN (SELECT ev.vocab_id FROM exam_vocab ev JOIN exams e ON e.id = ev.exam_id WHERE ${examForKidSql('e', '?1')} AND e.date >= ?4)
+           GROUP BY cs.vocab_id HAVING MIN(cs.first_seen_at) >= ?2)`,
+      )
+      .bind(kid.id, startOfToday(t), lang, berlinDate(t))
       .first<{ n: number }>()
   )?.n ?? 0;
 
@@ -1051,7 +1060,7 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
   }
   due.sort((a, b) => a.dueAt - b.dueAt);
   const fundTasks = exam ? (examKind === 'mix' ? Math.max(0, n - examTasks) : 0) : n;
-  const introducedToday = await introducedOn(db, kid.id, t);
+  const introducedToday = await introducedOn(db, kid, lang, t);
   const examSoon = lang ? await examSoonIn(db, kid, lang, t) : false;
   const filled = fillPackage({
     due: due.map((d) => d.card),
@@ -1065,6 +1074,7 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
     newCost: cost,
     // The receptive share holds for the whole round, test words included.
     receptiveCap: receptiveSlots(exam ? n : fundTasks, share) - examCards.filter((c) => c.direction === 'to_native').length,
+    overflowNew: !examSoon,
   });
   const fund = filled.cards.map(({ card, kind }) => (kind === 'extra' ? { ...card, extra: true } : card));
   const rowOf = new Map([...rows, ...examRows].map((r) => [r.vocab_id, r]));

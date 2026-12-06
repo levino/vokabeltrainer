@@ -38,6 +38,9 @@ import type { Grade } from './srs/types';
  *     words that are not due. Extra answers are logged as mode "extra" and
  *     barely touch the schedule (see recordReview): a miss makes the word due
  *     tomorrow at the latest, anything else changes nothing.
+ *     Every word at most once per round; if due, new and distinct extra
+ *     words cannot fill it, more new words beyond the budget do (except
+ *     just before a test) – never the same few words again.
  * The package never holds more tasks than the round has.
  */
 export const PACKAGE_SIZES = [10, 15, 20] as const;
@@ -71,7 +74,8 @@ export const roundCap = (size: PackageSize | null, sessionSize: number) =>
 
 /**
  * New words are counted in words, not cards (a word learned in both
- * directions is one new word): at most NEW_WORDS_PER_DAY a day and
+ * directions is one new word), per language, without the words of the
+ * kid's tests: at most NEW_WORDS_PER_DAY a day and
  * NEW_WORDS_PER_ROUND per round – three introductions plus three questions
  * are six tasks, four stay for reviews (a school handout for year 5: at most
  * 7–10 new words at a time, 5–10 minutes a day).
@@ -126,7 +130,7 @@ export interface FilledPackage<C> {
  * direction of a word learned productively): they come after the due cards
  * and count towards the receptive share like them, but not as new words.
  */
-export const fillPackage = <C extends { direction: Direction }>(o: {
+export const fillPackage = <C extends { direction: Direction; vocabId: string }>(o: {
   /** Due cards, sorted oldest due first. */
   due: C[];
   /** New words in introduction order (one card each). */
@@ -145,6 +149,9 @@ export const fillPackage = <C extends { direction: Direction }>(o: {
   newCost?: (c: C) => number;
   /** Receptive tasks allowed (default: by the share of n; a test mix passes what is left of the whole round's). */
   receptiveCap?: number;
+  /** With extras: if due, new and distinct extra words cannot fill the round,
+   * more new words beyond the budget fill it (never the same words again). */
+  overflowNew?: boolean;
 }): FilledPackage<C> => {
   const n = Math.max(0, o.n);
   const cap = Math.max(0, o.receptiveCap ?? receptiveSlots(n, o.share));
@@ -162,15 +169,31 @@ export const fillPackage = <C extends { direction: Direction }>(o: {
   }
   let receptive = picked.filter((c) => c.direction !== 'to_foreign').length;
   const extra: C[] = [];
+  // Each word at most once per round: extras only for words not asked yet.
+  const words = new Set([...picked, ...fresh].map((c) => c.vocabId));
   if (o.extras)
     for (const r of [...o.rest].sort(weakestFirst)) {
       if (left <= 0) break;
+      if (words.has(r.card.vocabId)) continue;
       if (r.card.direction !== 'to_foreign') {
         if (receptive >= cap) continue;
         receptive++;
       }
+      words.add(r.card.vocabId);
       extra.push(r.card);
       left--;
+    }
+  // Still room: more new words rather than the same few words again; the
+  // round ends early if the list is exhausted.
+  if (o.extras && o.overflowNew)
+    for (const c of o.fresh) {
+      if (left <= 0) break;
+      if (words.has(c.vocabId)) continue;
+      const cost = o.newCost?.(c) ?? 1;
+      if (cost > left) continue;
+      words.add(c.vocabId);
+      fresh.push(c);
+      left -= cost;
     }
   const due = picked.filter((c) => !isFreshR.has(c));
   return {

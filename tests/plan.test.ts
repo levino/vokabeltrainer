@@ -24,9 +24,9 @@ describe('dates', () => {
 });
 
 describe('packages', () => {
-  type C = { id: string; direction: 'to_native' | 'to_foreign' };
-  const f = (id: string): C => ({ id, direction: 'to_foreign' });
-  const r = (id: string): C => ({ id, direction: 'to_native' });
+  type C = { id: string; vocabId: string; direction: 'to_native' | 'to_foreign' };
+  const f = (id: string, vocabId = id): C => ({ id, vocabId, direction: 'to_foreign' });
+  const r = (id: string, vocabId = id): C => ({ id, vocabId, direction: 'to_native' });
   const ids = (p: { cards: { card: C; kind: string }[] }) => p.cards.map((c) => `${c.kind}:${c.card.id}`);
   const rest = (id: string, lastGrade: 'again' | 'good' | null, mastery: number, lastReviewedAt: number, card = f(id)): RestCandidate<C> => ({
     card,
@@ -92,6 +92,25 @@ describe('packages', () => {
     expect(ids(written)).toEqual(['due:f1', 'extra:y']);
     const oral = fillPackage({ due, fresh: [], freshKnown: [r('k1')], rest: [], n: 10, extras: true, share: 0.7, newBudget: 0 });
     expect(oral.cards.filter((c) => c.card.direction === 'to_native')).toHaveLength(3);
+  });
+
+  it('never repeats a word as extra; fills with more new words instead (or ends early)', () => {
+    const p = fillPackage({
+      due: [],
+      fresh: [f('n1'), f('n2'), f('n3'), f('n4')],
+      freshKnown: [f('a>', 'a'), f('b>', 'b'), f('c>', 'c')],
+      rest: [rest('a<', 'again', 0, 1, r('a<', 'a')), rest('b<', 'good', 0.1, 1, r('b<', 'b')), rest('c<', 'good', 0.1, 1, r('c<', 'c'))],
+      n: 10,
+      extras: true,
+      share: 1,
+      newBudget: 2,
+      newCost: () => 2,
+      overflowNew: true,
+    });
+    // 3 known words + 2 new words (budget) + 1 more new word instead of the same words as extras.
+    expect(ids(p)).toEqual(['new:a>', 'new:b>', 'new:c>', 'new:n1', 'new:n2', 'new:n3']);
+    const words = p.cards.map((c) => c.card.vocabId);
+    expect(new Set(words).size).toBe(words.length);
   });
 
   it('counts new words, not cards: 5 a day, at most 3 a round, none just before a test', () => {

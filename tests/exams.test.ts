@@ -62,16 +62,19 @@ describe('a fresh kid learns', () => {
 });
 
 describe('packages', () => {
-  it('limits new words per round and per day (in words) and fills with an extra round', async () => {
+  it('limits new words per round and per day (in words), fills with extras, then with more new words', async () => {
     const { kid, added } = await setup({ words: 30, daily: 4, size: 10 });
     const normal = await data.buildPackage(db, kid, {}, T);
     expect(normal.cards).toHaveLength(3); // at most 3 per round
+    // A chosen package is filled: nothing to review, so more new words rather than an empty round.
     const big = await data.buildPackage(db, kid, { size: 20 }, T);
-    expect(big.cards.filter((c) => c.isNew)).toHaveLength(3);
+    expect(big.cards.filter((c) => c.isNew)).toHaveLength(20);
     for (const v of added.slice(0, 3)) await answer(kid, v.id, 'good', T);
     const filled = await data.buildPackage(db, kid, { size: 10 }, T + 1000);
-    expect(filled.cards.filter((c) => c.isNew)).toHaveLength(1); // 4 a day
+    // 1 new word (4 a day), the 3 known words once each as extras, then new words fill the round.
     expect(filled.cards.filter((c) => c.extra)).toHaveLength(3);
+    expect(filled.cards.filter((c) => c.isNew)).toHaveLength(7);
+    expect(new Set(filled.cards.map((c) => c.vocabId)).size).toBe(10);
     expect(filled.extraRound).toBe(false);
   });
 
@@ -148,8 +151,8 @@ describe('exams', () => {
     const pkg = await data.buildPackage(db, kid, { examId: exam.id, size: 20 }, T);
     expect(pkg.exam?.id).toBe(exam.id);
     expect(pkg).toMatchObject({ examKind: 'mix', examDaysLeft: 8, examWords: 3 });
-    // 8 days to go: 4 of 20 tasks for test words (only 3 exist, all new), the rest from the other words (1 new a day).
-    expect(pkg.cards.map((c) => c.prompt).sort()).toEqual(['word1', 'word2', 'word3', 'word4']);
+    // 8 days to go: 4 of 20 tasks for test words (only 3 exist, all new), the rest from the other words.
+    expect(pkg.cards.map((c) => c.prompt).sort()).toEqual(['word1', 'word2', 'word3', 'word4', 'word5', 'word6']);
     for (const v of added.slice(0, 3)) await answer(kid, v.id, 'good', T);
     // FSRS would wait 3 days after a first right answer; 8 days before the exam the cap is 4 → no change,
     // but a word answered right twice (normally 2 weeks) is due again 2 days later with 4 days to go.
@@ -256,6 +259,32 @@ describe('rounds and to-dos', () => {
     const stored = await db.prepare("SELECT exam_id FROM rounds WHERE id = 'round-exam-1'").first<{ exam_id: string }>();
     expect(stored?.exam_id).toBe(exam.id);
     expect((await data.kidTodos(db, kid, T)).items.find((i) => i.key === 'en:oral')?.done).toBe(true);
+  });
+});
+
+describe('new-word budget per language (Jesse, 6.12.2026)', () => {
+  it('French intros and test words do not block English; a round never repeats the same few words as extras', async () => {
+    const { family, kid, list: en } = await setup({ words: 60, direction: 'both', size: 10 });
+    const fr = await data.createList(db, family.id, { name: `Französisch${n}`, foreign_lang: 'fr' });
+    const frWords = (await data.addVocab(db, fr, Array.from({ length: 26 }, (_, i) => ({ foreign: `mot${i + 1}`, native: `Wort${i + 1}` })))).added;
+    await data.assignList(db, kid, fr, 'both');
+    // French in the morning: 5 new words and 7 words of a French test.
+    await data.createExam(db, family.id, kid, { name: 'Contrôle', date: '2026-12-11', list: fr.id, words: frWords.slice(10, 17).map((w) => w.foreign_text) }, T);
+    for (const w of [...frWords.slice(0, 5), ...frWords.slice(10, 17)]) await answer(kid, w.id, 'good', T - 3 * 3_600_000, 'learn', 'to_foreign');
+    // English: 3 words started today.
+    const enWords = await data.listVocab(db, en.id);
+    for (const w of enWords.slice(0, 3)) await answer(kid, w.id, 'good', T - 3_600_000, 'learn', 'to_native');
+    const pkg = await data.buildPackage(db, kid, { lang: 'en', size: 10, style: 'written' }, T);
+    expect(pkg.newToday).toBe(3); // English only, French words do not count
+    const asked = pkg.cards.filter((c) => !c.intro);
+    const words = asked.map((c) => c.vocabId);
+    expect(new Set(words).size).toBe(words.length); // every word at most once
+    expect(asked.filter((c) => c.extra)).toHaveLength(0);
+    expect(pkg.cards.length).toBeGreaterThanOrEqual(9);
+    expect(asked.filter((c) => c.isNew && !enWords.slice(0, 3).some((w) => w.id === c.vocabId)).length).toBeGreaterThanOrEqual(2);
+    // French: test words did not use up the budget either.
+    const frPkg = await data.buildPackage(db, kid, { lang: 'fr', size: 10, style: 'written' }, T);
+    expect(frPkg.newToday).toBe(5);
   });
 });
 
