@@ -180,7 +180,7 @@ export const registerClassTools = (tool: RegisterTool, ctx: ToolContext, mctx: M
     {
       title: 'Liste in Klasse verschieben',
       description:
-        'Verschiebt eine eigene (private) Familienliste in eine Klasse, damit alle Familien der Klasse sie sehen und zuweisen können. Wörter, Zuweisungen und der Lernstand aller Kinder bleiben erhalten (gleiche IDs). Danach dürfen alle Familien der Klasse sie ändern und löschen (jede Änderung steht in audit_log).',
+        'Verschiebt eine eigene (private) Familienliste in eine Klasse, damit alle Familien der Klasse sie sehen und zuweisen können. Wörter, Zuweisungen und der Lernstand aller Kinder bleiben erhalten (gleiche IDs). Danach dürfen alle Familien der Klasse sie ändern und löschen (jede Änderung wird protokolliert).',
       inputSchema: { list: listRef, class: classRef },
       annotations: { idempotentHint: true },
     },

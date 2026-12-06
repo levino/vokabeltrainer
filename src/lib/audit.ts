@@ -107,9 +107,12 @@ export interface AuditRow {
   exam_id: string | null;
   summary: string | null;
   class_name: string | null;
+  family_name: string | null;
 }
 
 export interface AuditFilter {
+  /** Only entries of this family (admin view). */
+  familyId?: string;
   classId?: string;
   listId?: string;
   examId?: string;
@@ -124,15 +127,18 @@ export interface AuditFilter {
 
 export const AUDIT_DEFAULT_LIMIT = 50;
 
-/** The entries the family may see (own and its classes'), newest first. */
-export const listAudit = async (db: D1Database, familyId: string, f: AuditFilter = {}) => {
+/** The entries the family may see (own and its classes'), newest first.
+ * familyId null = all entries of all families (app admins, src/lib/admin.ts). */
+export const listAudit = async (db: D1Database, familyId: string | null, f: AuditFilter = {}) => {
   const limit = Math.min(Math.max(1, Math.trunc(f.limit ?? AUDIT_DEFAULT_LIMIT)), 500);
   const actor = f.actor?.trim().toLowerCase() || null;
   return (
     await db
       .prepare(
-        `SELECT a.*, c.name AS class_name FROM audit_log a LEFT JOIN classes c ON c.id = a.class_id
-         WHERE (a.family_id = ?1 OR a.class_id IN (SELECT cm.class_id FROM class_members cm WHERE cm.family_id = ?1))
+        `SELECT a.*, c.name AS class_name, f.name AS family_name FROM audit_log a
+           LEFT JOIN classes c ON c.id = a.class_id LEFT JOIN families f ON f.id = a.family_id
+         WHERE (?1 IS NULL OR a.family_id = ?1 OR a.class_id IN (SELECT cm.class_id FROM class_members cm WHERE cm.family_id = ?1))
+           AND (?9 IS NULL OR a.family_id = ?9)
            AND (?2 IS NULL OR a.class_id = ?2)
            AND (?3 IS NULL OR a.list_id = ?3)
            AND (?4 IS NULL OR a.exam_id = ?4)
@@ -141,17 +147,23 @@ export const listAudit = async (db: D1Database, familyId: string, f: AuditFilter
            AND (?7 IS NULL OR a.at >= ?7)
          ORDER BY a.at DESC, a.rowid DESC LIMIT ?8`,
       )
-      .bind(familyId, f.classId ?? null, f.listId ?? null, f.examId ?? null, f.kidId ?? null, actor, f.since ?? null, limit)
+      .bind(familyId, f.classId ?? null, f.listId ?? null, f.examId ?? null, f.kidId ?? null, actor, f.since ?? null, limit, f.familyId ?? null)
       .all<AuditRow>()
   ).results;
 };
 
 const fmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Berlin' });
 
-/** One entry as a text line (MCP audit_log). Other families appear as „andere Familie“ plus the actor. */
-export const formatAudit = (r: AuditRow, familyId: string) => {
+/** One entry as a text line (MCP audit_log). Other families appear as „andere Familie“ plus the actor;
+ * with familyId null (admin view) every line names its family. */
+export const formatAudit = (r: AuditRow, familyId: string | null) => {
   const who = [r.actor_name, r.actor_email ? `<${r.actor_email}>` : null].filter(Boolean).join(' ') || r.actor_user_id || '?';
-  const fam = r.family_id === familyId ? '' : ' (andere Familie der Klasse)';
+  const fam =
+    familyId === null
+      ? ` · Familie „${r.family_name ?? '?'}“ [id ${r.family_id ?? '?'}]`
+      : r.family_id === familyId
+        ? ''
+        : ' (andere Familie der Klasse)';
   const target = `${r.target_type}${r.target_label ? ` „${r.target_label}“` : ''}${r.target_id ? ` [id ${r.target_id}]` : ''}`;
   const scope = r.class_name ? ` · Klasse „${r.class_name}“` : '';
   return `- ${fmt.format(r.at)} · ${who}${fam} · via ${r.via} · ${r.action} · ${target}${scope}${r.summary ? ` · ${r.summary}` : ''}`;

@@ -5,7 +5,7 @@ import { getReport, isReportAdmin, type ReportAudioStore } from '../../../../lib
 
 /** GET /api/reports/<id>/audio – the voice note of a problem report (only
  * stored when the kid agreed). For parents of that family and for users in
- * REPORT_ADMIN_EMAILS; linked from the MCP tool list_problem_reports. */
+ * ADMIN_EMAILS (app admins); linked from the MCP tool list_problem_reports. */
 export const GET: APIRoute = async ({ params, locals }) => {
   const admin = isReportAdmin(locals.user!, reportAdminEmails());
   try {

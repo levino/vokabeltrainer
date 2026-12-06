@@ -291,7 +291,7 @@ describe('invite links', () => {
 
 describe('mcp class tools', () => {
   let rpcId = 0;
-  const call = async (p: Parent, name: string, args: Record<string, unknown> = {}) => {
+  const call = async (p: Parent, name: string, args: Record<string, unknown> = {}, adminEmails: string[] = []) => {
     const res = await handleMcp(
       new Request('https://vt.example/mcp', {
         method: 'POST',
@@ -300,8 +300,11 @@ describe('mcp class tools', () => {
       }),
       db,
       p.user.id,
+      null,
+      { adminEmails },
     );
-    const body = (await res.json()) as { result: { content: { text: string }[]; isError?: boolean } };
+    const body = (await res.json()) as { result?: { content: { text: string }[]; isError?: boolean }; error?: { message: string } };
+    if (!body.result) return { text: body.error?.message ?? '', isError: true };
     return { text: body.result.content[0].text, isError: !!body.result.isError };
   };
 
@@ -347,19 +350,25 @@ describe('mcp class tools', () => {
     expect((await call(b, 'hide_exam', { kid: 'Ben', exam: 'Vokabeltest Lektion 1', hidden: false })).text).toContain('wieder eingeblendet');
     expect((await call(b, 'list_exams', { kid: 'Ben' })).text).toContain('Vokabeltest Lektion 1');
 
-    // audit_log: A sees B's change to the class test (with before/after), but not B's kid business.
-    const logA = (await call(a, 'audit_log', { exam: 'Vokabeltest Lektion 1' })).text;
-    expect(logA).toContain('update_exam');
-    expect(logA).toContain('Sara Schmidt');
-    expect(logA).toContain('via mcp');
-    expect(logA).toContain('2099-01-15');
-    expect(logA).not.toContain('hide_exam');
-    const logB = (await call(b, 'audit_log', { kid: 'Ben' })).text;
+    // audit_log: only app admins (ADMIN_EMAILS) get it – then over all families.
+    expect((await call(a, 'audit_log', {})).isError).toBe(true);
+    const admin = await setup('mcp-admin', 'Ada Admin');
+    const asAdmin = (args: Record<string, unknown>) => call(admin, 'audit_log', args, [admin.user.email!]);
+    const examId = (await db.prepare('SELECT id FROM exams WHERE name = ?').bind('Vokabeltest Lektion 1').first<{ id: string }>())!.id;
+    const logExam = (await asAdmin({ exam: examId })).text;
+    expect(logExam).toContain('update_exam');
+    expect(logExam).toContain('Sara Schmidt');
+    expect(logExam).toContain('via mcp');
+    expect(logExam).toContain('2099-01-15');
+    expect(logExam).toContain('hide_exam');
+    expect(logExam).toContain(`[id ${b.family.id}]`);
+    const logB = (await asAdmin({ family: b.family.id, kid: 'Ben' })).text;
     expect(logB).toContain('hide_exam');
     expect(logB).toContain('add_kid_to_class');
-    expect((await call(a, 'audit_log', { actor: 'sara' })).text).not.toContain('create_kid');
-    expect((await call(b, 'audit_log', { actor: 'levin', class: '5a Gruppe A' })).text).toContain('create_exam');
-    expect((await call(a, 'audit_log', { since: '2099-01-01' })).text).toContain('Keine Einträge');
+    expect((await asAdmin({ family: a.family.id, actor: 'sara' })).text).toContain('Keine Einträge');
+    expect((await asAdmin({ actor: 'levin', class: '5a Gruppe A' })).text).toContain('create_exam');
+    expect((await asAdmin({ since: '2099-01-01' })).text).toContain('Keine Einträge');
+    expect((await asAdmin({ family: 'gibt es nicht' })).isError).toBe(true);
     await call(b, 'add_vocab', { list: 'Privat B', items: [{ foreign: 'cat', native: 'Katze' }] });
     // Without a kid, a private list cannot get a test.
     expect((await call(b, 'create_exam', { name: 'X', date: '2099-01-15', list: 'Privat B' })).isError).toBe(true);

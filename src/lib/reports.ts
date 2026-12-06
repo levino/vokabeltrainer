@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { isAppAdmin, parseEmailList } from './admin';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import { z } from 'zod';
 import { newId } from './crypto';
@@ -344,15 +345,9 @@ export const submitReport = async (
 
 // ─────────────────────────────── parents and admins ───────────────────────────────
 
-/** Comma-separated e-mails (REPORT_ADMIN_EMAILS) → normalised list. */
-export const parseEmailList = (s: string | undefined | null): string[] =>
-  (s ?? '')
-    .split(',')
-    .map((x) => x.trim().toLowerCase())
-    .filter(Boolean);
-
-export const isReportAdmin = (user: Pick<User, 'email'>, adminEmails: string[]): boolean =>
-  !!user.email && adminEmails.includes(user.email.trim().toLowerCase());
+/** App admins (src/lib/admin.ts) see the reports of all families. */
+export { parseEmailList };
+export const isReportAdmin = isAppAdmin;
 
 /** Whose reports: one family, or all of them (admins). */
 export type ReportScope = { familyId: string } | { all: true };

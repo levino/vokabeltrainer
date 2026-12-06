@@ -47,8 +47,10 @@ export interface ToolContext {
   speechQueue?: JobQueue | null;
   /** Origin of the request, for links (invite URLs). */
   origin?: string;
-  /** User is in REPORT_ADMIN_EMAILS: may see and resolve the problem reports of all families. */
+  /** App admin (ADMIN_EMAILS): may see and resolve the problem reports of all families. */
   reportAdmin?: boolean;
+  /** App admin (ADMIN_EMAILS, src/lib/admin.ts): only they get the tool audit_log (all families). */
+  appAdmin?: boolean;
   /** Classes are managed in Zitadel (src/lib/class-sync.ts): no class creation/invites in the app. */
   classSync?: ClassSyncConfig | null;
 }
@@ -56,7 +58,7 @@ export interface ToolContext {
 export const INSTRUCTIONS = `Vokabeltrainer für Kinder. Eltern pflegen hier Vokabellisten und weisen sie ihren Kindern zu; die Kinder lernen am Tablet – schriftlich (Wort sehen, auf Papier schreiben, aufdecken, richtig/falsch) oder mündlich (Lösung sagen, die App prüft Antwort und Aussprache). Jeden Tag steht pro Sprache je eine mündliche und eine schriftliche Runde auf „Heute zu tun“.
 Typischer Ablauf: overview → create_list → add_vocab (z. B. aus einem Foto der Schulbuchseite) → assign_list. Steht ein Vokabeltest an: create_exam (Datum, Liste, ggf. Wortbereich).
 Klassen: Familien einer Schulklasse teilen sich Listen (list_classes, share_list). Klassen aus dem Schul-Login (Zitadel) kommen automatisch, sync_classes holt sie sofort; mit add_kid_to_class wählen die Eltern, welches Kind in welcher Klasse ist. Ist die Familie in einer Klasse, landen neue Listen und Vokabeltests standardmäßig dort; Lernstand und Testergebnisse bleiben immer pro Kind privat.
-Klassenlisten und Klassentests dürfen alle Familien der Klasse anlegen, ändern und löschen; Klassentests gibt es nur hier (create_exam). Ein Klassentest gilt nur für Kinder, die seine Liste zugewiesen haben; mit hide_exam blenden Eltern einen Test für ein Kind aus. Jede Änderung durch Eltern (hier oder im Elternbereich) wird protokolliert: audit_log zeigt, wer wann was geändert hat.
+Klassenlisten und Klassentests dürfen alle Familien der Klasse anlegen, ändern und löschen; Klassentests gibt es nur hier (create_exam). Ein Klassentest gilt nur für Kinder, die seine Liste zugewiesen haben; mit hide_exam blenden Eltern einen Test für ein Kind aus. Jede Änderung durch Eltern (hier oder im Elternbereich) wird protokolliert; einsehen können das Protokoll nur App-Admins.
 Nichts erfinden: Wörter nur aus Unterlagen des Menschen übernehmen; bei Unklarheit nachfragen. Löschen nur nach ausdrücklicher Zustimmung (erst Vorschau, dann confirm=true).
 ${CONJ_INSTRUCTIONS}`;
 
@@ -712,13 +714,15 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     },
   );
 
-  tool(
+  // Only for app admins (src/lib/admin.ts): regular families do not get this tool at all.
+  if (ctx.appAdmin) tool(
     'audit_log',
     {
-      title: 'Änderungsprotokoll',
+      title: 'Änderungsprotokoll (nur Admins)',
       description:
-        `Zeigt, wer wann was geändert hat (über MCP oder den Elternbereich): Listen, Wörter, Tests, Zuweisungen, Kinder, Klassen, Einladungen – mit vorher/nachher bei Änderungen. Sichtbar sind die Einträge eurer Familie und die Änderungen an Klassenlisten und Klassentests eurer Klassen (auch durch andere Familien). Nicht protokolliert wird das Üben der Kinder. Standard: die letzten ${AUDIT_DEFAULT_LIMIT} Einträge.`,
+        `Nur für App-Admins. Zeigt, wer wann was geändert hat (über MCP oder den Elternbereich), über alle Familien und Klassen: Listen, Wörter, Tests, Zuweisungen, Kinder, Klassen, Einladungen – mit vorher/nachher bei Änderungen. Nicht protokolliert wird das Üben der Kinder. Standard: die letzten ${AUDIT_DEFAULT_LIMIT} Einträge.`,
       inputSchema: {
+        family: optStr('Optional: nur Einträge dieser Familie (Name oder ID)'),
         class: optStr('Optional: nur Einträge zu dieser Klasse (Name oder ID)'),
         list: optStr('Optional: nur Einträge zu dieser Liste (Name oder ID)'),
         exam: optStr('Optional: nur Einträge zu diesem Test (Name oder ID; auch gelöschte per ID)'),
@@ -746,21 +750,34 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         since = /^\d{4}-\d{2}-\d{2}$/.test(s) ? Date.parse(`${s}T00:00:00+01:00`) : Date.parse(s);
         if (Number.isNaN(since)) throw new UserError(`„${a.since}“ ist kein Datum (JJJJ-MM-TT).`);
       }
-      const classId = a.class?.trim()
-        ? (await myClasses(db, family.id)).find((c) => c.id === a.class!.trim() || c.name.toLowerCase() === a.class!.trim().toLowerCase())?.id
-        : undefined;
-      if (a.class?.trim() && !classId) throw new UserError(`Keine Klasse „${a.class}“.`);
-      const rows = await listAudit(db, family.id, {
+      const byIdOrName = async (table: 'families' | 'classes', ref: string | undefined, what: string) => {
+        const r = ref?.trim();
+        if (!r) return undefined;
+        const hits = (
+          await db.prepare(`SELECT id, name FROM ${table} WHERE id = ?1 OR lower(name) = lower(?1) LIMIT 10`).bind(r).all<{ id: string; name: string }>()
+        ).results;
+        const exact = hits.find((h) => h.id === r);
+        if (exact) return exact.id;
+        if (!hits.length) throw new UserError(`Keine ${what} „${r}“.`);
+        if (hits.length > 1) throw new UserError(`Mehrere ${what === 'Familie' ? 'Familien' : 'Klassen'} heißen „${r}“: ${hits.map((h) => h.id).join(', ')} – bitte per ID.`);
+        return hits[0].id;
+      };
+      const familyId = await byIdOrName('families', a.family, 'Familie');
+      const classId = await byIdOrName('classes', a.class, 'Klasse');
+      // Lists, tests and kids are looked up by name in the filtered family (else the own one), otherwise by id.
+      const scope = familyId ?? family.id;
+      const rows = await listAudit(db, null, {
+        familyId,
         classId,
-        listId: await orId(a.list, (r) => data.findList(db, family.id, r)),
-        examId: await orId(a.exam, (r) => data.findExam(db, family.id, r)),
-        kidId: await orId(a.kid, (r) => data.findKid(db, family.id, r)),
+        listId: await orId(a.list, (r) => data.findList(db, scope, r)),
+        examId: await orId(a.exam, (r) => data.findExam(db, scope, r)),
+        kidId: await orId(a.kid, (r) => data.findKid(db, scope, r)),
         actor: a.actor,
         since,
         limit: a.limit,
       });
       if (!rows.length) return 'Keine Einträge im Änderungsprotokoll (für diese Filter).';
-      return [`${rows.length} Einträge, neueste zuerst:`, ...rows.map((r) => formatAudit(r, family.id))].join('\n');
+      return [`${rows.length} Einträge, neueste zuerst:`, ...rows.map((r) => formatAudit(r, null))].join('\n');
     },
   );
 

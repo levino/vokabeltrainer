@@ -4,7 +4,8 @@ import { randomToken } from './crypto';
 import type { TestItem } from './db';
 import { claudeCommenter, type Commenter, stubCommenter } from './feedback';
 import { type AudioStore, azureRecognizer, azureSynthesizer, type Recognizer, stubRecognizer, stubSynthesizer, type Synthesizer } from './speech';
-import { claudeSummarizer, parseEmailList, recognizerTranscriber, type ReportAudioStore, type ReportDeps, stubSummarizer, stubVoiceTranscriber } from './reports';
+import { adminEmailsFrom, type AdminVars } from './admin';
+import { claudeSummarizer, recognizerTranscriber, type ReportAudioStore, type ReportDeps, stubSummarizer, stubVoiceTranscriber } from './reports';
 import { claudeTranscriber, stubTranscriber, type Transcriber } from './transcribe';
 import type { JobQueue } from './tts-queue';
 
@@ -143,9 +144,10 @@ export const reportDeps = (url: URL): ReportDeps => ({
   ...reportServices(env as unknown as SpeechVars, url),
 });
 
-/** Users who see the problem reports of all families via MCP (var REPORT_ADMIN_EMAILS, comma-separated). */
-export const reportAdminEmails = (vars: { REPORT_ADMIN_EMAILS?: string } = env as unknown as { REPORT_ADMIN_EMAILS?: string }): string[] =>
-  parseEmailList(vars.REPORT_ADMIN_EMAILS);
+/** App admins (src/lib/admin.ts): var ADMIN_EMAILS, falling back to REPORT_ADMIN_EMAILS. */
+export const appAdminEmails = (vars: AdminVars = env as unknown as AdminVars): string[] => adminEmailsFrom(vars);
+/** @deprecated same as appAdminEmails. */
+export const reportAdminEmails = appAdminEmails;
 
 /** Zitadel class sync (src/lib/class-sync.ts); null unless the secret
  * ZITADEL_SYNC_TOKEN is set. */

@@ -226,8 +226,8 @@ sonst nur Kategorie, Beschreibung, Zeit, Kind und Familie.
 - Offline wartet die Meldung in einem eigenen Outbox-Eintrag (`localStorage` `vt-report-outbox`) und
   geht beim nächsten Online-Sein (auf dem Lernbildschirm) raus.
 - MCP: `list_problem_reports` (Standard: offene der eigenen Familie, mit Zusammenfassung und Kontext)
-  und `resolve_problem_report` (id, Notiz). Wer in `REPORT_ADMIN_EMAILS` (Var in `wrangler.jsonc`,
-  kommagetrennt) steht, sieht mit `all=true` die Meldungen aller Familien. Die Sprachnachricht ist
+  und `resolve_problem_report` (id, Notiz). Wer App-Admin ist (`ADMIN_EMAILS`, Var in `wrangler.jsonc`,
+  kommagetrennt; altes `REPORT_ADMIN_EMAILS` gilt als Fallback), sieht mit `all=true` die Meldungen aller Familien. Die Sprachnachricht ist
   eingeloggt unter `/api/reports/<id>/audio` abrufbar.
 - Die Lernseite meldet die aktuelle Karte per DOM-Event `vt:card` (Vertrag in
   `src/components/ReportProblem.astro`). Lokal liefern `SPEECH_STUB=1`/`TRANSCRIBE_STUB=1` Stub-Transkript
@@ -438,10 +438,11 @@ MCP-Tools): Zeitpunkt, wer (User-ID, Name, E-Mail), Familie, Weg (`mcp`/`web`), 
 die Klasse, und eine kurze JSON-Zusammenfassung (bei Änderungen vorher/nachher). Das Üben der Kinder wird
 nicht protokolliert. Keine Fremdschlüssel: Einträge überleben das Gelöschte.
 
-Lesen per MCP-Tool `audit_log` (Filter `class`, `list`, `exam`, `kid`, `actor`, `since`, `limit`;
-Standard: die letzten 50). Sichtbar sind die Einträge der eigenen Familie und alle Einträge mit der
-Klasse einer eigenen Klasse. Zuweisungen, Kinder und Ausblenden gehören der Familie und tragen nie
-eine Klasse – andere Familien sehen nicht, wer was lernt.
+Lesen **nur für App-Admins** (`ADMIN_EMAILS` in `wrangler.jsonc`, kommagetrennt; Fallback
+`REPORT_ADMIN_EMAILS`; `src/lib/admin.ts`) per MCP-Tool `audit_log`: das ganze Protokoll aller Familien
+und Klassen, jede Zeile mit Familie (Name + ID). Filter `family`, `class` (Name oder ID), `list`, `exam`,
+`kid` (Name in der gefilterten bzw. eigenen Familie, sonst ID), `actor`, `since`, `limit`; Standard: die
+letzten 50. Für alle anderen Eltern ist das Tool nicht vorhanden. Protokolliert wird trotzdem für alle.
 
 ### Klassen aus dem Schul-Login (Zitadel) 🏫
 
@@ -511,7 +512,7 @@ Tools: `overview`, `create_kid`, `update_kid`, `delete_kid`, `create_list`, `upd
 `add_vocab`, `list_vocab`, `update_vocab` (beide optional mit MC-Ablenkern `distractors`), `delete_vocab`, `tag_vocab`, `list_tags`, `assign_list`,
 `pause_list`, `unassign_list`, `create_exam`, `update_exam`, `delete_exam`, `list_exams`, `hide_exam`
 (Test für ein Kind aus-/einblenden), `kid_progress` (Stufen, „Heute zu tun“, letzte 7 Tage, Tests),
-`invite_parent`, `audit_log` (wer hat wann was geändert, s. „Änderungsprotokoll“). Löschende Tools liefern ohne `confirm=true` nur eine Vorschau.
+`invite_parent`, `audit_log` (nur App-Admins: wer hat wann was geändert, s. „Änderungsprotokoll“). Löschende Tools liefern ohne `confirm=true` nur eine Vorschau.
 
 ## Als App installieren 📲
 

@@ -63,6 +63,8 @@ describe('mcp protocol', () => {
     expect(Object.keys(add.inputSchema.properties)).toEqual(['list', 'items']);
     expect(add.inputSchema.required).toEqual(['list', 'items']);
     expect(tools.map((t) => t.name)).toContain('kid_progress');
+    // The audit log is for app admins only (ADMIN_EMAILS): not listed for regular families.
+    expect(tools.map((t) => t.name)).not.toContain('audit_log');
   });
 
   it('runs the typical parent workflow', async () => {

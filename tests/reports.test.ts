@@ -262,6 +262,9 @@ describe('services and admins', () => {
     expect(real.transcribe).toBeTypeOf('function');
     expect(real.summarize).toBeTypeOf('function');
     expect(reportAdminEmails({ REPORT_ADMIN_EMAILS: ' Admin@Example.test , x@y.z' })).toEqual([ADMIN, 'x@y.z']);
+    // ADMIN_EMAILS wins; REPORT_ADMIN_EMAILS only as fallback.
+    expect(reportAdminEmails({ ADMIN_EMAILS: 'a@b.c', REPORT_ADMIN_EMAILS: ADMIN })).toEqual(['a@b.c']);
+    expect(reportAdminEmails({ ADMIN_EMAILS: ' ', REPORT_ADMIN_EMAILS: ADMIN })).toEqual([ADMIN]);
   });
 
   it('recognises admins by e-mail, case-insensitively', () => {
