@@ -8,7 +8,7 @@ import { berlinDate, countdown, shortDate, weekdayOf } from '../exam';
 import { gamificationLines, getGoals, kidOverview, statusLines, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from '../gamification';
 import { NEW_WORDS_PER_ROUND } from '../packages';
 import { levelSummary } from '../srs';
-import { enqueueSpeech, type JobQueue, vocabJobs } from '../tts-queue';
+import { enqueueDistractors, enqueueSpeech, type JobQueue, vocabJobs } from '../tts-queue';
 import { classLabel, classListImpact, myClasses, classLists } from '../classes';
 import { registerClassTools } from './class-tools';
 import { CONJ_INSTRUCTIONS, registerConjTools } from './conj-tools';
@@ -64,6 +64,15 @@ const direction = z
   .enum(data.LIST_DIRECTIONS as [data.ListDirection, ...data.ListDirection[]])
   .describe('Abfragerichtung: to_native = Fremdwort zeigen, deutsche Bedeutung nennen; to_foreign = umgekehrt; both = beides (Standard).');
 const optBool = (desc: string) => z.boolean().describe(desc).optional();
+const distractorsArg = z
+  .object({
+    to_foreign: z.array(z.string()).max(5).optional().describe('Falsche Antworten in der Fremdsprache (für Deutsch → Fremdsprache)'),
+    to_native: z.array(z.string()).max(5).optional().describe('Falsche Antworten auf Deutsch (für Fremdsprache → Deutsch)'),
+  })
+  .optional()
+  .describe(
+    'Optional: 3–5 falsche Antwortmöglichkeiten je Richtung für das Multiple Choice neuer Wörter (gleiche Wortart, ähnlich, aber eindeutig falsch – nie ein Synonym). Ohne Angabe erzeugt die App sie selbst.',
+  );
 const vocabItem = z.object({
   foreign: z.string().describe('Wort/Ausdruck in der Fremdsprache, z. B. "the dog" oder "avoir faim"'),
   native: z.string().describe('Übersetzung in der Muttersprache, z. B. "der Hund"'),
@@ -73,6 +82,7 @@ const vocabItem = z.object({
     .array(z.string())
     .optional()
     .describe('Optional: Tags, z. B. ["Seite 5"] oder ["Unit 1 · 8", "schwierig"] – damit lassen sich Teile einer großen Liste für Tests auswählen'),
+  distractors: distractorsArg,
 });
 const tagsText = (tags: string[]) => (tags.length ? ` · Tags: ${tags.join(', ')}` : '');
 
@@ -291,6 +301,15 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       const l = await data.findList(db, family.id, a.list);
       const { added, skipped } = await data.addVocab(db, l, a.items);
       await enqueueSpeech(speechQueue, vocabJobs(added, l));
+      // Multiple-choice distractors: given ones are stored, the others made in the queue.
+      const auto: string[] = [];
+      for (const v of added) {
+        const given = a.items.find((it) => it.foreign.trim() === v.foreign_text && it.native.trim() === v.native_text)?.distractors;
+        if (given && (given.to_foreign?.length || given.to_native?.length))
+          await data.saveDistractors(db, v, { toForeign: given.to_foreign ?? [], toNative: given.to_native ?? [] }, 'parent');
+        else auto.push(v.id);
+      }
+      await enqueueDistractors(speechQueue, await data.markDistractorsNeeded(db, auto));
       return `${added.length} Wörter zu „${l.name}“ hinzugefügt${skipped.length ? `, ${skipped.length} Dubletten übersprungen` : ''}.`;
     },
   );
@@ -382,12 +401,16 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         example: optStr(),
         notes: optStr(),
         tags: z.array(z.string()).optional().describe('Optional: neue Tags (ersetzt die bisherigen)'),
+        distractors: distractorsArg,
       },
       annotations: { idempotentHint: true },
     },
-    async ({ id, ...patch }) => {
+    async ({ id, distractors, ...patch }) => {
       const v = await data.updateVocab(db, family.id, id, patch);
       if (patch.foreign || patch.native) await enqueueSpeech(speechQueue, vocabJobs([v], await data.findList(db, family.id, v.list_id)));
+      if (distractors && (distractors.to_foreign?.length || distractors.to_native?.length))
+        await data.saveDistractors(db, v, { toForeign: distractors.to_foreign ?? [], toNative: distractors.to_native ?? [] }, 'parent');
+      else if (patch.foreign || patch.native) await enqueueDistractors(speechQueue, await data.markDistractorsNeeded(db, [v.id]));
       return `Gespeichert: ${v.foreign_text} = ${v.native_text}`;
     },
   );

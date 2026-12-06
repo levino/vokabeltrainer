@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type AudioStore, speechCacheKey, type Synthesizer } from '../src/lib/speech';
-import { consumeSpeech, enqueueSpeech, type JobMessage, type SpeechJob, vocabJobs } from '../src/lib/tts-queue';
+import { consumeDistractors, consumeSpeech, enqueueDistractors, enqueueSpeech, type JobMessage, type SpeechJob, vocabJobs } from '../src/lib/tts-queue';
 import { voiceFor } from '../src/lib/voices';
 
 const fakeQueue = (fail = false) => {
@@ -105,6 +105,25 @@ describe('consumer', () => {
     // No Azure key (previews): nothing to do, nothing piles up.
     const none = msg({ text: 'the dog', lang: 'en' });
     await consumeSpeech([none], { store: store(), synth: null });
+    expect(none.acked).toBe(true);
+  });
+
+  it('distractor jobs: made per word, retried on failure, dropped without a generator', async () => {
+    const sent: unknown[] = [];
+    expect(await enqueueDistractors({ sendBatch: async (m) => void sent.push(...[...m].map((x) => x.body)) }, ['a', 'b', 'a'])).toBe(2);
+    expect(sent).toEqual([{ kind: 'distractors', vocabId: 'a' }, { kind: 'distractors', vocabId: 'b' }]);
+    expect(await enqueueDistractors(null, ['a'])).toBe(0);
+    const ok = msg({ kind: 'distractors', vocabId: 'a' });
+    const fail = msg({ kind: 'distractors', vocabId: 'x' }, 2);
+    const stats = await consumeDistractors([ok, fail], async (id) => {
+      if (id === 'x') throw new Error('claude 529');
+      return 'made';
+    });
+    expect(stats).toEqual({ made: 1, skipped: 0, retried: 1 });
+    expect(ok.acked).toBe(true);
+    expect(fail.retried).toEqual({ delaySeconds: 120 });
+    const none = msg({ kind: 'distractors', vocabId: 'a' });
+    await consumeDistractors([none], null);
     expect(none.acked).toBe(true);
   });
 });

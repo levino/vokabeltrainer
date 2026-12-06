@@ -2,8 +2,9 @@
 import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
 import ReportProblem from '../../../components/ReportProblem.astro';
-import { db, speechFor } from '../../../lib/config';
-import { buildPackage, examItemStates, findKid, findList, languageName, setPracticeDirection, UserError } from '../../../lib/db';
+import { db, speechFor, speechQueue } from '../../../lib/config';
+import { buildPackage, examItemStates, findKid, findList, kidWordsWithoutDistractors, languageName, markDistractorsNeeded, setPracticeDirection, UserError } from '../../../lib/db';
+import { enqueueDistractors } from '../../../lib/tts-queue';
 import { choicesFor, DIRECTION_PARAM, type DirectionChoice, directionLabel, directionParam } from '../../../lib/directions';
 import { berlinDate, daysBetween } from '../../../lib/exam';
 import { MAX_ROUND_SIZE, PACKAGE_SIZES, parsePackageSize, ROUND_TIME_MS, roundCap } from '../../../lib/packages';
@@ -41,6 +42,16 @@ const pkg = await buildPackage(db(), kid, {
   throw e;
 });
 if (!pkg) return Astro.redirect(`/k/${kid.id}`);
+// Multiple choice: words without stored distractors (this round first, then a backfill of the kid's
+// words) are made in the queue; until then other words of the list are the options.
+if (style !== null && speechQueue()) {
+  try {
+    const ids = [...pkg.mcMissing, ...(await kidWordsWithoutDistractors(db(), kid, 100))];
+    await enqueueDistractors(speechQueue(), await markDistractorsNeeded(db(), ids));
+  } catch (e) {
+    console.error('distractors: enqueue failed', e);
+  }
+}
 const cards = pkg.cards;
 const foreignName = pkg.lang ? languageName(pkg.lang) : 'Fremdsprache';
 const title = pkg.exam
@@ -220,6 +231,7 @@ const payload = {
             </div>
           </div>
           <p id="checking" class="hint checking" hidden>Ich höre mir das an … 👂</p>
+          <div id="mc" class="mc" hidden></div>
         </div>
         <div id="written-grade" hidden>
           <p class="hint strict" id="strict-hint" hidden>Nur richtig, wenn es genau so dasteht – mit Artikel und Akzenten.</p>
@@ -231,6 +243,9 @@ const payload = {
         <div id="meet" class="meet" hidden>
           <p class="hint" id="meet-hint">Neues Wort! Hör es dir an und schreib es einmal ab.</p>
           <div class="row center"><button type="button" id="meet-next" class="btn-big next">Weiter ▶</button></div>
+        </div>
+        <div id="mc-wrong" hidden>
+          <div class="row center"><button type="button" id="mc-next" class="btn-big next">Weiter ▶</button></div>
         </div>
         <div id="oral-grade" class="oral-grade" hidden>
           <button type="button" id="override" class="btn-ghost"></button>
@@ -399,6 +414,16 @@ const payload = {
   @media (prefers-reduced-motion: reduce) { .flash, .rec-dot.on { animation: none; } }
 </style>
 <style is:global>
+  /* Multiple choice (built by learn.ts): four big buttons, one per row on phones, 2×2 on wider screens. */
+  .mc { display: grid; grid-template-columns: 1fr; gap: 0.55rem; margin-top: 0.4rem; }
+  @media (min-width: 560px) { .mc { grid-template-columns: repeat(2, 1fr); } }
+  .mc .opt { display: flex; align-items: stretch; gap: 0.35rem; }
+  .mc .choice { flex: 1; min-height: clamp(56px, 9vh, 76px); font-size: 1.25rem; font-weight: 700; border-radius: 18px; padding: 0.5rem 0.8rem;
+    background: white; color: inherit; border: 3px solid #cbd5e1; text-align: center; overflow-wrap: anywhere; }
+  .mc .choice:disabled { opacity: 1; cursor: default; }
+  .mc .choice.right { background: var(--good); border-color: var(--good); color: white; }
+  .mc .choice.wrong { background: var(--again); border-color: var(--again); color: white; }
+  .mc .opt-speak { flex: none; width: 3.2rem; border-radius: 16px; font-size: 1.3rem; background: #f1f5f9; border: 0; }
   .pron-words .w, .legend .w { padding: 0.15rem 0.55rem; border-radius: 99px; font-weight: 700; background: #dcfce7; color: #14532d; }
   .pron-words .w.weak, .legend .w.weak { background: #fef3c7; color: #78350f; }
   .pron-words .w.bad, .legend .w.bad { background: #fee2e2; color: #7f1d1d; text-decoration: underline wavy var(--again); }

@@ -256,6 +256,33 @@ Vor dem Start wählt das Kind die Richtung: **Gemischt** (Standard), **Deutsch �
   echte FSRS-Antwort (Testeffekt: Roediger & Karpicke 2006).
 - Testwörter werden in der Testrichtung gefragt.
 
+### Erst erkennen, dann erinnern: Multiple Choice 🔘
+
+Nach dem Kennenlernen wird ein neues Wort zuerst als **Multiple Choice** gefragt: das Wort und vier
+große Knöpfe, einer davon richtig (richtig wird grün, eine falsche Wahl rot; in mündlichen Runden
+kann jede Antwort per 🔊 vorgelesen werden). Erst wenn ein Wort **pro Richtung zweimal hintereinander**
+im Multiple Choice richtig war (`MC_TO_GRADUATE`), wird es frei abgefragt (Papier bzw. sprechen). Eine
+falsche MC-Antwort setzt die Serie zurück; Wiederholungen „Zum Schluss nochmal“ zählen nicht mit, und
+jede freie Antwort (auch ältere) bedeutet: frei abfragen (`mcCards` in `src/lib/db.ts`). Probetests
+vor einem Test sind immer frei.
+
+- **Warum:** Erkennen ist leichter als Erinnern. Gestufte Schwierigkeit hält die ersten Abrufe
+  erfolgreich, statt ein einmal gesehenes Wort gleich auf leerem Papier zu verlangen; Auswählen unter
+  plausiblen Ablenkern ist trotzdem schon Abrufübung (Little, Bjork et al. 2012). Das freie Erinnern
+  bleibt die „wünschenswerte Erschwernis“ (Bjork 1994), die Wörter wirklich festigt – deshalb ist MC nur
+  der erste Schritt.
+- **Bewertung für FSRS:** richtig im MC = **„hard“** (nur erkannt, nicht erinnert: kurzes Intervall,
+  damit das Wort bald frei gefragt wird), falsch = **„again“**. In der Antworthistorie steht
+  `style = 'mc'`.
+- **Ablenker:** Claude (gleiches Modell wie sonst, `MODEL` in `src/lib/transcribe.ts`) schreibt beim
+  Anlegen/Ändern eines Worts 3–5 falsche Antworten je Richtung – gleiche Wortart, ähnlich geschrieben
+  oder klingend bzw. aus demselben Thema, nie ein Synonym. Das läuft in derselben Queue wie die
+  Vorlese-Clips (`DistractorJob` in `src/lib/tts-queue.ts`) und wird in `vocab_distractors` gespeichert
+  (Migration 0017; veraltet, sobald sich der Worttext ändert). Bestehende Wörter werden beim Üben
+  nachgezogen (je Aufruf bis zu 100). Eltern können über MCP (`add_vocab`/`update_vocab`,
+  `distractors`) eigene angeben. Solange keine da sind, dienen andere Wörter der Liste als Ablenker
+  (gleicher Artikel, ähnliche Länge zuerst, nie ein Wort mit derselben Bedeutung).
+
 ## Vokabeltests 📅
 
 Eltern tragen über Claude Tests ein (`create_exam`: Name, Datum `JJJJ-MM-TT`, Liste und
@@ -422,7 +449,7 @@ In Claude: *Einstellungen → Connectors → Benutzerdefinierten Connector hinzu
 Dann z. B.: „Hier ist ein Foto von Unit 4 – lege die Liste an und weise sie Mia zu.“
 
 Tools: `overview`, `create_kid`, `update_kid`, `delete_kid`, `create_list`, `update_list`, `delete_list`,
-`add_vocab`, `list_vocab`, `update_vocab`, `delete_vocab`, `tag_vocab`, `list_tags`, `assign_list`,
+`add_vocab`, `list_vocab`, `update_vocab` (beide optional mit MC-Ablenkern `distractors`), `delete_vocab`, `tag_vocab`, `list_tags`, `assign_list`,
 `pause_list`, `unassign_list`, `create_exam`, `update_exam`, `delete_exam`, `list_exams`,
 `kid_progress` (Stufen, „Heute zu tun“, letzte 7 Tage, Tests), `invite_parent`. Löschende Tools liefern ohne `confirm=true` nur eine Vorschau.
 

@@ -1,4 +1,5 @@
 import { newId } from './crypto';
+import { type DistractorGenerator, type DistractorSet, cleanDistractors, fallbackDistractors, MC_TO_GRADUATE, mcOptions } from './distractors';
 import { berlinDate, daysBetween, examDueAt, examIntroPace, type ExamItemState, examReadiness, examRoundKind, examWordsPerRound, isIsoDate, NO_NEW_BEFORE_EXAM_DAYS, type Readiness } from './exam';
 import { type DirectionChoice, effectiveChoice, mixDirections, productiveShare, receptiveSlots, withIntros } from './directions';
 import { languageName } from './langs';
@@ -774,6 +775,8 @@ export interface SessionCard {
   /** Receptive introduction of a new word that this round then asks
    * productively; answered as "practice" (only logged). */
   intro?: boolean;
+  /** Multiple choice (distractors.ts): the options, the answer among them. */
+  mc?: string[];
 }
 
 const toCard = (r: CardRow, direction: Direction, isNew: boolean): SessionCard =>
@@ -1090,6 +1093,9 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
   const rowOf = new Map([...rows, ...examRows].map((r) => [r.vocab_id, r]));
   let cards = withIntros(interleave(examCards, fund), seen, (c) => toCard(rowOf.get(c.vocabId)!, 'to_native', true));
   cards = mixDirections(cards, share);
+  // Multiple choice for words not yet answered right twice in a row in MC (not in the practice test on paper).
+  const mc = examKind === 'probe' ? { cards, missing: [] as string[] } : await withMultipleChoice(db, kid, cards, t);
+  cards = mc.cards;
   return {
     cards,
     dueTotal: due.length,
@@ -1110,7 +1116,209 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
     direction: choice,
     /** Productive share that applied. */
     share,
+    /** Words of MC cards without stored distractors yet (the page enqueues them). */
+    mcMissing: mc.missing,
   };
+};
+
+// ─────────────────────────────── multiple choice ───────────────────────────────
+
+interface DistractorRow {
+  vocab_id: string;
+  foreign_text: string;
+  native_text: string;
+  to_foreign: string;
+  to_native: string;
+  source: 'claude' | 'parent' | 'pending';
+  updated_at: number;
+}
+
+const distractorRows = async (db: D1Database, ids: string[]) =>
+  new Map(
+    (
+      await db
+        .prepare('SELECT * FROM vocab_distractors WHERE vocab_id IN (SELECT value FROM json_each(?))')
+        .bind(JSON.stringify([...new Set(ids)]))
+        .all<DistractorRow>()
+    ).results.map((r) => [r.vocab_id, r]),
+  );
+
+/** Stored distractors that fit the word as it is now (not pending, not made for an older text). */
+const validDistractors = (row: DistractorRow | undefined, v: { foreign_text: string; native_text: string }): DistractorSet | null => {
+  if (!row || row.source === 'pending' || row.foreign_text !== v.foreign_text || row.native_text !== v.native_text) return null;
+  const parse = (s: string) => {
+    try {
+      return JSON.parse(s) as unknown[];
+    } catch {
+      return [];
+    }
+  };
+  return { toForeign: cleanDistractors(parse(row.to_foreign), v.foreign_text), toNative: cleanDistractors(parse(row.to_native), v.native_text) };
+};
+
+/** Deterministic per word, direction and day (the same round looks the same when reloaded). */
+const seededRand = (seed: string) => {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619);
+  return () => {
+    h = Math.imul(h ^ (h >>> 15), 2246822507) ^ Math.imul(h ^ (h >>> 13), 3266489909);
+    return ((h >>>= 0) % 1_000_000) / 1_000_000;
+  };
+};
+
+/**
+ * MC state per card (word × direction): a never-asked card is multiple
+ * choice; it stays MC until its last MC_TO_GRADUATE MC answers in a row were
+ * right; any free-recall answer (written, oral, photo – also older answers)
+ * means free recall. In-round repeats (practice) do not count.
+ */
+export const mcCards = async (db: D1Database, kidId: string, keys: { vocabId: string; direction: Direction }[]) => {
+  const ids = [...new Set(keys.map((k) => k.vocabId))];
+  const rows = ids.length
+    ? (
+        await db
+          .prepare(
+            `SELECT vocab_id, direction, grade, style FROM reviews WHERE kid_id = ? AND mode != 'practice'
+             AND vocab_id IN (SELECT value FROM json_each(?)) ORDER BY reviewed_at, id`,
+          )
+          .bind(kidId, JSON.stringify(ids))
+          .all<{ vocab_id: string; direction: string; grade: string; style: string | null }>()
+      ).results
+    : [];
+  const out = new Set<string>();
+  for (const k of keys) {
+    const rs = rows.filter((r) => r.vocab_id === k.vocabId && r.direction === k.direction);
+    if (rs.some((r) => r.style !== 'mc')) continue;
+    let streak = 0;
+    for (const r of rs) streak = r.grade === 'again' ? 0 : streak + 1;
+    if (streak < MC_TO_GRADUATE) out.add(`${k.vocabId}|${k.direction}`);
+  }
+  return out;
+};
+
+/** Adds the MC options to the cards that are still multiple choice. */
+const withMultipleChoice = async (db: D1Database, kid: Kid, cards: SessionCard[], t: number) => {
+  const asked = cards.filter((c) => !c.intro);
+  const isMc = await mcCards(db, kid.id, asked);
+  const mcList = asked.filter((c) => isMc.has(`${c.vocabId}|${c.direction}`));
+  if (!mcList.length) return { cards, missing: [] as string[] };
+  const listIds = [...new Set(mcList.map((c) => c.listId))];
+  const [pool, stored] = await Promise.all([
+    db
+      .prepare('SELECT id, list_id, foreign_text, native_text FROM vocab WHERE list_id IN (SELECT value FROM json_each(?))')
+      .bind(JSON.stringify(listIds))
+      .all<{ id: string; list_id: string; foreign_text: string; native_text: string }>()
+      .then((r) => r.results),
+    distractorRows(
+      db,
+      mcList.map((c) => c.vocabId),
+    ),
+  ]);
+  const missing = new Set<string>();
+  const day = berlinDate(t);
+  const out = cards.map((c) => {
+    if (c.intro || !isMc.has(`${c.vocabId}|${c.direction}`)) return c;
+    const word = pool.find((v) => v.id === c.vocabId);
+    if (!word) return c;
+    const valid = validDistractors(stored.get(c.vocabId), word);
+    if (!valid) missing.add(c.vocabId);
+    const side = c.direction === 'to_foreign' ? 'foreign' : 'native';
+    const options = mcOptions(
+      c.answer,
+      (c.direction === 'to_foreign' ? valid?.toForeign : valid?.toNative) ?? [],
+      fallbackDistractors(word, pool.filter((v) => v.list_id === c.listId), side),
+      seededRand(`${c.vocabId}|${c.direction}|${day}`),
+    );
+    return options ? { ...c, mc: options } : c;
+  });
+  return { cards: out, missing: [...missing] };
+};
+
+/** Stores distractors for a word (made by Claude or given by the parents). */
+export const saveDistractors = (db: D1Database, v: { id: string; foreign_text: string; native_text: string }, set: Partial<DistractorSet>, source: 'claude' | 'parent', t = now()) =>
+  db
+    .prepare(
+      `INSERT INTO vocab_distractors (vocab_id, foreign_text, native_text, to_foreign, to_native, source, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(vocab_id) DO UPDATE SET foreign_text = excluded.foreign_text, native_text = excluded.native_text,
+         to_foreign = excluded.to_foreign, to_native = excluded.to_native, source = excluded.source, updated_at = excluded.updated_at`,
+    )
+    .bind(
+      v.id,
+      v.foreign_text,
+      v.native_text,
+      JSON.stringify(cleanDistractors(set.toForeign, v.foreign_text)),
+      JSON.stringify(cleanDistractors(set.toNative, v.native_text)),
+      source,
+      t,
+    )
+    .run();
+
+/** Words that need distractors made: none stored, stale, or pending for over a day. Marks them pending. */
+export const markDistractorsNeeded = async (db: D1Database, ids: string[], t = now()) => {
+  if (!ids.length) return [];
+  const [words, rows] = await Promise.all([
+    db
+      .prepare('SELECT id, foreign_text, native_text FROM vocab WHERE id IN (SELECT value FROM json_each(?))')
+      .bind(JSON.stringify([...new Set(ids)]))
+      .all<{ id: string; foreign_text: string; native_text: string }>()
+      .then((r) => r.results),
+    distractorRows(db, ids),
+  ]);
+  const need = words.filter((v) => {
+    const row = rows.get(v.id);
+    if (!row) return true;
+    const changed = row.foreign_text !== v.foreign_text || row.native_text !== v.native_text;
+    // A pending job is not enqueued again for a day – unless the word changed meanwhile.
+    return changed || (row.source === 'pending' && row.updated_at < t - DAY);
+  });
+  // Pending rows carry the texts they were enqueued for (stored ones stay unused while pending).
+  const stmt = db.prepare(
+    `INSERT INTO vocab_distractors (vocab_id, foreign_text, native_text, source, updated_at) VALUES (?, ?, ?, 'pending', ?)
+     ON CONFLICT(vocab_id) DO UPDATE SET foreign_text = excluded.foreign_text, native_text = excluded.native_text,
+       source = 'pending', updated_at = excluded.updated_at`,
+  );
+  for (let i = 0; i < need.length; i += 50) await db.batch(need.slice(i, i + 50).map((v) => stmt.bind(v.id, v.foreign_text, v.native_text, t)));
+  return need.map((v) => v.id);
+};
+
+/** Backfill: words of the kid's active lists without any distractors (at most `limit`). */
+export const kidWordsWithoutDistractors = async (db: D1Database, kid: Kid, limit = 200) =>
+  (
+    await db
+      .prepare(
+        `SELECT v.id FROM kid_lists kl JOIN vocab v ON v.list_id = kl.list_id
+         WHERE kl.kid_id = ? AND kl.active = 1 AND NOT EXISTS (SELECT 1 FROM vocab_distractors d WHERE d.vocab_id = v.id) LIMIT ?`,
+      )
+      .bind(kid.id, limit)
+      .all<{ id: string }>()
+  ).results.map((r) => r.id);
+
+/** Queue job: makes and stores the distractors of one word (unless parents gave fitting ones). */
+export const makeDistractors = async (db: D1Database, generate: DistractorGenerator, vocabId: string, t = now()): Promise<'made' | 'skipped'> => {
+  const v = await db
+    .prepare(
+      `SELECT v.id, v.list_id, v.foreign_text, v.native_text, v.example, v.notes, l.foreign_lang, l.native_lang
+       FROM vocab v JOIN lists l ON l.id = v.list_id WHERE v.id = ?`,
+    )
+    .bind(vocabId)
+    .first<Vocab & { foreign_lang: string; native_lang: string }>();
+  if (!v) return 'skipped';
+  const row = (await distractorRows(db, [v.id])).get(v.id);
+  if (row && row.source !== 'pending' && validDistractors(row, v)) return 'skipped';
+  const context = (
+    await db.prepare('SELECT foreign_text, native_text FROM vocab WHERE list_id = ? AND id != ? ORDER BY position LIMIT 30').bind(v.list_id, v.id).all<{ foreign_text: string; native_text: string }>()
+  ).results;
+  const set = await generate({
+    foreign: v.foreign_text,
+    native: v.native_text,
+    foreignLang: v.foreign_lang,
+    nativeLang: v.native_lang,
+    example: v.example,
+    notes: v.notes,
+    context,
+  });
+  await saveDistractors(db, v, set, 'claude', t);
+  return 'made';
 };
 
 /** Today's normal round (size = the kid's session size, no extras). */
@@ -1119,8 +1327,8 @@ export const buildSession = (db: D1Database, kid: Kid, t = now(), opts: PackageO
 export type ReviewMode = 'learn' | 'practice' | 'test' | 'extra';
 /** How an answer was given (reviews.style): on paper and self-checked,
  * spoken and checked by speech recognition, or in a photographed test. */
-export type PracticeStyle = 'written' | 'oral' | 'photo';
-export const PRACTICE_STYLES: readonly PracticeStyle[] = ['written', 'oral', 'photo'];
+export type PracticeStyle = 'written' | 'oral' | 'photo' | 'mc';
+export const PRACTICE_STYLES: readonly PracticeStyle[] = ['written', 'oral', 'photo', 'mc'];
 
 /** Records one answer. mode "learn" moves the card in the kid's scheduler;
  * "practice" (a repeat inside a session) is only logged.

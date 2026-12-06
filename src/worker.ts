@@ -3,8 +3,9 @@ import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import { backgroundSynthesizer, type SpeechVars } from './lib/config';
 import { mcpHandler } from './lib/mcp/handler';
 import { providerOptions } from './lib/mcp/provider';
-import { planAllKids } from './lib/db';
-import { consumeSpeech } from './lib/tts-queue';
+import { claudeDistractors } from './lib/distractors';
+import { makeDistractors, planAllKids } from './lib/db';
+import { consumeDistractors, consumeSpeech, isDistractorJob } from './lib/tts-queue';
 
 const providers = new Map<string, OAuthProvider>();
 
@@ -20,11 +21,17 @@ export default {
   },
   /** Consumer of vokabeltrainer-tts: pre-generates read-aloud clips into R2. */
   async queue(batch, env) {
-    const stats = await consumeSpeech(batch.messages, {
+    const speech = batch.messages.filter((m) => !isDistractorJob(m.body));
+    const distractors = batch.messages.filter((m) => isDistractorJob(m.body));
+    const stats = await consumeSpeech(speech, {
       store: env.AUDIO,
       synth: backgroundSynthesizer(env as unknown as SpeechVars),
     });
-    console.log('tts queue', batch.queue, JSON.stringify(stats));
+    // Multiple-choice distractors (src/lib/distractors.ts), made by Claude.
+    const key = (env as unknown as SpeechVars).ANTHROPIC_API_KEY;
+    const generate = key ? claudeDistractors(key) : null;
+    const dStats = await consumeDistractors(distractors, generate ? (id) => makeDistractors(env.DB, generate, id) : null);
+    console.log('tts queue', batch.queue, JSON.stringify(stats), 'distractors', JSON.stringify(dStats));
   },
   /** Cron trigger (wrangler.jsonc, 03:00 UTC = 04:00/05:00 in Germany): plans
    * every kid's day (src/lib/daily-plan.ts) for the German calendar date. */

@@ -168,26 +168,35 @@ describe('mcp protocol', () => {
 });
 
 describe('read-aloud pre-generation', () => {
-  it('add_vocab, update_vocab and a language change enqueue the texts', async () => {
+  it('add_vocab, update_vocab and a language change enqueue the texts (and the MC distractors)', async () => {
     await call('create_list', { name: 'Queue-Liste', foreign_lang: 'fr' });
     enqueued.length = 0;
     await call('add_vocab', { list: 'Queue-Liste', items: [{ foreign: 'le chien', native: 'der Hund' }] });
+    const listed = (await call('list_vocab', { list: 'Queue-Liste' })).text;
+    const vid = /\[id ([^\]]+)\]/.exec(listed)![1];
     expect(enqueued).toEqual([
       { text: 'le chien', lang: 'fr' },
       { text: 'der Hund', lang: 'de' },
+      { kind: 'distractors', vocabId: vid },
     ]);
-    const listed = (await call('list_vocab', { list: 'Queue-Liste' })).text;
-    const vid = /\[id ([^\]]+)\]/.exec(listed)![1];
     enqueued.length = 0;
     await call('update_vocab', { id: vid, foreign: 'le chat' });
     expect(enqueued).toEqual([
       { text: 'le chat', lang: 'fr' },
       { text: 'der Hund', lang: 'de' },
+      { kind: 'distractors', vocabId: vid },
     ]);
+    // Distractors given by the parents are stored, nothing is enqueued for them.
+    enqueued.length = 0;
+    await call('update_vocab', { id: vid, foreign: 'le loup', distractors: { to_foreign: ['le loup-garou', 'la louve', 'le lourd'], to_native: ['der Fuchs', 'der Hund', 'der Bär'] } });
+    expect(enqueued).not.toContainEqual({ kind: 'distractors', vocabId: vid });
+    const stored = await db.prepare('SELECT source, to_foreign FROM vocab_distractors WHERE vocab_id = ?').bind(vid).first<{ source: string; to_foreign: string }>();
+    expect(stored?.source).toBe('parent');
+    expect(JSON.parse(stored!.to_foreign)).toEqual(['le loup-garou', 'la louve', 'le lourd']);
     enqueued.length = 0;
     await call('update_vocab', { id: vid, notes: 'nur Notiz' });
     expect(enqueued).toEqual([]);
     await call('update_list', { list: 'Queue-Liste', foreign_lang: 'es' });
-    expect(enqueued).toContainEqual({ text: 'le chat', lang: 'es' });
+    expect(enqueued).toContainEqual({ text: 'le loup', lang: 'es' });
   });
 });

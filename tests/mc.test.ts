@@ -1,0 +1,139 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as data from '../src/lib/db';
+import { cleanDistractors, fallbackDistractors, MC_TO_GRADUATE, mcOptions, normOption } from '../src/lib/distractors';
+import { DAY } from '../src/lib/srs';
+import { freshDb } from './helpers';
+
+let db: D1Database;
+let dispose: () => Promise<void>;
+beforeAll(async () => ({ db, dispose } = await freshDb()));
+afterAll(() => dispose());
+
+const T = Date.UTC(2026, 11, 6, 16);
+
+describe('distractor helpers', () => {
+  it('cleans: trimmed, unique, never the answer, at most 5', () => {
+    expect(cleanDistractors([' the dog ', 'The dog', 'the cat', 'the cat!', 3, '', 'a', 'b', 'c', 'd', 'e'], 'the cat')).toEqual(['the dog', 'a', 'b', 'c', 'd']);
+    expect(normOption('  „Hallo!“ ')).toBe('hallo');
+  });
+
+  it('falls back to words of the list: never the answer or a word with the same meaning, same article first', () => {
+    const word = { foreign_text: 'le chien', native_text: 'der Hund' };
+    const pool = [
+      word,
+      { foreign_text: 'la maison', native_text: 'das Haus' },
+      { foreign_text: 'le chat', native_text: 'die Katze' },
+      { foreign_text: 'le toutou', native_text: 'der Hund' },
+      { foreign_text: 'le livre', native_text: 'das Buch' },
+      { foreign_text: 'manger', native_text: 'essen' },
+    ];
+    const opts = fallbackDistractors(word, pool, 'foreign');
+    // Same article and closest length first.
+    expect(opts).toEqual(['le livre', 'le chat', 'la maison']);
+    expect(fallbackDistractors(word, pool, 'native')).not.toContain('der Hund');
+  });
+
+  it('builds 4 shuffled options with the answer, or none without enough distractors', () => {
+    const o = mcOptions('the dog', ['the cat', 'the cow'], ['the dog', 'the pig', 'the hen'], () => 0.3)!;
+    expect(o).toHaveLength(4);
+    expect(o).toContain('the dog');
+    expect(new Set(o.map(normOption)).size).toBe(4);
+    expect(mcOptions('the dog', [], ['the cat'])).toBeNull();
+  });
+});
+
+let n = 0;
+const setup = async (words = 6) => {
+  const user = await data.upsertUserFromOidc(db, { sub: `mc${++n}`, name: 'Test Eltern' });
+  const family = (await data.familyOf(db, user.id))!;
+  const kid = await data.createKid(db, family.id, { name: `Kid${n}`, session_size: 10 });
+  const list = await data.createList(db, family.id, { name: `Liste${n}`, foreign_lang: 'en' });
+  const { added } = await data.addVocab(
+    db,
+    list,
+    Array.from({ length: words }, (_, i) => ({ foreign: `the word${i + 1}`, native: `das Wort${i + 1}` })),
+  );
+  await data.assignList(db, kid, list, 'both');
+  return { kid, list, added };
+};
+const answer = (kid: data.Kid, vocabId: string, grade: 'again' | 'hard' | 'good', style: data.PracticeStyle, t: number, direction: data.Direction = 'to_foreign', mode: data.ReviewMode = 'learn') =>
+  data.recordReview(db, kid, { vocabId, direction, grade, mode, style }, t);
+const isMc = async (kid: data.Kid, vocabId: string, direction: data.Direction = 'to_foreign') =>
+  (await data.mcCards(db, kid.id, [{ vocabId, direction }])).has(`${vocabId}|${direction}`);
+
+describe('multiple choice for new words', () => {
+  it('stays MC until 2 right MC answers in a row, per word and direction', async () => {
+    const { kid, added } = await setup();
+    const v = added[0].id;
+    expect(MC_TO_GRADUATE).toBe(2);
+    expect(await isMc(kid, v)).toBe(true);
+    await answer(kid, v, 'hard', 'mc', T);
+    expect(await isMc(kid, v)).toBe(true);
+    // A wrong answer resets the run.
+    await answer(kid, v, 'again', 'mc', T + 1000);
+    await answer(kid, v, 'hard', 'mc', T + 2000);
+    expect(await isMc(kid, v)).toBe(true);
+    // In-round repeats do not count.
+    await answer(kid, v, 'hard', 'mc', T + 3000, 'to_foreign', 'practice');
+    expect(await isMc(kid, v)).toBe(true);
+    await answer(kid, v, 'hard', 'mc', T + DAY);
+    expect(await isMc(kid, v)).toBe(false);
+    // The other direction is still MC.
+    expect(await isMc(kid, v, 'to_native')).toBe(true);
+  });
+
+  it('any free-recall answer means free recall', async () => {
+    const { kid, added } = await setup();
+    await answer(kid, added[1].id, 'again', 'written', T);
+    expect(await isMc(kid, added[1].id)).toBe(false);
+    await answer(kid, added[2].id, 'good', 'oral', T, 'to_native');
+    expect(await isMc(kid, added[2].id, 'to_native')).toBe(false);
+  });
+
+  it('a round asks new words as MC (list words as fallback, stored distractors when they fit)', async () => {
+    const { kid, added } = await setup();
+    const first = await data.buildPackage(db, kid, { style: 'written' }, T);
+    const asked = first.cards.filter((c) => !c.intro);
+    expect(asked.length).toBeGreaterThan(0);
+    for (const c of asked) {
+      expect(c.mc).toHaveLength(4);
+      expect(c.mc).toContain(c.answer);
+      expect(c.mc!.every((o) => o.startsWith('the '))).toBe(true);
+    }
+    expect(first.cards.filter((c) => c.intro).every((c) => !c.mc)).toBe(true);
+    // Missing distractors are reported (to be made in the queue).
+    expect(first.mcMissing.length).toBeGreaterThan(0);
+    const v = added.find((a) => a.id === asked[0].vocabId)!;
+    await data.saveDistractors(db, { id: v.id, foreign_text: 'the word' + (added.indexOf(v) + 1), native_text: 'das Wort' + (added.indexOf(v) + 1) }, { toForeign: ['the bird', 'the beard', 'the world'], toNative: ['der Vogel'] }, 'parent', T);
+    const again = await data.buildPackage(db, kid, { style: 'written' }, T + 1);
+    const card = again.cards.find((c) => c.vocabId === v.id && !c.intro)!;
+    expect([...card.mc!].sort()).toEqual([card.answer, 'the beard', 'the bird', 'the world'].sort());
+    // Graduated cards are free recall.
+    await answer(kid, v.id, 'hard', 'mc', T + 2);
+    await answer(kid, v.id, 'hard', 'mc', T + 3);
+    const later = await data.buildPackage(db, kid, { style: 'written', size: 20 }, T + 5 * DAY);
+    expect(later.cards.find((c) => c.vocabId === v.id && c.direction === 'to_foreign')?.mc).toBeUndefined();
+  });
+
+  it('makes distractors in the queue job and marks words needing them', async () => {
+    const { kid, added } = await setup(4);
+    expect(await data.kidWordsWithoutDistractors(db, kid)).toHaveLength(4);
+    const need = await data.markDistractorsNeeded(db, added.map((a) => a.id), T);
+    expect(need).toHaveLength(4);
+    // Pending ones are not enqueued again the same day.
+    expect(await data.markDistractorsNeeded(db, added.map((a) => a.id), T + 1000)).toHaveLength(0);
+    const calls: string[] = [];
+    const gen = async (i: { foreign: string; native: string }) => {
+      calls.push(i.foreign);
+      return { toForeign: ['the bird', i.foreign, 'the beard', 'the world'], toNative: ['der Vogel', 'der Bart', 'die Welt'] };
+    };
+    expect(await data.makeDistractors(db, gen, added[0].id, T)).toBe('made');
+    expect(await data.makeDistractors(db, gen, added[0].id, T)).toBe('skipped');
+    expect(calls).toEqual(['the word1']);
+    const row = await db.prepare('SELECT * FROM vocab_distractors WHERE vocab_id = ?').bind(added[0].id).first<{ to_foreign: string; source: string }>();
+    expect(row).toMatchObject({ source: 'claude' });
+    expect(JSON.parse(row!.to_foreign)).toEqual(['the bird', 'the beard', 'the world']);
+    // The backfill only finds words without any row.
+    expect(await data.kidWordsWithoutDistractors(db, kid)).toEqual([]);
+  });
+});
