@@ -2,7 +2,7 @@
 import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
 import { db } from '../../../lib/config';
-import { findKid, kidProgress, UserError } from '../../../lib/db';
+import { findKid, kidProgress, kidTests, UserError } from '../../../lib/db';
 import { LEITNER_INTERVALS_DAYS_TEXT, schedulers } from '../../../lib/srs/labels';
 
 // Read-only. Settings and assignments are changed through Claude (MCP).
@@ -14,7 +14,8 @@ try {
   if (e instanceof UserError) return Astro.redirect('/eltern');
   throw e;
 }
-const progress = await kidProgress(db(), kid);
+const [progress, tests] = await Promise.all([kidProgress(db(), kid), kidTests(db(), kid.id)]);
+const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Berlin' });
 const DIR = { to_native: 'Fremdsprache → Deutsch', to_foreign: 'Deutsch → Fremdsprache', both: 'Beide Richtungen' };
 const method = schedulers[kid.algorithm];
 ---
@@ -56,6 +57,32 @@ const method = schedulers[kid.algorithm];
         </tbody></table></div>
       </>
     )}
+
+    <h2>Tests</h2>
+    <div class="card">
+      {tests.length === 0 ? (
+        <p class="muted">Noch keine Tests geschrieben. {kid.name} kann auf der eigenen Startseite „Test schreiben“ antippen.</p>
+      ) : (
+        <table>
+          <thead><tr><th>Datum</th><th>Ergebnis</th><th>Fehler</th></tr></thead>
+          <tbody>
+            {tests.map((t) => {
+              const wrong = t.items.filter((it) => t.results?.find((r) => r.n === it.n)?.grade !== 'good');
+              return (
+                <tr>
+                  <td class="small">{dateFmt.format(t.finished_at!)}<br /><span class="muted">{t.source === 'photo' ? 'Foto' : 'selbst korrigiert'}</span></td>
+                  <td><strong>{t.score} von {t.total}</strong></td>
+                  <td class="small">{wrong.length === 0 ? '–' : wrong.map((it) => {
+                    const r = t.results?.find((x) => x.n === it.n);
+                    return <div>{it.prompt} → {it.expected}{r?.read ? <span class="muted"> (geschrieben: „{r.read}“{r.grade === 'hard' ? ', fast' : ''})</span> : r?.grade === 'hard' ? <span class="muted"> (fast)</span> : null}</div>;
+                  })}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </div>
 
     <h2>Einstellungen</h2>
     <div class="card stack">

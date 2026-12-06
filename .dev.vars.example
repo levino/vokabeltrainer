@@ -2,3 +2,7 @@ SESSION_SECRET=dev-only-change-me-0123456789abcdef0123456789abcdef
 OIDC_CLIENT_SECRET=
 # Lets /auth/dev-login create a session without Zitadel. Only honoured on localhost.
 DEV_LOGIN=1
+# Test mode: a stub "reads" photographed test sheets instead of Claude (localhost only).
+TRANSCRIBE_STUB=1
+# Or read them for real (production: wrangler secret put ANTHROPIC_API_KEY):
+# ANTHROPIC_API_KEY=

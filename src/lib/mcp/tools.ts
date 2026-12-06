@@ -77,7 +77,7 @@ export const registerTools = (server: McpServer, { db, family }: ToolContext) =>
     },
     async () => {
       const [kids, lists] = await Promise.all([data.listKids(db, family.id), data.listLists(db, family.id)]);
-      const lines = [`Familie: ${family.name}`, '', `Kinder (${kids.length}):`];
+      const lines = [family.name, '', `Kinder (${kids.length}):`];
       for (const k of kids) {
         lines.push(`- ${kidLine(k)}`);
         for (const a of await data.kidAssignments(db, k.id))
@@ -320,7 +320,7 @@ export const registerTools = (server: McpServer, { db, family }: ToolContext) =>
     'kid_progress',
     {
       title: 'Lernstand eines Kindes',
-      description: 'Lernstand: pro Liste gesehen/sicher/fällig, heute geübt, Serie (Tage in Folge) und die schwierigsten Wörter.',
+      description: 'Lernstand: pro Liste gesehen/sicher/fällig, heute geübt, Serie (Tage in Folge), die schwierigsten Wörter und die letzten Tests.',
       inputSchema: { kid: kidRef },
       annotations: { readOnlyHint: true },
     },
@@ -338,6 +338,19 @@ export const registerTools = (server: McpServer, { db, family }: ToolContext) =>
       ];
       if (p.hardest.length)
         lines.push('', 'Schwierigste Wörter:', ...p.hardest.map((h) => `- ${h.foreign_text} = ${h.native_text} (${h.lapses}× nicht gewusst)`));
+      const tests = await data.kidTests(db, kid.id, 5);
+      if (tests.length)
+        lines.push(
+          '',
+          'Letzte Tests:',
+          ...tests.map((t) => {
+            const wrong = t.items
+              .filter((it) => t.results?.find((r) => r.n === it.n)?.grade !== 'good')
+              .map((it) => `${it.prompt} → ${it.expected}`);
+            const day = new Date(t.finished_at!).toISOString().slice(0, 10);
+            return `- ${day}: ${t.score} von ${t.total} richtig${wrong.length ? ` (nicht/fast gewusst: ${wrong.join('; ')})` : ''}`;
+          }),
+        );
       return lines.join('\n');
     },
   );
@@ -354,8 +367,8 @@ export const registerTools = (server: McpServer, { db, family }: ToolContext) =>
     async ({ email }) => {
       const r = await data.inviteParent(db, family.id, email);
       return r === 'added'
-        ? `${email} gehört jetzt zur Familie ${family.name}.`
-        : `${email} ist eingeladen und wird beim ersten Login automatisch der Familie ${family.name} zugeordnet.`;
+        ? `${email} gehört jetzt zu „${family.name}“.`
+        : `${email} ist eingeladen und wird beim ersten Login automatisch „${family.name}“ zugeordnet.`;
     },
   );
 };

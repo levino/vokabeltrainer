@@ -1,0 +1,20 @@
+---
+import { db } from '../../../../lib/config';
+import { createTest, findKid, openTest, UserError } from '../../../../lib/db';
+
+// POST (button "Test schreiben" on the kid page) starts a new test; GET goes
+// back to a test started in the last hours, if there is one.
+const family = Astro.locals.family!;
+try {
+  const kid = await findKid(db(), family.id, Astro.params.kid!);
+  if (Astro.request.method === 'POST') {
+    const test = await createTest(db(), kid);
+    return Astro.redirect(`/k/${kid.id}/test/${test.id}`, 303);
+  }
+  const open = await openTest(db(), kid);
+  return Astro.redirect(open ? `/k/${kid.id}/test/${open.id}` : `/k/${kid.id}`);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect('/');
+  throw e;
+}
+---

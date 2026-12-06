@@ -132,6 +132,47 @@ await page.click('a:has-text("Pauken (alle Wörter)")');
 await page.waitForSelector('#prompt');
 assert((await page.textContent('#counter')).trim() === '0 / 4', 'cram session contains all 4 words');
 
+// Written test: photo of the sheet, read by the stub transcriber (TRANSCRIBE_STUB=1,
+// localhost only), which "reads" the right answers with a typo in no. 1.
+await page.goto(`${BASE}/`);
+await page.click(`a.kid:has-text("${kidName}")`);
+await page.click('button:has-text("Test schreiben")');
+await page.waitForURL(/\/test\/[^/]+$/);
+assert((await page.locator('.prompts li').count()) === 4, 'test shows 4 numbered prompts');
+assert(await page.isVisible('text=mach ein Foto vom Zettel'), 'test explains paper + photo');
+await shot('13-test-write');
+const sheet = await ctx.newPage();
+await sheet.setContent('<body style="background:#fff;font:28px cursive;padding:20px">1. Hund<br>2. Katze<br>3. rennen<br>4. Haus</body>');
+const jpeg = await sheet.screenshot({ type: 'jpeg', quality: 80 });
+await sheet.close();
+await page.setInputFiles('#photo', { name: 'zettel.jpg', mimeType: 'image/jpeg', buffer: jpeg });
+await page.waitForSelector('#review:not([hidden])');
+assert((await page.locator('#results li').count()) === 4, 'all 4 answers come back graded');
+const first = page.locator('#results li[data-n="1"]');
+assert((await first.getAttribute('class')).includes('hard'), 'the typo in no. 1 is graded "fast"');
+assert((await first.textContent()).includes('Richtig:'), 'the mistake shows the correction');
+assert((await page.locator('#results li.good').count()) === 3, 'the other 3 answers are right');
+await shot('14-test-review');
+await first.locator('button:has-text("war doch richtig")').click();
+assert((await page.locator('#results li.good').count()) === 4, 'the kid can overrule a grade');
+await page.click('#finish');
+await page.waitForSelector('#done:not([hidden])');
+assert((await page.textContent('#score')).trim() === '4 von 4 richtig', 'score after finishing');
+await shot('15-test-done');
+
+// Without a photo: self-correction with the usual three buttons.
+await page.goto(`${BASE}/`);
+await page.click(`a.kid:has-text("${kidName}")`);
+await page.click('button:has-text("Test schreiben")');
+await page.waitForURL(/\/test\/[^/]+$/);
+await page.click('#write .self-btn');
+assert(await page.isVisible('#finish:disabled'), 'self-correction needs a grade for every answer');
+const rows = page.locator('#results li');
+for (let i = 0; i < 4; i++) await rows.nth(i).locator(`button[data-grade="${i === 0 ? 'again' : 'good'}"]`).click();
+await page.click('#finish');
+await page.waitForSelector('#done:not([hidden])');
+assert((await page.textContent('#score')).trim() === '3 von 4 richtig', 'self-corrected test is saved');
+
 // Read-only parent area reflects what Claude set up and the kid learned.
 const noForms = async (what) => {
   const forms = await page.locator('form:not([action="/auth/logout"])').count();
@@ -148,6 +189,8 @@ assert(await page.isVisible(`td:has-text("${listName}")`), 'kid page shows the a
 assert(await page.isVisible('td:has-text("4/4")'), 'kid page shows 4/4 cards seen');
 assert(await page.isVisible('text=Fremdsprache → Deutsch'), 'kid page shows the direction');
 assert(await page.isVisible('text=Lernmethode: FSRS'), 'kid page shows the method');
+assert(await page.isVisible('td:has-text("4 von 4")'), 'kid page lists the photo test');
+assert(await page.isVisible('td:has-text("3 von 4")'), 'kid page lists the self-corrected test');
 await noForms('kid page');
 await shot('11-kid-progress');
 await page.click(`a:has-text("${listName}")`);
@@ -168,6 +211,7 @@ const overview = await call('overview', {});
 assert(overview.includes(kidName), 'MCP overview sees the kid');
 const prog = await call('kid_progress', { kid: kidName });
 assert(prog.includes('4/4 Karten gesehen'), 'MCP progress reflects the learning session');
+assert(prog.includes('Letzte Tests:') && prog.includes('3 von 4 richtig'), 'MCP progress lists the tests');
 
 await browser.close();
 console.log('All e2e checks passed.');

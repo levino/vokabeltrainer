@@ -1,8 +1,10 @@
 import { newId } from './crypto';
+import { matchScore, verdictOf } from './match';
 import {
   type AlgorithmName,
   DAY,
   type Grade,
+  GRADES,
   isAlgorithm,
   masteryOf,
   reviewCard,
@@ -654,12 +656,17 @@ export const buildCramSession = async (db: D1Database, kid: Kid, listId: string,
   return cards;
 };
 
+export type ReviewMode = 'learn' | 'practice' | 'test';
+
 /** Records one answer. mode "learn" moves the card in the kid's scheduler;
- * "practice" (a repeat inside a session, or cramming) is only logged. */
+ * "practice" (a repeat inside a session, or cramming) is only logged.
+ * "test" (a written test, see below) moves the schedule like "learn" – a
+ * written answer without any hint is at least as strong a recall – but stays
+ * distinguishable in the log. */
 export const recordReview = async (
   db: D1Database,
   kid: Kid,
-  input: { vocabId: string; direction: Direction; grade: Grade; mode: 'learn' | 'practice' },
+  input: { vocabId: string; direction: Direction; grade: Grade; mode: ReviewMode },
   t = now(),
 ) => {
   const v = await getVocabInFamily(db, kid.family_id, input.vocabId);
@@ -669,7 +676,7 @@ export const recordReview = async (
       .bind(kid.id, v.id, input.direction, input.grade, input.mode, t),
   ];
   let dueAt: number | null = null;
-  if (input.mode === 'learn') {
+  if (input.mode !== 'practice') {
     const stored = await db
       .prepare('SELECT algorithm, state, first_seen_at FROM card_state WHERE kid_id = ? AND vocab_id = ? AND direction = ?')
       .bind(kid.id, v.id, input.direction)
@@ -760,3 +767,204 @@ export const kidProgress = async (db: D1Database, kid: Kid, t = now()) => {
     hardest,
   };
 };
+
+// ──────────────────────────────── written tests ───────────────────────────────
+
+/** "Test schreiben": the kid writes the answers to ~8 prompts on paper and
+ * photographs the sheet; Claude transcribes it (src/lib/transcribe.ts), the
+ * app grades it, the kid may overrule each grade, then it is saved. */
+export const TEST_SIZE = 8;
+
+export interface TestItem {
+  n: number;
+  vocab_id: string;
+  direction: Direction;
+  prompt: string;
+  expected: string;
+  /** Language of the expected answer. */
+  lang: string;
+}
+/** One answer as read from the photo. */
+export interface ReadAnswer {
+  number: number;
+  text: string;
+  legible: boolean;
+}
+export interface TestResult {
+  n: number;
+  /** What was read on the photo; null when the kid corrected the test herself. */
+  read: string | null;
+  legible: boolean | null;
+  /** The app's grade for `read`; null without photo. */
+  auto: Grade | null;
+  /** Final grade (the kid may overrule `auto`, since reading can go wrong). */
+  grade: Grade;
+}
+export type TestSource = 'photo' | 'self';
+export interface Test {
+  id: string;
+  kid_id: string;
+  items: TestItem[];
+  results: TestResult[] | null;
+  source: TestSource | null;
+  reads: number;
+  score: number | null;
+  total: number;
+  created_at: number;
+  finished_at: number | null;
+}
+type TestRow = Omit<Test, 'items' | 'results'> & { items: string; results: string | null };
+const toTest = (r: TestRow): Test => ({ ...r, items: JSON.parse(r.items), results: r.results ? JSON.parse(r.results) : null });
+
+export const GRADE_WORD: Record<Grade, string> = { good: 'richtig', hard: 'fast', again: 'falsch' };
+
+/** Picks up to `size` words from the kid's active lists for a written test,
+ * preferring words the kid has already seen (random among them), then any.
+ * One item per word; for lists learned in both directions one direction is
+ * chosen – a direction the kid has already seen if possible. */
+export const createTest = async (db: D1Database, kid: Kid, t = now(), rand = Math.random, size = TEST_SIZE) => {
+  const { rows, stateOf } = await loadKidCards(db, kid.id, { activeOnly: true });
+  const pick = <T>(a: T[]) => a[Math.floor(rand() * a.length)];
+  const shuffle = <T>(a: T[]) => {
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  };
+  const seen: { r: CardRow; d: Direction }[] = [];
+  const unseen: { r: CardRow; d: Direction }[] = [];
+  for (const r of rows) {
+    const dirs = directionsOf(r.list_direction);
+    const seenDirs = dirs.filter((d) => stateOf(r.vocab_id, d));
+    if (seenDirs.length) seen.push({ r, d: pick(seenDirs) });
+    // A new word is easier from the foreign side (that is also how learning introduces it).
+    else unseen.push({ r, d: dirs[0] });
+  }
+  const chosen = shuffle([...shuffle(seen), ...shuffle(unseen)].slice(0, size));
+  if (!chosen.length) throw new UserError('Dir wurden noch keine Vokabeln zugewiesen. Frag Mama oder Papa!');
+  const items: TestItem[] = chosen.map(({ r, d }, i) => {
+    const c = toCard(r, d, false);
+    return { n: i + 1, vocab_id: r.vocab_id, direction: d, prompt: c.prompt, expected: c.answer, lang: c.answerLang };
+  });
+  const test: Test = {
+    id: newId(),
+    kid_id: kid.id,
+    items,
+    results: null,
+    source: null,
+    reads: 0,
+    score: null,
+    total: items.length,
+    created_at: t,
+    finished_at: null,
+  };
+  await db
+    .prepare('INSERT INTO tests (id, kid_id, items, total, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(test.id, kid.id, JSON.stringify(items), test.total, t)
+    .run();
+  return test;
+};
+
+export const getTest = async (db: D1Database, familyId: string, id: string) => {
+  const row = await db
+    .prepare('SELECT t.* FROM tests t JOIN kids k ON k.id = t.kid_id WHERE t.id = ? AND k.family_id = ?')
+    .bind(id, familyId)
+    .first<TestRow>();
+  if (!row) throw new UserError('Diesen Test gibt es nicht.');
+  return toTest(row);
+};
+
+/** The kid's latest unfinished test from the last few hours, if any (so a
+ * reload or a second tap does not throw away the sheet already written). */
+export const openTest = async (db: D1Database, kid: Kid, t = now()) => {
+  const row = await db
+    .prepare('SELECT * FROM tests WHERE kid_id = ? AND finished_at IS NULL AND created_at > ? ORDER BY created_at DESC LIMIT 1')
+    .bind(kid.id, t - 3 * 60 * 60 * 1000)
+    .first<TestRow>();
+  return row ? toTest(row) : null;
+};
+
+/** Compares what was read with the expected answers – the same fuzzy match
+ * as in learning mode (articles, accents and small typos). Missing or
+ * unreadable answers count as wrong; the kid can overrule that. */
+export const gradeAnswers = (items: TestItem[], answers: ReadAnswer[]): TestResult[] =>
+  items.map((it) => {
+    const a = answers.find((x) => x.number === it.n);
+    const text = a?.text.trim() ?? '';
+    const auto: Grade = a?.legible && text ? verdictOf(matchScore([text], it.expected)) : 'again';
+    return { n: it.n, read: text, legible: a ? a.legible : false, auto, grade: auto };
+  });
+
+export const MAX_TEST_READS = 5;
+
+/** Counts a photo before it is sent to be read; false once the test has used
+ * up its attempts (every read is a paid API call) or is finished. */
+export const claimTestRead = async (db: D1Database, test: Test) => {
+  const r = await db
+    .prepare('UPDATE tests SET reads = reads + 1 WHERE id = ? AND finished_at IS NULL AND reads < ?')
+    .bind(test.id, MAX_TEST_READS)
+    .run();
+  return r.meta.changes > 0;
+};
+
+/** Keeps what was read from the photo until the kid presses "Fertig". */
+export const saveTestReading = async (db: D1Database, test: Test, results: TestResult[]) => {
+  await db
+    .prepare("UPDATE tests SET results = ?, source = 'photo' WHERE id = ? AND finished_at IS NULL")
+    .bind(JSON.stringify(results), test.id)
+    .run();
+};
+
+/** Saves the final grades (one per item, in order) and feeds every answer
+ * into the kid's schedule as a review with mode "test". Finishing twice is
+ * harmless: the second call changes nothing. */
+export const finishTest = async (
+  db: D1Database,
+  kid: Kid,
+  test: Test,
+  input: { grades: Grade[]; source: TestSource },
+  t = now(),
+) => {
+  if (test.kid_id !== kid.id) throw new UserError('Dieser Test gehört einem anderen Kind.');
+  if (input.grades.length !== test.items.length || !input.grades.every((g) => GRADES.includes(g)))
+    throw new UserError('Bitte jede Antwort bewerten.');
+  const read = input.source === 'photo' && test.source === 'photo' ? (test.results ?? []) : [];
+  const results: TestResult[] = test.items.map((it, i) => {
+    const r = read.find((x) => x.n === it.n);
+    return { n: it.n, read: r?.read ?? null, legible: r?.legible ?? null, auto: r?.auto ?? null, grade: input.grades[i] };
+  });
+  const score = results.filter((r) => r.grade === 'good').length;
+  const claimed = await db
+    .prepare('UPDATE tests SET results = ?, source = ?, score = ?, finished_at = ? WHERE id = ? AND finished_at IS NULL')
+    .bind(JSON.stringify(results), input.source, score, t, test.id)
+    .run();
+  if (!claimed.meta.changes) {
+    const done = await getTestOfKid(db, kid, test.id);
+    return { score: done.score ?? 0, total: done.total, alreadyFinished: true };
+  }
+  for (const [i, it] of test.items.entries()) {
+    try {
+      await recordReview(db, kid, { vocabId: it.vocab_id, direction: it.direction, grade: input.grades[i], mode: 'test' }, t);
+    } catch (e) {
+      // The word was deleted meanwhile: the test result stays, the review is dropped.
+      if (!(e instanceof UserError)) throw e;
+    }
+  }
+  return { score, total: test.total, alreadyFinished: false };
+};
+
+const getTestOfKid = async (db: D1Database, kid: Kid, id: string) => {
+  const row = await db.prepare('SELECT * FROM tests WHERE id = ? AND kid_id = ?').bind(id, kid.id).first<TestRow>();
+  if (!row) throw new UserError('Diesen Test gibt es nicht.');
+  return toTest(row);
+};
+
+/** Finished tests, newest first (parent area and MCP). */
+export const kidTests = async (db: D1Database, kidId: string, limit = 20) =>
+  (
+    await db
+      .prepare('SELECT * FROM tests WHERE kid_id = ? AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT ?')
+      .bind(kidId, limit)
+      .all<TestRow>()
+  ).results.map(toTest);

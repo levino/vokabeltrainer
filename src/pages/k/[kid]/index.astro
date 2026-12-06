@@ -2,7 +2,7 @@
 import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
 import { db } from '../../../lib/config';
-import { buildSession, findKid, kidProgress, languageName, UserError } from '../../../lib/db';
+import { buildSession, findKid, kidProgress, languageName, openTest, UserError } from '../../../lib/db';
 
 const family = Astro.locals.family!;
 let kid: Kid;
@@ -12,7 +12,7 @@ try {
   if (e instanceof UserError) return Astro.redirect('/');
   throw e;
 }
-const [session, progress] = await Promise.all([buildSession(db(), kid), kidProgress(db(), kid)]);
+const [session, progress, open] = await Promise.all([buildSession(db(), kid), kidProgress(db(), kid), openTest(db(), kid)]);
 const n = session.cards.length;
 const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 ---
@@ -44,6 +44,21 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
       )}
     </div>
 
+    {progress.lists.some((l) => l.active && l.cards > 0) && (
+      <div class="card testcard">
+        <div>
+          <strong class="big">📝 Test schreiben</strong>
+          <div class="muted">8 Wörter auf Papier schreiben, Foto machen – ich korrigiere.</div>
+        </div>
+        <div class="row">
+          {open && <a class="btn btn-ghost" href={`/k/${kid.id}/test/${open.id}`}>Angefangenen Test fortsetzen</a>}
+          <form method="post" action={`/k/${kid.id}/test`}>
+            <button type="submit" class="testbtn">Test schreiben ✏️</button>
+          </form>
+        </div>
+      </div>
+    )}
+
     {progress.lists.length > 0 && <h2>Deine Listen</h2>}
     <div class="grid">
       {progress.lists.map((l) => (
@@ -70,4 +85,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
   .start { text-align: center; padding: 2rem 1rem; border: 3px solid var(--c); }
   .big { font-size: 1.35rem; font-weight: 650; }
   .go { background: var(--c); font-size: 1.6rem; min-width: 14rem; }
+  .testcard { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; margin-top: 1rem; }
+  .testcard form { margin: 0; }
+  .testbtn { background: var(--c); font-size: 1.2rem; min-height: 60px; }
 </style>

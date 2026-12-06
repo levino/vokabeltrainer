@@ -13,6 +13,30 @@ Vokabeltrainer für die Kinder, gebaut fürs Tablet. Ein Elternteil meldet sich 
 **Pauken** ist der Modus vor der Klassenarbeit: alle Wörter einer Liste, gemischt, bis jedes einmal
 sitzt. Er verschiebt den Lernplan nicht.
 
+## Test schreiben 📝
+
+Auf der Startseite des Kindes: **Test schreiben** wählt 8 Wörter aus den aktiven Listen (bevorzugt
+schon gelernte, sonst beliebige; Richtung wie zugewiesen, bei „beide“ eine davon) und zeigt sie
+nummeriert. Das Kind schreibt „1. …, 2. …“ auf Papier und fotografiert den Zettel. Das Foto wird im
+Browser auf max. 1600 px verkleinert, an den Server geschickt und **nicht gespeichert**:
+Claude (`claude-sonnet-5-5`, offizielles `@anthropic-ai/sdk`, Structured Outputs, `effort: low`,
+Server-Fallback bei Ablehnung) schreibt nur ab, was dasteht – inkl. Rechtschreibfehlern. Das Modell
+bekommt je Nummer nur die erwartete *Sprache*, nie die Lösung. Bewertet wird in der App mit derselben
+unscharfen Prüfung wie beim Lernen (Artikel, Akzente, kleine Tippfehler → richtig / fast / falsch).
+Das Kind sieht pro Nummer, was gelesen wurde, die Lösung und die Bewertung und kann jede korrigieren
+(„war doch richtig“ / „doch falsch“), dann **Fertig** → „6 von 8 richtig“. Klappt das Lesen nicht:
+neues Foto oder **selbst korrigieren** (Lösungen aufdecken, ❌ 🤔 ✅).
+
+Jede Antwort geht als Abfrage mit `mode = 'test'` in den Lernplan (wie beim Lernen, also mit
+Wirkung auf die Wiederholungstermine – eine aufgeschriebene Antwort ohne Hilfe ist ein mindestens so
+guter Beleg wie eine Lernkarte), bleibt in `reviews` aber vom Lernen unterscheidbar. Tests liegen in
+D1 (`tests`, `migrations/0002_tests.sql`); Eltern sehen sie auf der Kind-Seite, Claude im Tool
+`kid_progress`. Pro Test werden höchstens 5 Fotos gelesen (je ca. 1 Cent).
+
+Secret: `wrangler secret put ANTHROPIC_API_KEY`. Lokal liest mit `TRANSCRIBE_STUB=1` in `.dev.vars`
+ein Platzhalter „die Lösungen mit einem Tippfehler“ (nur auf localhost wirksam); für echtes Lesen
+stattdessen `ANTHROPIC_API_KEY=…` in `.dev.vars` eintragen.
+
 ## Lernmethoden (pro Kind einstellbar)
 
 | Methode | Kurz |
@@ -36,7 +60,7 @@ Schema: `migrations/`.
 Elternbereich: `/eltern` ist **nur lesend** (Kinder, Listen, Vokabeln, Zuweisungen, Lernstand,
 schwierige Wörter, Einstellungen). Anlegen, Ändern und Löschen läuft ausschließlich über Claude mit dem
 MCP-Connector (siehe unten). Vom Web aus wird nur geschrieben, was die Kinder beim Lernen antworten
-(`POST /api/review`), sowie An- und Abmelden.
+(`POST /api/review`) und im Test (`POST /k/<kind>/test`, `/api/tests/<id>/read|finish`), sowie An- und Abmelden.
 
 ## KI / MCP
 
@@ -63,7 +87,7 @@ Tools: `overview`, `create_kid`, `update_kid`, `delete_kid`, `create_list`, `upd
 | Datenbank | D1 `vokabeltrainer` (`64aafd3e-…`), Migrationen in `migrations/`, laufen bei jedem Deploy |
 | OAuth-Speicher | KV `vokabeltrainer-oauth` (`OAUTH_KV`) |
 | Login | Zitadel `id.levinkeller.de`, Projekt `vokabeltrainer`, App `vokabeltrainer-web` (Code-Flow, Client-Secret **und** PKCE) |
-| Secrets | `OIDC_CLIENT_SECRET` (Worker-Secret). Der Schlüssel für Session-Cookies erzeugt die App selbst und legt ihn in D1 ab (`app_secrets`). |
+| Secrets | `OIDC_CLIENT_SECRET`, `ANTHROPIC_API_KEY` (Worker-Secrets). Der Schlüssel für Session-Cookies erzeugt die App selbst und legt ihn in D1 ab (`app_secrets`). |
 | Deploy | Cloudflare Workers Builds aus `main`: Build `npm run build`, Deploy `npm run deploy` |
 | Previews | Jeder andere Branch: `npm run deploy:preview` → `wrangler preview`, eigene D1 `vokabeltrainer-preview` und KV `vokabeltrainer-preview-oauth`, mit Demodaten |
 

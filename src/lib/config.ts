@@ -1,5 +1,7 @@
 import { env } from 'cloudflare:workers';
 import { randomToken } from './crypto';
+import type { TestItem } from './db';
+import { claudeTranscriber, stubTranscriber, type Transcriber } from './transcribe';
 
 /** Typed access to the Worker's bindings and settings. */
 export const db = (): D1Database => env.DB;
@@ -58,3 +60,12 @@ export const devLoginAllowed = (vars: DevLoginVars, url: URL): boolean =>
 export const devLoginEnabled = (url: URL): boolean => devLoginAllowed(env as unknown as DevLoginVars, url);
 
 export const isPreview = (url: URL): boolean => isPreviewDeployment(env as unknown as DevLoginVars, url);
+
+/** Who reads the photographed test sheet. TRANSCRIBE_STUB=1 (local .dev.vars
+ * only) swaps Claude for a stub – like DEV_LOGIN it is ignored unless the
+ * request goes to localhost, so it can never answer in production. */
+export const transcriberFor = (url: URL, test: { items: TestItem[] }): Transcriber | null => {
+  const e = env as unknown as { TRANSCRIBE_STUB?: string; ANTHROPIC_API_KEY?: string };
+  if (e.TRANSCRIBE_STUB === '1' && isLocalhost(url)) return stubTranscriber(test);
+  return e.ANTHROPIC_API_KEY ? claudeTranscriber(e.ANTHROPIC_API_KEY) : null;
+};

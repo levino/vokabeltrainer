@@ -84,6 +84,12 @@ describe('mcp protocol', () => {
     expect((await call('delete_vocab', { ids: [vid], confirm: true })).text).toBe('1 Wörter gelöscht.');
   });
 
+  it('invites a parent without doubling "Familie"', async () => {
+    const r = await call('invite_parent', { email: 'oma@example.test' });
+    expect(r.text).toBe('oma@example.test ist eingeladen und wird beim ersten Login automatisch „Familie Levin“ zugeordnet.');
+    expect((await call('overview')).text.split('\n')[0]).toBe('Familie Levin');
+  });
+
   it('reports user errors as tool errors', async () => {
     const r = await call('assign_list', { kid: 'Nobody', list: 'English Unit 3' });
     expect(r).toEqual({ text: 'Kein Kind „Nobody“ in dieser Familie.', isError: true });
