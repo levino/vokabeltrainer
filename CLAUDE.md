@@ -10,3 +10,6 @@
   laufen (keine e2e-/Playwright-Läufe parallel in vielen Agents). Erst mergen,
   danach Tests fixen. Vor dem Merge reichen `astro check` und `build`;
   Migrationen, die echte Daten berühren, kurz gegen ein Prod-Backup prüfen.
+- Den Zitadel-Admin-Token (id.fws-maschsee-test.de), den Levin per Secretdrop
+  schickt, nach Benutzung **behalten** (Datei im Scratchpad, Modus 0600) und
+  nicht löschen; nie ausgeben oder committen.
