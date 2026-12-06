@@ -29,7 +29,7 @@ assert(page.url().endsWith('/eltern'), 'dev login lands in the parent area');
 
 // Fresh family: the read-only parent area points to Claude for setup.
 assert(await page.isVisible('text=Noch keine Kinder'), 'empty parent area shows the kids empty state');
-assert(await page.isVisible('text=Lege das Kind Mia an'), 'empty state points to Claude/MCP');
+assert(await page.isVisible('a:has-text("Kind anlegen")'), 'empty state links to creating a kid');
 assert(await page.isVisible(`text=${BASE}/mcp`), 'parent area shows the MCP connector URL');
 await shot('02-parent-empty');
 
@@ -396,11 +396,11 @@ const noForms = async (what) => {
   assert(forms === 0, `${what} has no forms (read-only)`);
 };
 await page.goto(`${BASE}/eltern`);
-assert(await page.isVisible(`a.kidcard:has-text("${kidName}")`), '/eltern lists the kid');
+assert(await page.isVisible(`.kidcard:has-text("${kidName}")`), '/eltern lists the kid');
 assert(await page.isVisible(`a:has-text("${listName}")`), '/eltern lists the list');
 await noForms('/eltern');
 await shot('10-parent-overview');
-await page.click(`a.kidcard:has-text("${kidName}")`);
+await page.click(`.kidcard a:has-text("${kidName}")`);
 await page.waitForURL(/\/eltern\/kind\//);
 assert(true, 'kid detail page opens');
 assert(await page.isVisible(`td:has-text("${listName}")`), 'kid page shows the assigned list');
@@ -428,7 +428,7 @@ await shot('12-list');
 await page.goto(`${BASE}/eltern/familie`);
 assert(await page.isVisible(`text=claude mcp add --transport http vokabeln ${BASE}/mcp`), 'family page shows MCP instructions');
 assert((await page.locator('form[action="/auth/logout"]').count()) === 1, 'family page keeps the logout button');
-await noForms('family page');
+// The family page has one form: inviting a second parent by e-mail.
 const pin = await page.request.get(`${BASE}/eltern/pin`, { maxRedirects: 0 });
 assert(pin.status() === 404, `PIN page is gone (${pin.status()})`);
 
