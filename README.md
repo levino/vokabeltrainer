@@ -125,6 +125,31 @@ falsch/schwach, je ≈ 0,002 $. R2 und Queues liegen im kostenlosen Rahmen.
   letzte 7 Tage und Abzeichen auf der Kind-Seite, Claude in `kid_progress`.
   Schema: `migrations/0005_gamification.sql`.
 
+## Problem melden ⚑
+
+Auf der Lernkarte (auch nach dem Aufdecken bzw. nach der Bewertung) gibt es oben rechts einen kleinen
+Knopf **„⚑ Problem melden“**. Er öffnet „Was ist los?“: Schnellauswahl (Wort falsch vorgelesen ·
+Antwort falsch bewertet · Vokabel oder Übersetzung falsch · Mikrofon/Technik · Sonstiges), ein großes
+Mikrofon für eine kurze Sprachnachricht (bis 30 s; das Mikrofon wird beim Schließen freigegeben), ein
+optionales Textfeld und die Frage **„Sollen wir die Infos zu dieser Vokabel mitschicken?“**. Nur bei
+„Ja“ werden Kartenkontext (Vokabel, Richtung, Modus, vorgelesener Clip + Azure-Stimme, Antwort/Transkript,
+Bewertung, Seiten-URL, Build-ID, User-Agent) und die Audiodatei (R2 `reports/<id>.wav`) gespeichert;
+sonst nur Kategorie, Beschreibung, Zeit, Kind und Familie.
+
+- `POST /api/reports` (Login, Kind muss zur Familie gehören): Sprachnachricht → Azure-Erkennung (de-DE),
+  danach ein kurzer Claude-Aufruf (Sonnet 5.5, strukturierte Ausgabe) für Ein-Zeilen-Zusammenfassung,
+  Kategorievorschlag und Hinweis zum Nachstellen. Fällt eins davon aus, wird trotzdem gespeichert.
+  Tabelle `problem_reports` (`migrations/0011_problem_reports.sql`).
+- Offline wartet die Meldung in einem eigenen Outbox-Eintrag (`localStorage` `vt-report-outbox`) und
+  geht beim nächsten Online-Sein (auf dem Lernbildschirm) raus.
+- MCP: `list_problem_reports` (Standard: offene der eigenen Familie, mit Zusammenfassung und Kontext)
+  und `resolve_problem_report` (id, Notiz). Wer in `REPORT_ADMIN_EMAILS` (Var in `wrangler.jsonc`,
+  kommagetrennt) steht, sieht mit `all=true` die Meldungen aller Familien. Die Sprachnachricht ist
+  eingeloggt unter `/api/reports/<id>/audio` abrufbar.
+- Die Lernseite meldet die aktuelle Karte per DOM-Event `vt:card` (Vertrag in
+  `src/components/ReportProblem.astro`). Lokal liefern `SPEECH_STUB=1`/`TRANSCRIBE_STUB=1` Stub-Transkript
+  und Stub-Zusammenfassung; e2e: `BASE_URL=http://localhost:4321 node tests/e2e-report.mjs`.
+
 ## Lernmethoden (pro Kind einstellbar)
 
 | Methode | Kurz |

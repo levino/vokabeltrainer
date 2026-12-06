@@ -35,9 +35,20 @@ export interface Recording {
   done: Promise<{ wav: Blob; ms: number } | null>;
 }
 
+/** Limits of one recording; the defaults fit a one-word answer. A longer
+ * voice note ("Problem melden") passes its own. */
+export interface RecordingLimits {
+  maxMs?: number;
+  pauseMs?: number;
+  noSpeechMs?: number;
+}
+
 /** Starts recording. Call it directly from a tap: the AudioContext must be
  * created or resumed inside the user gesture (iPad Safari). */
-export const startRecording = async (onLevel?: (level: number) => void): Promise<Recording> => {
+export const startRecording = async (onLevel?: (level: number) => void, limits: RecordingLimits = {}): Promise<Recording> => {
+  const maxMs = limits.maxMs ?? MAX_MS;
+  const pauseMs = limits.pauseMs ?? PAUSE_MS;
+  const noSpeechMs = limits.noSpeechMs ?? NO_SPEECH_MS;
   if (!micSupported()) throw new MicError('unsupported');
   ctx ??= new AudioCtx!();
   const resumed = ctx.resume();
@@ -93,7 +104,7 @@ export const startRecording = async (onLevel?: (level: number) => void): Promise
       spoke = true;
       lastLoud = now;
     }
-    if (now - started > MAX_MS || (spoke && now - lastLoud > PAUSE_MS) || (!spoke && now - started > NO_SPEECH_MS)) finish();
+    if (now - started > maxMs || (spoke && now - lastLoud > pauseMs) || (!spoke && now - started > noSpeechMs)) finish();
   };
   source.connect(proc);
   // The processor only runs while connected to an output; it writes silence.

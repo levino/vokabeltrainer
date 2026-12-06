@@ -3,6 +3,7 @@ import { randomToken } from './crypto';
 import type { TestItem } from './db';
 import { claudeCommenter, type Commenter, stubCommenter } from './feedback';
 import { type AudioStore, azureRecognizer, azureSynthesizer, type Recognizer, stubRecognizer, stubSynthesizer, type Synthesizer } from './speech';
+import { claudeSummarizer, parseEmailList, recognizerTranscriber, type ReportAudioStore, type ReportDeps, stubSummarizer, stubVoiceTranscriber } from './reports';
 import { claudeTranscriber, stubTranscriber, type Transcriber } from './transcribe';
 import type { JobQueue } from './tts-queue';
 
@@ -120,3 +121,27 @@ export const audioStore = (): AudioStore | null => (env as unknown as { AUDIO?: 
 
 /** Queue for pre-generating clips (TTS_QUEUE); not bound on previews. */
 export const speechQueue = (): JobQueue | null => (env as unknown as { TTS_QUEUE?: JobQueue }).TTS_QUEUE ?? null;
+
+/** "Problem melden" (src/lib/reports.ts): the voice note is transcribed by
+ * the Azure recogniser (de-DE) and summarised by Claude. With SPEECH_STUB=1
+ * or TRANSCRIBE_STUB=1 on localhost both are stubs; without keys they are
+ * skipped and the report is stored all the same. */
+export const reportServices = (vars: SpeechVars & { TRANSCRIBE_STUB?: string }, url: URL): Omit<ReportDeps, 'db' | 'store'> => {
+  const stub = (vars.SPEECH_STUB === '1' || vars.TRANSCRIBE_STUB === '1') && isLocalhost(url);
+  if (stub) return { transcribe: stubVoiceTranscriber, summarize: stubSummarizer };
+  const { recognize } = speechServices(vars, url);
+  return {
+    transcribe: recognize ? recognizerTranscriber(recognize) : null,
+    summarize: vars.ANTHROPIC_API_KEY ? claudeSummarizer(vars.ANTHROPIC_API_KEY) : null,
+  };
+};
+
+export const reportDeps = (url: URL): ReportDeps => ({
+  db: db(),
+  store: (env as unknown as { AUDIO?: ReportAudioStore }).AUDIO ?? null,
+  ...reportServices(env as unknown as SpeechVars, url),
+});
+
+/** Users who see the problem reports of all families via MCP (var REPORT_ADMIN_EMAILS, comma-separated). */
+export const reportAdminEmails = (vars: { REPORT_ADMIN_EMAILS?: string } = env as unknown as { REPORT_ADMIN_EMAILS?: string }): string[] =>
+  parseEmailList(vars.REPORT_ADMIN_EMAILS);

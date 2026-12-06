@@ -1,0 +1,342 @@
+import { audioUrl, voiceFor } from '../lib/voices';
+import { MicError, micSupported, type Recording, releaseMic, startRecording } from './recorder';
+
+/** "Problem melden" sheet (src/components/ReportProblem.astro, which
+ * documents the `vt:card` event contract). Sends to POST /api/reports; when
+ * the network is down the report waits in its own localStorage outbox
+ * (vt-report-outbox – the learning outbox vt-outbox is flushed to
+ * /api/review and must not get other items) and is sent later. */
+
+declare const __APP_BUILD__: string;
+
+export interface CardClip {
+  side: 'prompt' | 'answer';
+  text: string;
+  lang: string;
+  url: string;
+  voice: string | null;
+  engine: 'azure' | 'browser';
+}
+
+/** `detail` of the `vt:card` event (null = no card on screen). */
+export interface CardContext {
+  phase: 'shown' | 'revealed' | 'answered';
+  kidId: string;
+  vocabId: string;
+  listId?: string | null;
+  listName?: string;
+  direction: 'to_native' | 'to_foreign';
+  prompt: string;
+  promptLang: string;
+  answer: string;
+  answerLang: string;
+  style: 'written' | 'oral' | 'photo';
+  mode?: 'learn' | 'cram';
+  serverVoices?: boolean;
+  clips?: CardClip[];
+  answerGiven?: string | null;
+  grade?: 'again' | 'good' | null;
+  autoGrade?: 'again' | 'good' | null;
+  pronunciation?: { score: number; weakWords: string[] } | null;
+}
+
+export const CARD_EVENT = 'vt:card';
+const OUTBOX = 'vt-report-outbox';
+/** A voice note may be longer than a one-word answer. */
+const VOICE_LIMITS = { maxMs: 30_000, pauseMs: 3500, noSpeechMs: 8000 };
+
+interface QueuedReport {
+  report: Record<string, unknown>;
+  /** base64 WAV */
+  audio?: string;
+}
+
+export const appBuild = (): string => (typeof __APP_BUILD__ === 'string' ? __APP_BUILD__ : 'dev');
+
+/** The read-aloud clips of a card: the same URL and Azure voice the learning screen plays. */
+export const clipsOf = (c: CardContext): CardClip[] =>
+  c.clips ??
+  (['prompt', 'answer'] as const).flatMap((side) => {
+    const text = side === 'prompt' ? c.prompt : c.answer;
+    const lang = side === 'prompt' ? c.promptLang : c.answerLang;
+    const v = voiceFor(lang);
+    if (!v || !text?.trim()) return [];
+    return [{ side, text, lang, url: audioUrl(text, lang), voice: v.voice, engine: c.serverVoices === false ? 'browser' : 'azure' } as CardClip];
+  });
+
+/** What goes to the server: the card context only with consent; kidId always. */
+export const buildReport = (opts: {
+  id: string;
+  card: CardContext | null;
+  kidId: string;
+  category: string;
+  text: string;
+  consent: boolean;
+  env: { pageUrl: string; userAgent: string; at: number };
+}): Record<string, unknown> => ({
+  id: opts.id,
+  kidId: opts.kidId,
+  category: opts.category,
+  text: opts.text.trim() || null,
+  consent: opts.consent,
+  at: opts.env.at,
+  context:
+    opts.consent && opts.card
+      ? { ...opts.card, clips: clipsOf(opts.card), pageUrl: opts.env.pageUrl, appBuild: appBuild(), userAgent: opts.env.userAgent, at: opts.env.at }
+      : null,
+});
+
+// ─────────────────────────────────── outbox ───────────────────────────────────
+const loadOutbox = (): QueuedReport[] => {
+  try {
+    const box = JSON.parse(localStorage.getItem(OUTBOX) ?? '[]');
+    return Array.isArray(box) ? box : [];
+  } catch {
+    return [];
+  }
+};
+const saveOutbox = (box: QueuedReport[]) => {
+  try {
+    localStorage.setItem(OUTBOX, JSON.stringify(box));
+    return true;
+  } catch {
+    return false; // quota: a voice note can be large
+  }
+};
+
+const toBase64 = async (blob: Blob) => {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+const fromBase64 = (b64: string) => new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: 'audio/wav' });
+
+type SendResult = { ok: true } | { ok: false; retry: boolean; error: string };
+
+const post = async (report: Record<string, unknown>, audio: Blob | null): Promise<SendResult> => {
+  const form = new FormData();
+  form.append('report', JSON.stringify(report));
+  if (audio) form.append('audio', audio, 'voice.wav');
+  const res = await fetch('/api/reports', { method: 'POST', body: form }).catch(() => null);
+  if (!res || res.status >= 500 || res.status === 401) return { ok: false, retry: true, error: 'Keine Verbindung.' };
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    return { ok: false, retry: false, error: body.error ?? 'Das hat nicht geklappt.' };
+  }
+  return { ok: true };
+};
+
+const enqueue = async (report: Record<string, unknown>, audio: Blob | null) => {
+  const item: QueuedReport = { report };
+  if (audio) item.audio = await toBase64(audio);
+  if (saveOutbox([...loadOutbox(), item])) return true;
+  // Too big for localStorage: keep the report without the voice note.
+  if (!audio) return false;
+  const text = [report.text, '(Sprachnachricht konnte offline nicht gespeichert werden)'].filter(Boolean).join(' ');
+  return saveOutbox([...loadOutbox(), { report: { ...report, text } }]);
+};
+
+let flushing = false;
+export const flushReports = async () => {
+  if (flushing) return;
+  flushing = true;
+  try {
+    for (;;) {
+      const box = loadOutbox();
+      if (!box.length) return;
+      const item = box[0];
+      const r = await post(item.report, item.audio ? fromBase64(item.audio) : null);
+      if (!r.ok && r.retry) return;
+      // Sent, or refused for good (e.g. the kid was deleted): drop it.
+      const now = loadOutbox();
+      saveOutbox(now[0]?.report?.id === item.report.id ? now.slice(1) : now);
+    }
+  } finally {
+    flushing = false;
+  }
+};
+
+// ─────────────────────────────────── sheet ───────────────────────────────────
+export const setupReport = () => {
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T | null;
+  const openBtn = $('report-open');
+  const sheet = $<HTMLDialogElement>('report-sheet');
+  if (!openBtn || !sheet) return;
+  const main = $('report-main')!;
+  const thanks = $('report-thanks')!;
+  const thanksText = $('report-thanks-text')!;
+  const mic = $('report-mic')!;
+  const micLabel = $('report-mic-label')!;
+  const level = $('report-level')!;
+  const voiceState = $('report-voice-state')!;
+  const text = $<HTMLTextAreaElement>('report-text')!;
+  const consentBox = $('report-consent')!;
+  const errorBox = $('report-error')!;
+  const sendBtn = $<HTMLButtonElement>('report-send')!;
+  const cats = [...sheet.querySelectorAll<HTMLButtonElement>('.rs-cat')];
+  const yesNo = [...sheet.querySelectorAll<HTMLButtonElement>('[data-consent]')];
+
+  let card: CardContext | null = null;
+  /** Snapshot taken when the sheet opens (the card may change behind it). */
+  let ctx: CardContext | null = null;
+  let category: string | null = null;
+  let consent: boolean | null = null;
+  let voice: Blob | null = null;
+  let recording: Recording | null = null;
+  let sending = false;
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  document.addEventListener(CARD_EVENT, (e) => {
+    card = (e as CustomEvent<CardContext | null>).detail ?? null;
+    openBtn.hidden = !card;
+  });
+
+  const kidFromUrl = () => /^\/k\/([^/]+)/.exec(location.pathname)?.[1] ?? '';
+
+  const update = () => {
+    cats.forEach((b) => b.setAttribute('aria-checked', String(b.dataset.cat === category)));
+    yesNo.forEach((b) => b.setAttribute('aria-pressed', String(consent === (b.dataset.consent === 'yes'))));
+    consentBox.hidden = !ctx;
+    sendBtn.disabled = sending || !category || (!!ctx && consent === null);
+  };
+
+  const setRecordingUi = (on: boolean) => {
+    mic.classList.toggle('on', on);
+    micLabel.textContent = on ? 'Fertig? Tippen' : voice ? 'Neu aufnehmen' : 'Erzähl es mir';
+    level.hidden = !on;
+  };
+  const say = (msg: string | null) => {
+    voiceState.textContent = msg ?? '';
+    voiceState.hidden = !msg;
+  };
+
+  const reset = () => {
+    category = null;
+    consent = null;
+    voice = null;
+    sending = false;
+    text.value = '';
+    errorBox.hidden = true;
+    main.hidden = false;
+    thanks.hidden = true;
+    say(null);
+    setRecordingUi(false);
+    $('report-voice')!.hidden = !micSupported();
+    update();
+  };
+
+  const open = () => {
+    ctx = card ? structuredClone(card) : null;
+    clearTimeout(closeTimer);
+    reset();
+    sheet.showModal();
+  };
+
+  const cleanup = () => {
+    recording?.stop();
+    recording = null;
+    releaseMic();
+    clearTimeout(closeTimer);
+  };
+
+  const toggleRecording = async () => {
+    if (recording) return recording.stop();
+    errorBox.hidden = true;
+    let rec: Recording;
+    try {
+      rec = await startRecording((l) => level.firstElementChild?.setAttribute('style', `width:${Math.min(100, l * 600)}%`), VOICE_LIMITS);
+    } catch (e) {
+      say(
+        e instanceof MicError && e.reason === 'denied'
+          ? 'Ich darf das Mikrofon nicht benutzen – schreib es einfach auf. ✏️'
+          : 'Das Mikrofon geht gerade nicht – schreib es einfach auf. ✏️',
+      );
+      return;
+    }
+    recording = rec;
+    setRecordingUi(true);
+    say('Ich höre zu … erzähl, was los ist. 👂');
+    const clip = await rec.done;
+    if (recording !== rec) return; // sheet closed meanwhile
+    recording = null;
+    if (clip) voice = clip.wav;
+    setRecordingUi(false);
+    say(
+      clip
+        ? `✅ Sprachnachricht aufgenommen (${Math.max(1, Math.round(clip.ms / 1000))} s). Tippe aufs Mikrofon, um sie neu aufzunehmen.`
+        : voice
+          ? 'Ich habe nichts gehört – deine erste Aufnahme ist noch da.'
+          : 'Ich habe nichts gehört. Versuch es noch mal. 🎙️',
+    );
+  };
+
+  const finish = (msg: string) => {
+    thanksText.textContent = msg;
+    main.hidden = true;
+    thanks.hidden = false;
+    closeTimer = setTimeout(() => sheet.open && sheet.close(), 2200);
+  };
+
+  const send = async () => {
+    if (!category || sending) return;
+    if (recording) {
+      const rec = recording;
+      rec.stop();
+      const clip = await rec.done;
+      recording = null;
+      if (clip) voice = clip.wav;
+      setRecordingUi(false);
+    }
+    sending = true;
+    update();
+    errorBox.hidden = true;
+    const report = buildReport({
+      id: crypto.randomUUID(),
+      card: ctx,
+      kidId: ctx?.kidId ?? kidFromUrl(),
+      category,
+      text: text.value,
+      consent: consent === true,
+      env: { pageUrl: location.href, userAgent: navigator.userAgent, at: Date.now() },
+    });
+    const r = await post(report, voice);
+    if (r.ok) return finish('Danke! Wir schauen uns das an. 💛');
+    if (r.retry && (await enqueue(report, voice))) {
+      return finish('Danke! Gerade keine Verbindung – ich schicke es, sobald das Internet wieder da ist. 📶');
+    }
+    sending = false;
+    errorBox.textContent = r.retry ? 'Gerade keine Verbindung – versuch es bitte gleich noch mal.' : r.error;
+    errorBox.hidden = false;
+    update();
+  };
+
+  openBtn.addEventListener('click', open);
+  cats.forEach((b) =>
+    b.addEventListener('click', () => {
+      category = b.dataset.cat ?? null;
+      update();
+    }),
+  );
+  yesNo.forEach((b) =>
+    b.addEventListener('click', () => {
+      consent = b.dataset.consent === 'yes';
+      update();
+    }),
+  );
+  mic.addEventListener('click', () => void toggleRecording());
+  sendBtn.addEventListener('click', () => void send());
+  $('report-cancel')!.addEventListener('click', () => sheet.close());
+  sheet.addEventListener('close', cleanup);
+  // The learning screen listens for Space/Enter/1/2 on the document: typing here must not grade the card.
+  sheet.addEventListener('keydown', (e) => e.stopPropagation());
+  // Tap on the backdrop closes the sheet.
+  sheet.addEventListener('click', (e) => {
+    if (e.target !== sheet) return;
+    const r = sheet.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) sheet.close();
+  });
+
+  void flushReports();
+  window.addEventListener('online', () => void flushReports());
+};

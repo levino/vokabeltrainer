@@ -30,7 +30,10 @@
     "OIDC_CLIENT_ID": "402770025900998679",
     // Azure AI Speech resource "vokabeltrainer-speech" (resource group
     // vokabeltrainer). Key: secret AZURE_SPEECH_KEY.
-    "AZURE_SPEECH_REGION": "germanywestcentral"
+    "AZURE_SPEECH_REGION": "germanywestcentral",
+    // "Problem melden": these users see the reports of all families via MCP
+    // (list_problem_reports all=true). Comma-separated.
+    "REPORT_ADMIN_EMAILS": "post@levinkeller.de"
   },
   "d1_databases": [
     {
@@ -67,7 +70,8 @@
       "OIDC_CLIENT_ID": "402770025900998679",
       // Enables the demo login (/auth/dev-login) on preview hostnames only.
       "PREVIEW": "1",
-      "AZURE_SPEECH_REGION": "germanywestcentral"
+      "AZURE_SPEECH_REGION": "germanywestcentral",
+      "REPORT_ADMIN_EMAILS": "post@levinkeller.de"
     },
     "d1_databases": [
       {
