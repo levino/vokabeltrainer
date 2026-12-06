@@ -116,6 +116,8 @@ await page.goto(kidUrl);
 await ctx.setOffline(false);
 await page.waitForFunction(() => localStorage.getItem('vt-outbox') === '[]', null, { timeout: 15000 });
 assert(true, 'back online: the outbox is flushed from the kid home');
+await page.waitForFunction(() => (localStorage.getItem('vt-rounds') ?? '[]') === '[]', null, { timeout: 15000 });
+assert(true, 'back online: the round finished offline is booked from the kid home');
 await page.goto(kidUrl);
 assert(await page.isVisible('.todos li[data-key="en:written"].done'), 'server received the offline answers and the round');
 

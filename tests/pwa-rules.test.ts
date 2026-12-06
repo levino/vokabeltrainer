@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { GET } from '../src/pages/manifest.webmanifest';
-import { AUDIO_PATH_PREFIX, cacheable, classify, isLoginUrl, isLogout, overflow, precacheable } from '../src/pwa/rules';
+import { AUDIO_PATH_PREFIX, cacheable, classify, isHtml, isLoginUrl, isLogout, overflow, precacheable } from '../src/pwa/rules';
 
 const O = 'https://vt.example';
 const get = (path: string, extra: { mode?: string; accept?: string } = {}) => classify({ method: 'GET', url: O + path, ...extra }, O);
@@ -34,6 +34,19 @@ describe('classify', () => {
     expect(nav('/k/abc/lernen?pauken=l1')).toBe('page');
     expect(nav('/eltern/kind/1')).toBe('page');
     expect(get('/eltern', { accept: 'text/html' })).toBe('page');
+  });
+  it("treats ClientRouter page fetches (Accept */*) as script-fetched pages", () => {
+    expect(get('/k/abc', { mode: 'cors', accept: '*/*' })).toBe('html');
+    expect(get('/k/abc/lernen?modus=schriftlich', { mode: 'cors' })).toBe('html');
+    expect(get('/eltern', { mode: 'cors', accept: '*/*' })).toBe('html');
+    expect(get('/api/review', { mode: 'cors', accept: '*/*' })).toBe('bypass');
+    expect(get('/auth/logout', { mode: 'cors', accept: '*/*' })).toBe('bypass');
+    expect(get('/k/abc', { mode: 'cors', accept: 'application/json' })).toBe('bypass');
+  });
+  it('recognises HTML responses', () => {
+    expect(isHtml(res(200, { 'content-type': 'text/html; charset=utf-8' }))).toBe(true);
+    expect(isHtml(res(200, { 'content-type': 'application/json' }))).toBe(false);
+    expect(isHtml(res(200))).toBe(false);
   });
   it('ignores other origins and unknown subresources', () => {
     expect(classify({ method: 'GET', url: 'https://cdn.example/_astro/x.js' }, O)).toBe('bypass');

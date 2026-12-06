@@ -1,6 +1,8 @@
 // PWA client: service worker registration + update banner, install button /
-// iOS hint, and flushing the learning outbox on pages other than the learning
-// screen (src/scripts/learn.ts flushes it there itself).
+// iOS hint, and flushing the learning outbox (then the finished rounds booked
+// offline) on pages other than the learning screen (src/scripts/learn.ts
+// flushes it there itself).
+import { flushPendingRounds } from './celebrate';
 
 const $ = (id: string) => document.getElementById(id);
 
@@ -108,7 +110,9 @@ const flushOutbox = async () => {
       } catch {
         return;
       }
-      if (!Array.isArray(box) || !box.length) return;
+      if (!Array.isArray(box)) return;
+      // All answers delivered: now the rounds (they mark the to-dos as done).
+      if (!box.length) return void (await flushPendingRounds());
       const res = await fetch('/api/review', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },

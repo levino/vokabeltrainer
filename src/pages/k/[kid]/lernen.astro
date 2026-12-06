@@ -317,7 +317,9 @@ const payload = {
   .big { font-size: 1.25rem; }
   .flash { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%); background: var(--good); color: white; font-size: 2rem; font-weight: 800; padding: 0.8rem 1.6rem; border-radius: 22px; box-shadow: 0 12px 30px rgba(22, 163, 74, 0.35); z-index: 20; animation: flash-pop 0.25s cubic-bezier(.2,1.6,.4,1); pointer-events: none; }
   @keyframes flash-pop { from { transform: translate(-50%, -50%) scale(0.6); opacity: 0; } }
-  .offline { position: fixed; bottom: 0; left: 0; right: 0; background: #fef3c7; text-align: center; padding: 0.5rem 0.5rem max(0.5rem, env(safe-area-inset-bottom)); font-weight: 600; }
+  /* Last item of the full-height column (not fixed): the card area shrinks, so
+   * the banner never covers the action buttons at the bottom. */
+  .offline { flex: none; margin-top: 0.5rem; background: #fef3c7; text-align: center; padding: 0.5rem; border-radius: 12px; font-weight: 600; }
   @media (max-width: 420px), (max-height: 700px) {
     .side { padding: 1.1rem 0.8rem 0.9rem; border-radius: 20px; }
     .btn-big { min-height: 60px; font-size: 1.2rem; padding: 0.7rem 1.2rem; }

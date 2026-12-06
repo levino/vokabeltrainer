@@ -42,11 +42,19 @@ const post = async (r: RoundReport): Promise<Celebration | null | 'retry'> => {
 };
 
 /** Rounds whose report did not get through earlier (offline): book them now,
- * without celebrating. */
-const flushPending = async () => {
-  for (const r of loadPending()) {
-    if ((await post(r)) === 'retry') return;
-    savePending(loadPending().filter((x) => x.roundId !== r.roundId));
+ * without celebrating. Called by src/scripts/pwa.ts on every page once the
+ * learning outbox is empty (the answers must arrive before their round). */
+let flushingRounds = false;
+export const flushPendingRounds = async () => {
+  if (flushingRounds) return;
+  flushingRounds = true;
+  try {
+    for (const r of loadPending()) {
+      if ((await post(r)) === 'retry') return;
+      savePending(loadPending().filter((x) => x.roundId !== r.roundId));
+    }
+  } finally {
+    flushingRounds = false;
   }
 };
 
@@ -244,8 +252,3 @@ export const celebrate = (c: Celebration, home: string, mount?: HTMLElement | nu
   document.body.appendChild(overlay);
   ok.focus();
 };
-
-if (typeof window !== 'undefined') {
-  void flushPending();
-  window.addEventListener('online', () => void flushPending());
-}

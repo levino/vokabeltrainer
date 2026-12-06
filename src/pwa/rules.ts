@@ -26,7 +26,12 @@ export type Strategy =
   /** TTS audio: cache-first, bounded. */
   | 'audio'
   /** HTML navigations: network-first, cached copy / offline page as fallback. */
-  | 'page';
+  | 'page'
+  /** Page fetched by a script – Astro's ClientRouter loads the next page with
+   * fetch() (Accept: *\/*, not a navigation): network-first into the same page
+   * cache (HTML responses only), cached copy as fallback. No offline page: the
+   * fetch fails and the router falls back to a real navigation. */
+  | 'html';
 
 export interface RequestInfo {
   method: string;
@@ -47,6 +52,8 @@ export const classify = (req: RequestInfo, origin: string): Strategy => {
   if (path.startsWith('/api/')) return 'bypass';
   if (STATIC.some((r) => r.test(path))) return 'static';
   if (req.mode === 'navigate' || (req.accept ?? '').includes('text/html')) return 'page';
+  // Extension-less app path fetched without a specific Accept: ClientRouter page load.
+  if (!/\.[a-z0-9]+$/i.test(path) && (!req.accept || req.accept === '*/*')) return 'html';
   return 'bypass';
 };
 
@@ -73,6 +80,9 @@ export const cacheable = (res: ResponseInfo): boolean => {
 
 /** The session ended (logout, or a page load bounced to /login): cached pages
  * of the family must go. */
+/** Only HTML pages go into the page cache (a script fetch may get anything). */
+export const isHtml = (res: Pick<ResponseInfo, 'headers'>) => /^\s*(text\/html|application\/xhtml\+xml)\b/i.test(res.headers.get('content-type') ?? '');
+
 export const isLoginUrl = (url: string) => {
   try {
     return new URL(url).pathname === '/login';

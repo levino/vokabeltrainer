@@ -1,7 +1,7 @@
 // Service worker, bundled to /sw.js by src/pwa/integration.ts (build: into
 // dist/client with the precache list; dev: served on the fly without precache).
 // Rules: src/pwa/rules.ts.
-import { AUDIO_CACHE_MAX, OFFLINE_URL, PAGES_CACHE_MAX, cacheable, classify, isLoginUrl, isLogout, overflow } from './rules';
+import { AUDIO_CACHE_MAX, OFFLINE_URL, PAGES_CACHE_MAX, cacheable, classify, isHtml, isLoginUrl, isLogout, overflow } from './rules';
 
 declare const __SW_VERSION__: string;
 declare const __SW_PRECACHE__: string[];
@@ -100,15 +100,20 @@ const audio = async (e: FetchEvent) => {
   return res;
 };
 
-const page = async (e: FetchEvent) => {
+/** Network-first page: a navigation, or (navigation = false) a ClientRouter
+ * fetch of the next page – both share the page cache, keyed by URL. */
+const page = async (e: FetchEvent, navigation = true) => {
   try {
-    const res = (await e.preloadResponse.catch(() => undefined)) ?? (await fetch(e.request));
+    const res = (navigation ? await e.preloadResponse.catch(() => undefined) : undefined) ?? (await fetch(e.request));
     if (isLoginUrl(res.url)) e.waitUntil(caches.delete(PAGES));
-    else e.waitUntil(put(PAGES, e.request, res.clone(), PAGES_CACHE_MAX));
+    else if (navigation || isHtml(res)) e.waitUntil(put(PAGES, new Request(e.request.url), res.clone(), PAGES_CACHE_MAX));
     return res;
   } catch {
-    const cached = await caches.match(e.request, { cacheName: PAGES });
-    return cached ?? (await caches.match(OFFLINE_URL)) ?? new Response('Offline', { status: 503 });
+    const cached = await caches.match(e.request.url, { cacheName: PAGES });
+    if (cached) return cached;
+    // A script fetch fails as usual (the router then navigates for real).
+    if (!navigation) return Response.error();
+    return (await caches.match(OFFLINE_URL)) ?? new Response('Offline', { status: 503 });
   }
 };
 
@@ -126,6 +131,8 @@ sw.addEventListener('fetch', (e) => {
       return e.respondWith(audio(e));
     case 'page':
       return e.respondWith(page(e));
+    case 'html':
+      return e.respondWith(page(e, false));
     default:
       // With navigation preload on, the browser has already sent this page
       // request; not answering it would make the browser send it a second
