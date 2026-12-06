@@ -377,7 +377,7 @@ export const registerTools = (server: McpServer, { db, family, speechQueue }: To
     {
       title: 'Elternteil einladen',
       description:
-        'Gibt einem weiteren Erwachsenen Zugriff auf die Familie. Die Person meldet sich mit dieser E-Mail-Adresse bei id.levinkeller.de an.',
+        'Gibt einem weiteren Erwachsenen Zugriff auf die Familie. Die Person meldet sich mit dieser E-Mail-Adresse beim Schul-Login (id.fws-maschsee-test.de) an.',
       inputSchema: { email: required('E-Mail-Adresse') },
       annotations: { idempotentHint: true },
     },

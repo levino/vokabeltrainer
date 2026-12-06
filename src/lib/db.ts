@@ -81,10 +81,24 @@ export const upsertUserFromOidc = async (
 ): Promise<User> => {
   const t = now();
   const email = claims.email?.toLowerCase() ?? null;
-  const existing = await db
+  let existing = await db
     .prepare('SELECT id, oidc_sub, email, name FROM users WHERE oidc_sub = ?')
     .bind(claims.sub)
     .first<User>();
+  // Moving to another identity provider (e.g. the school's Zitadel) gives
+  // everyone a new `sub`. A verified e-mail address (callers pass only
+  // verified ones) re-links the existing account, so families, kids and
+  // progress stay with the person.
+  if (!existing && email) {
+    const byEmail = await db
+      .prepare('SELECT id, oidc_sub, email, name FROM users WHERE lower(email) = ? ORDER BY created_at LIMIT 1')
+      .bind(email)
+      .first<User>();
+    if (byEmail) {
+      await db.prepare('UPDATE users SET oidc_sub = ? WHERE id = ?').bind(claims.sub, byEmail.id).run();
+      existing = { ...byEmail, oidc_sub: claims.sub };
+    }
+  }
   const user: User = existing
     ? { ...existing, email: email ?? existing.email, name: claims.name ?? existing.name }
     : { id: newId(), oidc_sub: claims.sub, email, name: claims.name ?? null };

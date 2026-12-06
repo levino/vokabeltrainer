@@ -1,7 +1,7 @@
 # Vokabeltrainer
 
 Vokabeltrainer für die Kinder, gebaut fürs Tablet. Ein Elternteil meldet sich einmal über
-`id.levinkeller.de` (Zitadel) an, danach tippen die Kinder ihr Profil an und lernen:
+`id.fws-maschsee-test.de` (Zitadel der Freien Waldorfschule Hannover-Maschsee) an, danach tippen die Kinder ihr Profil an und lernen:
 
 Vor jeder Runde wählt das Kind, **wie** es übt (auf der Kinderseite zwei Knöpfe, sonst eine
 Auswahlseite):
@@ -152,13 +152,13 @@ MCP-Connector (siehe unten). Vom Web aus wird nur geschrieben, was die Kinder be
 
 ## KI / MCP
 
-`https://vokabeltrainer.levinkeller.de/mcp` ist ein MCP-Server (Streamable HTTP, offizielles
+`https://vokabeltrainer.fws-maschsee-test.de/mcp` ist ein MCP-Server (Streamable HTTP, offizielles
 `@modelcontextprotocol/sdk`, zustandslos). Davor sitzt Cloudflares
 [`@cloudflare/workers-oauth-provider`](https://github.com/cloudflare/workers-oauth-provider)
 (`src/worker.ts` umhüllt Astro): Discovery, Dynamic Client Registration, Client ID Metadata Documents,
 PKCE, Token-Endpoint mit Refresh-Token-Rotation und Widerruf. Tokens liegen nur gehasht in KV
 (`OAUTH_KV`). Die Zustimmungsseite `/oauth/authorize` gehört der App und setzt den normalen Login über
-`id.levinkeller.de` voraus – Zitadel selbst kann kein DCR, deshalb gibt die App die MCP-Tokens aus.
+`id.fws-maschsee-test.de` voraus – Zitadel selbst kann kein DCR, deshalb gibt die App die MCP-Tokens aus.
 
 In Claude: *Einstellungen → Connectors → Benutzerdefinierten Connector hinzufügen* → URL eintragen.
 Dann z. B.: „Hier ist ein Foto von Unit 4 – lege die Liste an und weise sie Mia zu.“
@@ -188,11 +188,11 @@ Seiten gelöscht. Nach einem Deploy erscheint oben **„Neue Version – neu lad
 
 | | |
 |---|---|
-| Domain | `vokabeltrainer.levinkeller.de` (Custom Domain des Workers `vokabeltrainer`, Account „Levins Projekte“) |
+| Domain | `vokabeltrainer.fws-maschsee-test.de` (zusätzlich weiterhin `vokabeltrainer.levinkeller.de`; Custom Domains des Workers `vokabeltrainer`, Account „Levins Projekte“) |
 | Datenbank | D1 `vokabeltrainer` (`64aafd3e-…`), Migrationen in `migrations/`, laufen bei jedem Deploy |
 | OAuth-Speicher | KV `vokabeltrainer-oauth` (`OAUTH_KV`) |
 | Audio | R2 `vokabeltrainer-audio` (`AUDIO`), Queue `vokabeltrainer-tts` (+ `-dlq`), Azure Speech `vokabeltrainer-speech` |
-| Login | Zitadel `id.levinkeller.de`, Projekt `vokabeltrainer`, App `vokabeltrainer-web` (Code-Flow, Client-Secret **und** PKCE) |
+| Login | Zitadel `id.fws-maschsee-test.de` (Org „FWS Maschsee“), Projekt `Vokabeltrainer`, App `vokabeltrainer-web` (Code-Flow, Client-Secret **und** PKCE) |
 | Secrets | `OIDC_CLIENT_SECRET`, `ANTHROPIC_API_KEY`, `AZURE_SPEECH_KEY` (Worker-Secrets). Der Schlüssel für Session-Cookies erzeugt die App selbst und legt ihn in D1 ab (`app_secrets`). |
 | Deploy | Cloudflare Workers Builds aus `main`: Build `npm run build`, Deploy `npm run deploy` |
 | Previews | Jeder andere Branch: `npm run deploy:preview` → `wrangler preview`, eigene D1 `vokabeltrainer-preview` und KV `vokabeltrainer-preview-oauth`, mit Demodaten |

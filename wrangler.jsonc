@@ -9,7 +9,10 @@
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": { "directory": "./dist", "binding": "ASSETS" },
   "observability": { "enabled": true },
-  "routes": [{ "pattern": "vokabeltrainer.levinkeller.de", "custom_domain": true }],
+  "routes": [
+    { "pattern": "vokabeltrainer.fws-maschsee-test.de", "custom_domain": true },
+    { "pattern": "vokabeltrainer.levinkeller.de", "custom_domain": true }
+  ],
   // Production only on the custom domain (as before). preview_urls enables
   // the workers.dev URLs of `wrangler preview` deployments
   // (<branch>-vokabeltrainer.<subdomain>.workers.dev); takes effect with the
@@ -19,11 +22,12 @@
   "workers_dev": false,
   "preview_urls": true,
   "vars": {
-    "OIDC_ISSUER": "https://id.levinkeller.de",
+    "OIDC_ISSUER": "https://id.fws-maschsee-test.de",
     // Zitadel app "vokabeltrainer-web" (confidential: OIDC_CLIENT_SECRET + PKCE).
-    // Every account on id.levinkeller.de may log in and gets its own family;
+    // Zitadel of the Freie Waldorfschule Hannover-Maschsee (test instance).
+    // Every account there may log in and gets its own family;
     // further parents join via the MCP tool invite_parent.
-    "OIDC_CLIENT_ID": "402762012213444705",
+    "OIDC_CLIENT_ID": "402770025900998679",
     // Azure AI Speech resource "vokabeltrainer-speech" (resource group
     // vokabeltrainer). Key: secret AZURE_SPEECH_KEY.
     "AZURE_SPEECH_REGION": "germanywestcentral"
@@ -59,8 +63,8 @@
   // The preview DB is seeded with demo data (npm run deploy:preview).
   "previews": {
     "vars": {
-      "OIDC_ISSUER": "https://id.levinkeller.de",
-      "OIDC_CLIENT_ID": "402762012213444705",
+      "OIDC_ISSUER": "https://id.fws-maschsee-test.de",
+      "OIDC_CLIENT_ID": "402770025900998679",
       // Enables the demo login (/auth/dev-login) on preview hostnames only.
       "PREVIEW": "1",
       "AZURE_SPEECH_REGION": "germanywestcentral"

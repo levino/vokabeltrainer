@@ -6,7 +6,7 @@ import type { OAuthProviderOptions } from '@cloudflare/workers-oauth-provider';
  * Documents, the token endpoint (with refresh-token rotation) and
  * revocation; tokens live hashed in the OAUTH_KV namespace. The consent
  * page at /oauth/authorize is ours (src/pages/oauth/authorize.astro): it
- * requires the normal web login against id.levinkeller.de.
+ * requires the normal web login against id.fws-maschsee-test.de.
  *
  * Built per origin because the resource URL must be absolute and the same
  * Worker also answers on localhost during development.

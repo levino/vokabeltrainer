@@ -1,4 +1,4 @@
-/** Authorization-code flow with PKCE against Zitadel (id.levinkeller.de). */
+/** Authorization-code flow with PKCE against Zitadel (id.fws-maschsee-test.de). */
 
 interface Discovery {
   authorization_endpoint: string;

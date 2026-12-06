@@ -4,7 +4,7 @@ import { env } from 'cloudflare:workers';
 import Layout from '../../layouts/Layout.astro';
 import { providerOptions } from '../../lib/mcp/provider';
 
-// The middleware has already required the web login (id.levinkeller.de).
+// The middleware has already required the web login (id.fws-maschsee-test.de).
 // Here the parent confirms that an MCP client (Claude, …) may act for them.
 const user = Astro.locals.user!;
 const family = Astro.locals.family!;

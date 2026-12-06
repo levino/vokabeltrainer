@@ -1,11 +1,12 @@
 ---
 import Layout from '../layouts/Layout.astro';
 import { safeNext } from '../lib/auth/session';
-import { devLoginEnabled, isPreview } from '../lib/config';
+import { devLoginEnabled, isPreview, oidcConfig } from '../lib/config';
 
 const next = safeNext(Astro.url.searchParams.get('next'));
 const dev = devLoginEnabled(Astro.url);
 const preview = isPreview(Astro.url);
+const idHost = new URL(oidcConfig(Astro.url.origin).issuer).host;
 const devHref = `/auth/dev-login?next=${encodeURIComponent(next)}`;
 ---
 <Layout title="Anmelden" bare>
@@ -20,7 +21,7 @@ const devHref = `/auth/dev-login?next=${encodeURIComponent(next)}`;
       </>
     ) : (
       <>
-        <p><a class="btn btn-big" href={`/auth/start?next=${encodeURIComponent(next)}`}>Mit id.levinkeller.de anmelden</a></p>
+        <p><a class="btn btn-big" href={`/auth/start?next=${encodeURIComponent(next)}`}>Mit {idHost} anmelden</a></p>
         {dev && <p><a href={devHref}>Entwicklung: als Test-Elternteil anmelden</a></p>}
       </>
     )}
