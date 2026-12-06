@@ -102,6 +102,13 @@ Runde **„Weiter üben (10 mehr)“** und **Anpassen** (10 / 15 / 20). Diese Ru
 fällige, dann neue, dann am längsten nicht geübte Wörter – andere als heute schon geübt, wo möglich.
 Ein Paket hat nie mehr Karten als die Runde Aufgaben. Auch Test- und Extra-Runden sind gedeckelt; „bis alles sitzt“-Schleifen gibt es nicht mehr.
 
+**Tagesplan** (`src/lib/daily-plan.ts`, Tabelle `daily_plans`, `migrations/0016_daily_plans.sql`): Ein
+Cron-Trigger (`0 3 * * *` UTC = 4/5 Uhr in Deutschland, `scheduled()` in `src/worker.ts`) plant für jedes
+Kind den deutschen Kalendertag: die Aufgaben von „Heute zu tun“, je Sprache die neuen Wörter der Aufgaben
+und bei einem anstehenden Test die Testwörter, die heute eingeführt werden (alle spätestens 3 Tage vor dem
+Test, vorne geladen). Die App liest den Plan; fehlt er (neues Kind, Cron ausgefallen) oder haben sich Listen
+oder Tests geändert, baut sie ihn mit derselben Funktion neu (`ensureDailyPlan`, idempotent).
+
 ## Test schreiben 📝
 
 Auf der Startseite des Kindes: **Test schreiben** wählt 8 Wörter aus den aktiven Listen (bevorzugt

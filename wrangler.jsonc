@@ -48,6 +48,8 @@
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "d48f6292185344e781a89470eff0dfe2" }],
   // Read-aloud clips (Azure neural TTS, mp3), cached by voice + text.
   "r2_buckets": [{ "binding": "AUDIO", "bucket_name": "vokabeltrainer-audio" }],
+  // Daily plan of every kid (src/lib/daily-plan.ts, scheduled() in src/worker.ts).
+  "triggers": { "crons": ["0 3 * * *"] },
   // Pre-generation of the clips when words are added or changed
   // (src/lib/tts-queue.ts; consumer = queue() in src/worker.ts).
   "queues": {

@@ -4,7 +4,8 @@ import { type DirectionChoice, effectiveChoice, mixDirections, productiveShare, 
 import { languageName } from './langs';
 import { judgeAnswer } from './match';
 import { DEFAULT_ROUND_SIZE, type ExamCandidate, fillPackage, MAX_ROUND_SIZE, newWordBudget, NEW_WORDS_PER_ROUND, type PackageSize, TODO_ROUNDS_PER_DAY, pickExamWords, type RestCandidate, roundCap } from './packages';
-import { buildTodos, doneKey, type TodoExamInput, type TodoLangInput } from './plan';
+import { buildDayPlan, type DayPlan, PLAN_VERSION, type PlanExamInput, type PlanLangInput, planSig } from './daily-plan';
+import { doneKey, type TodoLangInput } from './plan';
 import {
   ALGORITHM,
   DAY,
@@ -1033,8 +1034,10 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
         cost: cost(card),
       };
     });
-    // Front-loading: the words not introduced yet are spread so that all are known well before the test.
-    const minNew = examIntroPace(cands.filter((c) => c.isNew).length, examDaysLeft!);
+    // Front-loading (daily-plan.ts): today's plan says which test words are introduced today.
+    const planned = examKind === 'mix' ? (await ensureDailyPlan(db, kid, t)).plan.langs.find((l) => l.exam?.id === exam!.id)?.exam?.introduce : undefined;
+    const stillNew = new Set(cands.filter((c) => c.isNew).map((c) => c.card.vocabId));
+    const minNew = planned ? planned.filter((id) => stillNew.has(id)).length : examIntroPace(stillNew.size, examDaysLeft!);
     const picked =
       examKind === 'mix'
         ? pickExamWords(cands, Math.max(examWordsPerRound(examDaysLeft!, n), minNew), n, minNew)
@@ -1876,18 +1879,83 @@ export const kidLanguages = async (db: D1Database, kid: Kid, t = now()): Promise
   return [...byLang.values()];
 };
 
-/** "Heute zu tun" (see plan.ts) plus the upcoming exams. `oral`: speech recognition is available. */
-export const kidTodos = async (db: D1Database, kid: Kid, t = now(), opts: { oral?: boolean } = {}) => {
-  const [langs, exams, today] = await Promise.all([kidLanguages(db, kid, t), kidExams(db, kid, { t }), roundsToday(db, kid.id, t)]);
-  const examInputs: TodoExamInput[] = exams.map((e) => ({
-    id: e.exam.id,
-    name: e.exam.name,
-    date: e.exam.date,
-    daysLeft: e.daysLeft,
-    langs: [...new Set(e.lists.map((l) => l.foreign_lang))],
+/** Inputs of the day plan: languages with their new words, upcoming tests with their words not introduced yet. */
+const planInputs = async (db: D1Database, kid: Kid, t: number) => {
+  const [langs, exams, { rows, stateOf }] = await Promise.all([kidLanguages(db, kid, t), kidExams(db, kid, { t }), loadKidCards(db, kid, { activeOnly: true, t })]);
+  const seen = (id: string) => !!(stateOf(id, 'to_foreign') || stateOf(id, 'to_native'));
+  const examInputs: PlanExamInput[] = await Promise.all(
+    exams.map(async (e) => {
+      const ids = new Set<string>();
+      const unintroduced: { lang: string; vocabId: string }[] = [];
+      for (const r of await loadExamRows(db, e.exam.id))
+        if (!ids.has(r.vocab_id)) {
+          ids.add(r.vocab_id);
+          if (!seen(r.vocab_id)) unintroduced.push({ lang: r.foreign_lang, vocabId: r.vocab_id });
+        }
+      return { id: e.exam.id, name: e.exam.name, date: e.exam.date, daysLeft: e.daysLeft, langs: [...new Set(e.lists.map((l) => l.foreign_lang))], unintroduced };
+    }),
+  );
+  const examWordIds = new Set(examInputs.flatMap((e) => e.unintroduced.map((u) => u.vocabId)));
+  const planLangs: PlanLangInput[] = langs.map((l) => ({
+    ...l,
+    freshWords: [...new Set(rows.filter((r) => r.foreign_lang === l.lang && !seen(r.vocab_id) && !examWordIds.has(r.vocab_id)).map((r) => r.vocab_id))],
   }));
-  const items = buildTodos({ langs, exams: examInputs, done: today.done, sessionSize: kid.session_size, t, oral: opts.oral });
-  return { items, allDone: items.length > 0 && items.every((i) => i.done), exams, langs, roundsToday: today.total };
+  return { langs, exams, planLangs, examInputs };
+};
+
+/**
+ * Today's plan (daily-plan.ts): read from daily_plans; built and stored if
+ * missing, from an older version or stale (lists, languages or tests changed).
+ * Idempotent: the cron trigger and the app use the same function.
+ */
+export const ensureDailyPlan = async (db: D1Database, kid: Kid, t = now()) => {
+  const date = berlinDate(t);
+  const inputs = await planInputs(db, kid, t);
+  const sig = planSig(inputs.planLangs, inputs.examInputs);
+  const row = await db.prepare('SELECT plan FROM daily_plans WHERE kid_id = ? AND date = ?').bind(kid.id, date).first<{ plan: string }>();
+  let plan: DayPlan | null = null;
+  try {
+    plan = row ? (JSON.parse(row.plan) as DayPlan) : null;
+  } catch {
+    plan = null;
+  }
+  if (!plan || plan.version !== PLAN_VERSION || plan.sig !== sig) {
+    plan = buildDayPlan({ date, t, sessionSize: kid.session_size, langs: inputs.planLangs, exams: inputs.examInputs });
+    await db
+      .prepare(
+        `INSERT INTO daily_plans (kid_id, date, plan, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(kid_id, date) DO UPDATE SET plan = excluded.plan, created_at = excluded.created_at`,
+      )
+      .bind(kid.id, date, JSON.stringify(plan), t)
+      .run();
+  }
+  return { plan, ...inputs };
+};
+
+/** Cron trigger (src/worker.ts): plans the day of every kid. Returns how many. */
+export const planAllKids = async (db: D1Database, t = now()) => {
+  const kids = (await db.prepare(`SELECT ${KID_COLS} FROM kids`).all<Kid>()).results;
+  let n = 0;
+  for (const kid of kids)
+    try {
+      await ensureDailyPlan(db, kid, t);
+      n++;
+    } catch (e) {
+      console.error('daily plan failed', kid.id, e);
+    }
+  return n;
+};
+
+/** "Heute zu tun" from today's plan, plus the upcoming exams. `oral`: speech recognition is available. */
+export const kidTodos = async (db: D1Database, kid: Kid, t = now(), opts: { oral?: boolean } = {}) => {
+  const [{ plan, exams, langs }, today] = await Promise.all([ensureDailyPlan(db, kid, t), roundsToday(db, kid.id, t)]);
+  const items = plan.todos
+    .filter((i) => opts.oral !== false || i.style === 'written')
+    .map((i) => ({ ...i, done: today.done.has(i.key) || i.examKind === 'warmup' }))
+    .map((it, i) => ({ it, i }))
+    .sort((a, b) => Number(a.it.done) - Number(b.it.done) || a.i - b.i)
+    .map((x) => x.it);
+  return { items, allDone: items.length > 0 && items.every((i) => i.done), exams, langs, plan, roundsToday: today.total };
 };
 
 /** The last `days` German calendar days (today first): rounds and answers per day, for parents and MCP. */

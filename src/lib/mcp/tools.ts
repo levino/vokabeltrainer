@@ -486,6 +486,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         'Details:',
         `Heute: ${p.reviewsToday} Abfragen, davon ${p.correctToday} gewusst`,
         `Heute zu tun: ${todos.items.filter((i) => i.done).length} von ${todos.items.length} erledigt${todos.items.length ? ` (${todos.items.map((i) => `${i.done ? '✅' : '⬜'} ${i.title}${i.tag ? ` – ${i.tag}` : ''}${i.examKind && i.hint ? ` (${i.hint})` : ''}`).join('; ')})` : ''}`,
+        `Tagesplan: ${todos.plan.langs.map((l) => `${languageName(l.lang)}: ${l.newWords.length} neue Wörter${l.exam ? `, Test am ${dateLabel(l.exam.date)}: heute ${l.exam.introduce.length} Testwörter einführen (noch ${l.exam.stillNew} nie geübt; alle spätestens 3 Tage vorher)` : ''}`).join(' · ') || '–'}`,
         'So wird geübt: schriftlich nur Deutsch → Fremdsprache (auf Papier, nur richtig, wenn es genau so dasteht), mündlich 70 % Deutsch → Fremdsprache und 30 % Hören → Deutsch; ein neues Wort wird erst einmal gezeigt, vorgelesen und abgeschrieben (ohne Bewertung), dann abgefragt.',
         `Letzte 7 Tage: ${days.map((d) => `${weekdayOf(d.date).slice(0, 2)} ${shortDate(d.date)} ${d.rounds} Runden/${d.answers} Antworten`).join(' · ')}`,
         ...(await gamificationLines(db, kid)),
