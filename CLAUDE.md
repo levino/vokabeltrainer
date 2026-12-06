@@ -6,3 +6,7 @@
 - Mit Levin Deutsch sprechen; URLs, die er öffnen soll, direkt im Chat nennen.
 - Direkt auf `main` pushen ist erlaubt und gewünscht.
 - Im UI immer „üben“, nie „Pauken“.
+- Tempo vor Vollständigkeit: Agents lassen vor dem Merge nicht alle Tests
+  laufen (keine e2e-/Playwright-Läufe parallel in vielen Agents). Erst mergen,
+  danach Tests fixen. Vor dem Merge reichen `astro check` und `build`;
+  Migrationen, die echte Daten berühren, kurz gegen ein Prod-Backup prüfen.
