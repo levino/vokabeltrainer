@@ -3,144 +3,140 @@
 Vokabeltrainer für die Kinder, gebaut fürs Tablet. Ein Elternteil meldet sich einmal über
 `id.fws-maschsee-test.de` (Zitadel der Freien Waldorfschule Hannover-Maschsee) an, danach tippen die Kinder ihr Profil an und lernen:
 
-Vor jeder Runde wählt das Kind, **wie** es übt (auf der Kinderseite zwei Knöpfe, sonst eine
-Auswahlseite):
+Abgefragt wird **immer Deutsch → Fremdsprache** (wie im Schultest; ältere Stände der Gegenrichtung
+werden ignoriert, Verben üben bleibt, wie es ist). Es gibt drei Übungsarten:
 
-**✏️ Schriftlich**
-1. Das Wort erscheint (🔊 liest es vor, neue Fremdwörter einmal automatisch).
-2. Das Kind schreibt die Lösung auf einen Zettel, tippt **Aufdecken** und bewertet ehrlich:
-   nur noch ❌ **Falsch** · ✅ **Richtig** (kein „Fast“ mehr; `again` / `good` im Lernplan). Beim
-   Aufdecken steht die Regel dabei: „Nur richtig, wenn es genau so dasteht – mit Artikel und Akzenten.“
+**🧩 Neue Wörter (Multiple Choice)**
+1. Ein neues Wort kommt zuerst als **Kennenlernen** (deutsches Wort, Fremdwort, vorgelesen; ohne
+   Bewertung, keine Aufgabe).
+2. Ein paar Karten später: das deutsche Wort und **vier Knöpfe** in der Fremdsprache, einer richtig.
+   Nach **zwei richtigen MC-Antworten in Folge** gilt das Wort als **bekannt** (`MC_TO_GRADUATE`) und
+   wird ab dann frei abgefragt – mündlich und im schriftlichen Test.
 
-**🎤 Mündlich**
+**🎤 Mündlich** (nur bekannte Wörter, Spracherkennung prüft)
 1. Vor der ersten Karte tippt das Kind **„Los geht's“** – dieser Tipp öffnet das Mikrofon (iPad-Safari
    braucht dafür eine Berührung). Der Mikrofon-Stream bleibt für die Runde offen; bei jeder neuen Karte
    hört die App sofort zu (roter Punkt, Pegel), das Kind sagt die Lösung und tippt **✅ Prüfen**
    (behalten wird ab kurz vor dem ersten Laut, höchstens 9 s).
 2. Die Aufnahme geht als 16-kHz-WAV an den Server, der sie an **Azure AI Speech** weiterreicht. Zwei
-   Anfragen laufen parallel: eine reine Erkennung entscheidet, *was* gesagt wurde (dieselbe unscharfe
-   Prüfung wie beim Test, für Gesprochenes etwas strenger: kurze Wörter müssen stimmen), eine
-   **Aussprachebewertung** (Pronunciation Assessment, Referenz = Lösung, Granularität Phonem) sagt,
-   *wie gut*. Getrennt, weil die Referenz die Erkennung verbiegt: ein „the house“ gegen die Referenz
-   „the mouse“ kommt als „the mouse“ (88/100) zurück.
-3. **Richtig und gut ausgesprochen** (Ampel grün oder keine Bewertung, z. B. deutsche Antworten):
-   „✅ Richtig!“ für ≈ 1,5 s, dann kommt die nächste Karte von selbst (leichtes Vibrieren, wo es geht).
-4. **Sonst** wartet die App: ✅ Richtig / ❌ Nicht ganz, was verstanden wurde, die richtige Lösung (bei
-   falscher Antwort vorgelesen) und das **Aussprache-Feld**: Ampel und Punkte gesamt, jedes Wort farbig
-   nach `AccuracyScore` (grün ≥ 80, gelb 60–79, rot < 60; ausgelassene/falsch ausgesprochene Wörter
-   markiert). Dazu ein **Tipp von Claude** (`claude-sonnet-5-5`, ein, zwei konkrete Sätze zu den
-   schwachen Wörtern und Lauten, getrennt nachgeladen). „War doch richtig“ / „War doch falsch“, **Weiter**.
-5. 🗣️ **Nochmal sprechen** (beliebig oft) bewertet nur die Aussprache des Fremdworts und zeigt den
-   Fortschritt („Besser! 72 → 88“); es ändert weder die Bewertung noch den Lernplan und speichert keine
-   Antwort. 🔊 **Anhören** spielt die Lösung. 🤷 **Weiß ich nicht** zeigt die Lösung (zählt als falsch).
-6. Rückfall auf Selbstbewertung: nichts verstanden → noch mal sagen oder **Selbst prüfen**; Mikrofon
-   verweigert/nicht vorhanden, Dienst gestört oder nicht eingerichtet → für den Rest der Runde
-   Aufdecken + ❌/✅ mit Hinweis. Sprachen ohne Azure-Stimme (Latein) prüft das Kind immer selbst.
-7. **Mikrofon freigeben:** Am Rundenende, beim Verlassen der Seite (auch per Seitenwechsel in der App),
-   bei `pagehide`/`beforeunload` und sobald die Seite verdeckt wird (App-Wechsel, Bildschirm aus)
-   werden alle Spuren gestoppt und der AudioContext geschlossen – die „Mikrofon an“-Anzeige verschwindet.
-   Zurück auf der Seite hört die App erst nach einem Tipp („🎤 Zuhören“) wieder zu. Schriftlich und beim
-   Foto-Test wird das Mikrofon nie geöffnet (`src/scripts/recorder.ts`, Debug-Hook `window.__vtMic()`).
+   Anfragen laufen parallel: eine reine Erkennung entscheidet, *was* gesagt wurde (dieselben Regeln wie
+   beim Test, s. „Bewertung“), eine **Aussprachebewertung** (Pronunciation Assessment, Referenz =
+   Lösung, Granularität Phonem) sagt, *wie gut*. Getrennt, weil die Referenz die Erkennung verbiegt.
+3. **Richtig und gut ausgesprochen**: „✅ Richtig!“ für ≈ 1,5 s, dann kommt die nächste Karte von selbst.
+4. **Sonst** wartet die App: ✅ Richtig / 🤏 Fast richtig (mit Hinweis) / ❌ Nicht ganz, was verstanden
+   wurde, die Lösung und das **Aussprache-Feld** (Ampel, Wörter farbig nach `AccuracyScore`) plus ein
+   **Tipp von Claude**. „War doch richtig“ / „War doch falsch“ korrigiert einen Hörfehler, **Weiter**.
+5. 🗣️ **Nochmal sprechen** bewertet nur die Aussprache (kein Einfluss auf den Lernplan). 🤷 **Weiß ich
+   nicht** zeigt die Lösung (zählt als falsch).
+6. **Kein Selbstprüfen mehr:** nichts verstanden → noch mal sagen oder **Überspringen** (das Wort zählt
+   nicht). Mikrofon verweigert/nicht vorhanden oder Dienst nicht eingerichtet → die Runde wird mit einer
+   Anleitung („So erlaubst du das Mikrofon“) gesperrt, die Aufgabe bleibt offen – nie wird eine
+   mündliche Runde stillschweigend als etwas anderes gebucht. Sprachen ohne Spracherkennung (Latein)
+   haben keine mündliche Aufgabe. Auf der Startseite prüft die App vorab (Permissions-API,
+   `src/scripts/devices.ts`) und graut die Aufgabe mit Hinweis aus.
+7. **Mikrofon freigeben:** am Rundenende, beim Verlassen der Seite, bei `pagehide`/`beforeunload` und
+   wenn die Seite verdeckt wird; zurück auf der Seite hört die App erst nach einem Tipp wieder zu
+   (`src/scripts/recorder.ts`, Debug-Hook `window.__vtMic()`).
 
-Jede Antwort speichert, **wie** sie gegeben wurde (`reviews.style`: `written`, `oral`, `photo`) – für
-„Beide Modi“ und „Aussprache-Profi“.
+**✏️ Schriftlicher Test** (Standard, siehe unten): 10 bekannte Wörter auf einem Bildschirm, auf Papier
+schreiben, **ein Foto**, die App bewertet.
 
-**Eine Runde ist begrenzt durch Aufwand, nicht durch Erfolg:** Sie hat feste Aufgaben (Standard 10,
-wählbar 10 / 15 / 20, höchstens 20) und dauert höchstens etwa 6 Minuten (danach endet sie nach der
-aktuellen Karte). Jede Antwort, richtig oder falsch, verbraucht eine Aufgabe; der Fortschrittsbalken
-zeigt „Aufgaben geschafft / Aufgaben“; die Aufgaben sind immer verschiedene Karten. Danach kommt
-**„Zum Schluss nochmal“**: die falsch beantworteten Wörter je genau **einmal** (höchstens 5, die
-zuletzt falschen; ist die Zeit schon um, höchstens 3), egal ob richtig oder falsch – keine Schleife.
-Richtig heißt es „Jetzt sitzt es! 🎉“, der Balken zeigt „Nochmal: 2/3“, der Schluss „3 Wörter beim
-zweiten Versuch richtig“. Gewertet wird nur die erste Antwort (FSRS macht das Wort bald wieder fällig),
-die Wiederholung am Ende zählt nur als Übung.
-Auch wer viel falsch hatte, bekommt ein „Geschafft!“. Begründung und Quellen: `src/lib/packages.ts`. Ältere gespeicherte
-Bewertungen „fast“ (`hard`) bleiben gültig; die Lernverfahren kennen sie weiterhin.
+Jede Antwort speichert, **wie** sie gegeben wurde (`reviews.style`: `mc`, `oral`, `photo`; `written`
+nur bei älteren, selbst bewerteten Antworten).
 
-## Heute zu tun, Pakete und Extra-Runden
+**Eine Runde ist begrenzt durch Aufwand, nicht durch Erfolg:** feste Aufgaben (Standard 10, wählbar
+10 / 15 / 20) und höchstens etwa 6 Minuten **sichtbare** Zeit (ist die Seite verdeckt, läuft die Uhr
+nicht). Kennenlern-Karten sind keine Aufgaben. Danach **„Zum Schluss nochmal“**: die falsch
+beantworteten Wörter je genau einmal (höchstens 5), nur als Übung. Eine Runde **zählt** (Aufgabe
+abgehakt, Punkte) erst, wenn mindestens **die Hälfte der Aufgaben** beantwortet ist
+(`MIN_ANSWERED_SHARE`); sonst bleibt die Aufgabe offen. Eine offline gespielte Runde zählt für den
+Tag, an dem sie gespielt wurde (`startedAt` + Dauer, auf Plausibilität geprüft: höchstens 7 Tage alt,
+höchstens 2 Stunden lang; `roundFinishedAt` in `src/lib/gamification/store.ts`).
 
-Die Startseite des Kindes zeigt oben groß **„Heute zu tun“**: jede zugewiesene Sprache in **beiden
-Arten**, z. B. „Französisch mündlich“, „Französisch schriftlich“, „Englisch mündlich“, „Englisch
-schriftlich“ (mehrere Listen einer Sprache zählen einmal; ohne Spracherkennung nur schriftlich). Jeder
-Eintrag ist ein Knopf, der die passende Runde startet (`/k/<kind>/lernen?lang=fr&modus=muendlich&n=…`).
-Abgehakt ✅ (mit kleiner Animation) wird er, sobald heute eine Runde in dieser Sprache und Art fertig
-wurde: Die Lernseite meldet das Rundenende über `POST /api/rounds` (Tabelle `rounds` mit `lang`,
-`style`, `list_id`, `exam_id`; die Runden-ID kommt aus der Seite, Wiederholungen sind harmlos).
-Steht für die Sprache ein Vokabeltest an, mischen ihre Runden Testwörter und übrigen Wortschatz
-(**Testmischung**, siehe Vokabeltests) und sind markiert („Test am Freitag!“, „5 Testwörter + 5 aus
-deinem Wortschatz“). Hinweise wie „Seit 5 Tagen nicht geübt – heute wieder
-dran?“ kommen dazu. Nichts türmt sich auf: Nach einem ausgelassenen Tag stehen einfach wieder die
-heutigen Aufgaben da, nie „du schuldest 80 Karten“ (FSRS kümmert sich um das Fällige). Der Tag ist damit gedeckelt: jede Aufgabe ist genau eine Runde (≤ 10 Aufgaben bzw. ~6 Minuten).
-Für Punkte und Abzeichen gilt ein Tag als geschafft, wenn alle Aufgaben erledigt sind (Tagesziel „x von y Aufgaben“;
-`daily_goal` in Karten zählt nur, solange ein Kind keine Listen hat). Logik: `src/lib/plan.ts`,
-`kidTodos` in `src/lib/db.ts`.
+**Punkte** gibt es nur für Antworten, die die App geprüft hat (MC, Spracherkennung, Foto):
+richtig 10, fast richtig 5, falsch 2. Ältere selbst bewertete Antworten (`style = 'written'`) bringen
+unabhängig von der Bewertung 2 Punkte (Trigger `reviews_points`, `migrations/0021_day_snapshots.sql`).
 
-Daneben stellt sich das Kind frei ein **Paket** zusammen: Sprache, Liste, Richtung, schriftlich oder
-mündlich und 10 / 15 / 20 Aufgaben (ältere Links mit 50 oder `all` werden zu 20). URL:
-`/k/<kind>/lernen?n=20&list=…|lang=…|tag=…|exam=…&modus=schriftlich|muendlich&richtung=gemischt|hin|zurueck`.
-Eine Runde hat immer **eine Sprache** (ohne Angabe die mit den meisten fälligen Karten); Listen
-derselben Sprache werden gemischt. Gefüllt wird (`src/lib/packages.ts`):
+## Bewertung: richtig, fast richtig, falsch
 
-1. fällige Karten (die am längsten überfälligen zuerst),
-2. neue Wörter **reihum aus den Listen** der Sprache (die zuletzt zugewiesene Liste zuerst, dann im
-   Wechsel – eine neue Unit wartet nicht, bis eine große ältere Liste durch ist), gezählt in **Wörtern** (nicht Karten). **Kein Tageslimit** – begrenzt ist nur die
-   Runde („Lerneinheit“): höchstens **3 brandneue Wörter pro Runde** (`NEW_WORDS_PER_ROUND`), in einer
-   Runde, die das Kind selbst anfordert („Weiter üben“, „Englisch üben“), höchstens 4. Ein neues Wort
-   kostet zwei Aufgaben (Kennenlernen + Abfrage). In den **3 Tagen vor einem Test** der Sprache kommen
-   keine neuen Wörter aus dem Wortschatz dazu; Testwörter plant die Testmischung (s. u.). Die alte
-   Kind-Einstellung `daily_new_limit` wird nicht mehr verwendet,
-3. freie Plätze: eine **gewichtete Zufallsauswahl** aus den übrigen (nicht fälligen) Wörtern
-   (`restWeight`/`weightedOrder`): wacklige Wörter (zuletzt falsch, Multiple Choice, geringe
-   FSRS-Stabilität) und lange nicht gesehene kommen öfter dran; **Wörter von heute nur, wenn sonst
-   nichts mehr da ist**. Jedes Wort kommt pro Runde höchstens einmal dran. Reicht das nicht, füllen
-   **weitere neue Wörter** die Runde (außer kurz vor einem Test); ist die Liste erschöpft, endet die
-   Runde früher. Der Zufall ist je Kind und Zeitpunkt geseedet (Tests deterministisch).
+Eine Regel für gesprochene und geschriebene Antworten (`src/lib/match.ts`, angelehnt an phase6,
+Duolingo und Quizlet):
 
-**Eine Regel für Antworten** (`recordReview` in `src/lib/db.ts`): Jede bewertete erste Antwort eines
-Worts in einer Runde zählt – fällig oder nicht. Sie ist eine FSRS-Wiederholung mit der echten
-verstrichenen Zeit (eine verfrühte Wiederholung lässt die Stabilität nur wenig wachsen, eine am
-selben Tag gar nicht). Am Tag, an dem ein Wort kennengelernt wird, ist die Antwort nur ein
-**Lernschritt**: das Wort ist morgen fällig, die erste echte FSRS-Wiederholung kommt an einem späteren
-Tag. Damit rutscht ein gerade geübtes Wort nach hinten, und die nächste Runde bringt andere Wörter.
-Wiederholungen „Zum Schluss nochmal“ und Kennenlernkarten werden als `practice` geloggt und setzen nur
-`card_state.last_seen_at`. Die Spalte `reviews.mode` bleibt als Verlauf (`extra` von älteren Clients
-wird wie `learn` behandelt). Für Testwörter gelten dieselben Auswahlregeln (`pickExamWords`).
+- **richtig** – genau so (Groß-/Kleinschreibung und Satzzeichen egal).
+- **fast richtig** – ein kleiner Tippfehler (bis 3 Buchstaben keiner, bis 7 einer, sonst zwei), fehlende
+  oder falsche Akzente, oder der Artikel fehlt. Die richtige Schreibweise und der Grund werden
+  gezeigt; für FSRS ist es **„Hard“**, für die Stufen zählt es als richtig.
+- **falsch** – ein **falscher Artikel** („le maison“), ein **anderes echtes Wort** („mouse“ statt
+  „house“: die Foto-Lesung meldet `real_word`, andere Wörter des Tests zählen auch als echte Wörter;
+  gesprochen gibt es nur bei Wörtern ab 10 Buchstaben einen Buchstaben Spielraum), alles andere.
+- Englische Artikel und „to“ sind optional. Vokabeln, die nur aus einem Artikel oder Funktionswort
+  bestehen („à“, „le“, „the“), werden wörtlich verglichen.
+- Trennzeichen in der Lösung: `;` und `/` trennen **Alternativen** (eine genügt), `,` trennt **Teile, die
+  alle verlangt sind** („to go, went, gone“ – in beliebiger Reihenfolge).
 
-**Englisch und Französisch sind getrennte Welten:** alles (neue Wörter, Grenzen, Testplanung,
-Auswahl) wird je Sprache berechnet; was in einer Sprache passiert, ändert nichts an der anderen.
+## Heute zu tun, Runden und Tagesplan
 
-Auf der Startseite gibt es je Sprache eine Abkürzung **„Englisch üben“** (10 Aufgaben); am Ende jeder
-Runde **„Weiter üben (10 mehr)“** und **Anpassen** (10 / 15 / 20). Diese Runden (`mehr=1`) bringen
-fällige, dann neue, dann die gewichtete Auswahl – andere als heute schon geübt, wo möglich.
-Ein Paket hat nie mehr Karten als die Runde Aufgaben. Auch Test- und Extra-Runden sind gedeckelt; „bis alles sitzt“-Schleifen gibt es nicht mehr.
+Die Startseite des Kindes zeigt oben groß **„Heute zu tun“**, je Sprache **immer dieselben Aufgaben**
+(`src/lib/plan.ts`):
 
-**Tagesplan** (`src/lib/daily-plan.ts`, Tabelle `daily_plans`, `migrations/0016_daily_plans.sql`): Ein
-Cron-Trigger (`0 3 * * *` UTC = 4/5 Uhr in Deutschland, `scheduled()` in `src/worker.ts`) plant für jedes
-Kind den deutschen Kalendertag: die Aufgaben von „Heute zu tun“, je Sprache die neuen Wörter der Aufgaben
-und bei einem anstehenden Test die Testwörter, die heute eingeführt werden (alle spätestens 3 Tage vor dem
-Test, vorne geladen). Die App liest den Plan; fehlt er (neues Kind, Cron ausgefallen) oder haben sich Listen
-oder Tests geändert, baut sie ihn mit derselben Funktion neu (`ensureDailyPlan`, idempotent).
+- ✏️ **ein schriftlicher Test** (ab 5 bekannten Wörtern),
+- 🎤 **eine mündliche Runde** (ab einem bekannten Wort, nur Sprachen mit Spracherkennung),
+- 🧩 **eine Multiple-Choice-Runde**, wenn es neue oder noch unsichere Wörter gibt.
 
-## Test schreiben 📝
+Auch wenn nichts fällig ist, werden die Runden mit bekannten Wörtern aufgefüllt – es gibt kein „fertig
+für heute“. Nichts türmt sich auf: nach einem ausgelassenen Tag stehen einfach wieder die heutigen
+Aufgaben da. Am **Testtag** einer Sprache sind ihre Aufgaben freiwillig. Abgehakt wird eine Aufgabe,
+sobald heute eine zählende Runde in dieser Sprache und Art fertig wurde (`POST /api/rounds`, Tabelle
+`rounds`; der Test bucht sich selbst beim „Fertig“).
 
-Auf der Startseite des Kindes: **Test schreiben** wählt 8 Wörter aus den aktiven Listen (bevorzugt
-schon gelernte, sonst beliebige; Richtung wie zugewiesen, bei „beide“ eine davon) und zeigt sie
-nummeriert. Das Kind schreibt „1. …, 2. …“ auf Papier und fotografiert den Zettel. Das Foto wird im
-Browser auf max. 1600 px verkleinert, an den Server geschickt und **nicht gespeichert**:
-Claude (`claude-sonnet-5-5`, offizielles `@anthropic-ai/sdk`, Structured Outputs, `effort: low`,
-Server-Fallback bei Ablehnung) schreibt nur ab, was dasteht – inkl. Rechtschreibfehlern. Das Modell
-bekommt je Nummer nur die erwartete *Sprache*, nie die Lösung. Bewertet wird in der App mit einer
-unscharfen Prüfung: Artikel und Akzente egal, ein kleiner Tippfehler zählt **richtig**, die richtige
-Schreibweise wird aber angezeigt; sonst falsch (nur noch richtig/falsch).
-Das Kind sieht pro Nummer, was gelesen wurde, die Lösung und die Bewertung und kann jede korrigieren
-(„war doch richtig“ / „doch falsch“), dann **Fertig** → „6 von 8 richtig“. Klappt das Lesen nicht:
-neues Foto oder **selbst korrigieren** (Lösungen aufdecken, ❌ ✅).
+Runden (`src/lib/packages.ts`, `buildPackage` in `src/lib/db.ts`) haben immer **eine Sprache**:
 
-Jede Antwort geht als Abfrage mit `mode = 'test'` in den Lernplan (wie beim Lernen, also mit
-Wirkung auf die Wiederholungstermine – eine aufgeschriebene Antwort ohne Hilfe ist ein mindestens so
-guter Beleg wie eine Lernkarte), bleibt in `reviews` aber vom Lernen unterscheidbar. Tests liegen in
-D1 (`tests`, `migrations/0002_tests.sql`); Eltern sehen sie auf der Kind-Seite, Claude im Tool
-`kid_progress`. Pro Test werden höchstens 5 Fotos gelesen (je ca. 1 Cent).
+- **Multiple Choice:** die heute geplanten Testwörter, dann neue Wörter (höchstens
+  `NEW_WORDS_PER_ROUND` = 5 je Runde, reihum aus den Listen, die zuletzt zugewiesene zuerst), Wörter in
+  der MC-Phase, aufgefüllt mit bekannten Wörtern (als Übung, ohne Wirkung auf FSRS).
+- **Mündlich / Test:** bekannte Wörter – fällige zuerst, dann eine gewichtete Zufallsauswahl (wacklige
+  und lange nicht gesehene öfter, Wörter von heute zuletzt); jedes Wort höchstens einmal.
+- **Vor einem Test** (7 Tage) dominieren die Testwörter die Runden, bis sie sitzen; die Wörter aller
+  anstehenden Tests einer Sprache werden gemischt (s. Vokabeltests).
+
+Daneben gibt es je Sprache eine Abkürzung „Englisch üben“, am Rundenende „Weiter üben“ und unten
+„stell dir selbst eine Runde zusammen“ (Sprache, Liste, Art, 10 / 15 / 20). URL:
+`/k/<kind>/lernen?modus=mc|muendlich&n=…&list=…|lang=…|tag=…`; `modus=schriftlich` führt zum Test.
+
+**Eine Regel für Antworten** (`recordReview`): jede bewertete erste Antwort eines Worts in einer Runde
+ist eine FSRS-Wiederholung mit der echten verstrichenen Zeit; am Kennenlern-Tag nur ein Lernschritt.
+MC-Antworten auf schon bekannte Wörter und „Zum Schluss nochmal“ sind Übung (`practice`).
+
+**Englisch und Französisch sind getrennte Welten:** alles wird je Sprache berechnet.
+
+**Tagessnapshot** (`src/lib/daily-plan.ts`, Tabelle `daily_plans`, Migrationen `0016` und `0021`): Für
+jedes Kind und jeden deutschen Kalendertag wird der Tag einmal festgehalten – nachts vom Cron-Trigger
+(`0 3 * * *` UTC, `scheduled()` in `src/worker.ts`), sonst beim ersten Aufruf. Er enthält die
+Pflicht-Aufgaben (`required`), die Testbezüge und die für den Tag geplanten Wörter (Inhalte kopiert –
+später gelöschte Listen ändern die Geschichte nicht). Fertige Runden werden eingetragen (`done`).
+**Woche, Tagesziel und Serie lesen nur diese festen Einträge.** Wird im Lauf des Tages eine Liste,
+Sprache oder ein Test hinzugefügt, hängt ein Hook die neuen Aufgaben an (`extendTodaysPlan`); nichts
+wird entfernt, vergangene Tage bleiben unverändert. Alle Tagesgrenzen sind deutsche Kalendertage
+(`berlinDate`), auch in `kidProgress`, Statistik und Lernplan.
+
+## Schriftlicher Test ✏️
+
+„Heute zu tun“ → **schriftlicher Test** (`/k/<kind>/test?lang=…`) wählt **10 bekannte Wörter** der
+Sprache (mindestens 5, sonst gibt es heute keinen Test; ein angefangener Test der letzten Stunden wird
+fortgesetzt) und zeigt sie nummeriert auf **einem Bildschirm**. Das Kind schreibt „1. …, 2. …“ auf
+Papier und macht **ein Foto**. Ohne Kamera (verweigert oder kein Gerät) ist der Test mit einer
+Anleitung zum Erlauben gesperrt; die Aufgabe bleibt offen. Das Foto wird im Browser auf max. 1600 px
+verkleinert, an den Server geschickt und **nicht gespeichert**: Claude (`claude-sonnet-5-5`,
+Structured Outputs) schreibt nur ab, was dasteht – inkl. Rechtschreibfehlern – und sagt, ob es ein
+echtes Wort ist; das Modell bekommt je Nummer nur die erwartete *Sprache*, nie die Lösung. Die App
+bewertet nach den Regeln oben: **richtig**, **fast richtig** (Korrektur und Grund werden gezeigt, FSRS
+„Hard“) oder **falsch** (FSRS „Again“). **Keine Selbstkorrektur** – ist etwas falsch gelesen, macht das
+Kind ein neues Foto (höchstens 5 je Test). **Fertig** → „7 von 10 richtig“; danach gibt es eine kurze
+**Multiple-Choice-Runde der falschen Wörter** (nur Übung, ohne Wirkung auf FSRS und ohne Abhaken).
+Der Test zählt als Aufgabe, wenn mindestens die Hälfte beantwortet ist.
+
+Jede Antwort geht als Abfrage mit `mode = 'test'`, `style = 'photo'` in den Lernplan. Tests liegen in
+D1 (`tests`); Eltern sehen sie auf der Kind-Seite, Claude im Tool `kid_progress`.
 
 Secret: `wrangler secret put ANTHROPIC_API_KEY`. Lokal liest mit `TRANSCRIBE_STUB=1` in `.dev.vars`
 ein Platzhalter „die Lösungen mit einem Tippfehler“ (nur auf localhost wirksam); für echtes Lesen
@@ -210,7 +206,7 @@ falsch/schwach, je ≈ 0,002 $. R2 und Queues liegen im kostenlosen Rahmen.
 
 ## Problem melden ⚑
 
-Auf der Lernkarte (auch nach dem Aufdecken bzw. nach der Bewertung) gibt es oben rechts einen kleinen
+Auf der Lernkarte (auch nach der Bewertung) gibt es oben rechts einen kleinen
 Knopf **„⚑ Problem melden“**. Er öffnet „Was ist los?“: Schnellauswahl (Wort falsch vorgelesen ·
 Antwort falsch bewertet · Vokabel oder Übersetzung falsch · Mikrofon/Technik · Sonstiges), ein großes
 Mikrofon für eine kurze Sprachnachricht (bis 30 s; das Mikrofon wird beim Schließen freigegeben), ein
@@ -247,47 +243,15 @@ späteren Tag richtig), *Sitzt* (zuletzt richtig, an mindestens zwei späteren T
 richtige Multiple-Choice-Antwort zählt dafür nicht. Gespeichert in `card_state.good_days` /
 `last_good_day` (Migration `0018`). Dieselben Stufen zeigen Kind, Eltern-Seite, Test-Ampel und
 `kid_progress`. Pro Kind gibt es ein Limit für neue Wörter pro Tag und Karten pro Runde.
-## Abfragerichtung
+## Multiple Choice und Ablenker 🔘
 
-Vor dem Start wählt das Kind die Richtung: **Gemischt** (Standard), **Deutsch → Französisch** oder
-**Französisch → Deutsch** – nur was die Listen der Runde erlauben; die Wahl wird beim Kind gespeichert
-(`kids.practice_direction`) und gilt dann genau so. „Gemischt“ ist hauptsächlich produktiv
-(`src/lib/directions.ts`):
+Neue Wörter werden erst **erkannt**, dann **erinnert**: Kennenlernen, dann Multiple Choice (das
+deutsche Wort, vier Antworten in der Fremdsprache); nach zwei richtigen MC-Antworten in Folge wird das
+Wort frei abgefragt (mündlich, im Test). Erkennen ist leichter als Erinnern; Auswählen unter
+plausiblen Ablenkern ist schon Abrufübung (Little, Bjork et al. 2012), das freie Erinnern bleibt die
+„wünschenswerte Erschwernis“ (Bjork 1994). Für FSRS: richtig im MC = „hard“, falsch = „again“
+(`style = 'mc'`); MC auf schon bekannte Wörter (Auffüllen, Übung nach dem Test) ändert nichts.
 
-| Runde | Deutsch → Fremdsprache | Fremdsprache → Deutsch |
-|---|---|---|
-| schriftlich (Papier) | 100 % | – |
-| mündlich | 70 % | 30 % Hören → Deutsch (das Wort wird vorgelesen, der Text erst beim Aufdecken gezeigt) |
-| zusammen | etwa 85 % | etwa 15 % |
-
-- Die Quote gilt **bei der Auswahl**, nicht nur bei der Reihenfolge: rezeptive Karten, die über die
-  Quote hinaus fällig sind, warten (`pickByShare`, `receptiveSlots`). Produzieren ist schwerer, passt
-  zum Schultest und baut rezeptives Wissen großteils mit auf (Schneider, Healy & Bourne 2002; Webb 2009);
-  schriftlich übt es zugleich die Rechtschreibung.
-- Ein **neues Wort** kommt zuerst einmal als **Kennenlernen**: Fremdwort mit Bedeutung sehen, hören,
-  einmal abschreiben bzw. nachsprechen, **ohne Bewertung** (nichts wird gespeichert, es zählt nur als
-  Aufgabe). Mindestens `INTRO_GAP` = 3 Karten später wird es produktiv abgefragt – das ist die erste
-  echte FSRS-Antwort (Testeffekt: Roediger & Karpicke 2006).
-- Testwörter werden in der Testrichtung gefragt.
-
-### Erst erkennen, dann erinnern: Multiple Choice 🔘
-
-Nach dem Kennenlernen wird ein neues Wort zuerst als **Multiple Choice** gefragt: das Wort und vier
-große Knöpfe, einer davon richtig (richtig wird grün, eine falsche Wahl rot; in mündlichen Runden
-kann jede Antwort per 🔊 vorgelesen werden). Erst wenn ein Wort **pro Richtung zweimal hintereinander**
-im Multiple Choice richtig war (`MC_TO_GRADUATE`), wird es frei abgefragt (Papier bzw. sprechen). Eine
-falsche MC-Antwort setzt die Serie zurück; Wiederholungen „Zum Schluss nochmal“ zählen nicht mit, und
-jede freie Antwort (auch ältere) bedeutet: frei abfragen (`mcCards` in `src/lib/db.ts`). Probetests
-vor einem Test sind immer frei.
-
-- **Warum:** Erkennen ist leichter als Erinnern. Gestufte Schwierigkeit hält die ersten Abrufe
-  erfolgreich, statt ein einmal gesehenes Wort gleich auf leerem Papier zu verlangen; Auswählen unter
-  plausiblen Ablenkern ist trotzdem schon Abrufübung (Little, Bjork et al. 2012). Das freie Erinnern
-  bleibt die „wünschenswerte Erschwernis“ (Bjork 1994), die Wörter wirklich festigt – deshalb ist MC nur
-  der erste Schritt.
-- **Bewertung für FSRS:** richtig im MC = **„hard“** (nur erkannt, nicht erinnert: kurzes Intervall,
-  damit das Wort bald frei gefragt wird), falsch = **„again“**. In der Antworthistorie steht
-  `style = 'mc'`.
 - **Ablenker:** Claude (gleiches Modell wie sonst, `MODEL` in `src/lib/transcribe.ts`) schreibt beim
   Anlegen/Ändern eines Worts 3–5 falsche Antworten je Richtung – gleiche Wortart, ähnlich geschrieben
   oder klingend bzw. aus demselben Thema, nie ein Synonym. Das läuft in derselben Queue wie die
@@ -301,7 +265,7 @@ vor einem Test sind immer frei.
 
 Eltern tragen Tests für ein Kind unter `/eltern/verwalten` oder über Claude ein, Klassentests nur über Claude (`create_exam`: Name, Datum `JJJJ-MM-TT`, Liste und
 Auswahl: ganze Liste, Wörter mit bestimmten **Tags**, einzelne Wörter, Kombinationen inkl.
-`exclude_tags`, optional ein Nummernbereich und die Richtung). Tabellen `exams` und `exam_vocab`
+`exclude_tags`, optional ein Nummernbereich). Tabellen `exams` und `exam_vocab`
 (`migrations/0006_exams.sql`). Ist die Liste eine **Klassenliste**, wird es ein **Klassentest**
 (`exams.class_id`, `migrations/0008_class_exams.sql`): er gilt nur für die Kinder (der Familien der
 Klasse), die **seine Liste zugewiesen** haben (auch pausiert; `examForKidSql` in `src/lib/db.ts`), jedes
@@ -310,12 +274,11 @@ ein einzelnes Kind **ausblenden** (`hide_exam` bzw. Schalter auf der Kind-Seite 
 `/eltern/verwalten/kind/<id>`, Tabelle `exam_hidden`, `migrations/0020_exam_hidden.sql`): dann zählt er für
 dieses Kind nicht für Runden, Tagesplan, „Heute zu tun“ und Startseite. Mit
 `family_only=true` (und `kid`) gilt er nur für ein Kind. Ist der Test vorbei und saß jedes Wort zuletzt,
-gibt es das Abzeichen **Testheld**. Bis zum Testtag steht der Test oben auf der Startseite: Countdown
-(„Test am Freitag – noch 3 Tage“), Wörter, wie viele sicher sitzen, Balken und ein Satz zur
-Bereitschaft (auch nach jeder Test-Runde), dazu **Für den Test üben** (Testmischung, s. u.)
-und **Probetest** (der Foto-Test, nur mit Testwörtern). Ohne Angabe ist die Testrichtung
-**Deutsch → Fremdsprache** (`to_foreign`). Danach verschwindet er für das Kind; Eltern
-und MCP sehen ihn weiter mit dem Stand am Testtag (Antworten bis zum Testtag mittags).
+gibt es das Abzeichen **Testheld**. Bis zum Testtag steht der Test oben auf der Startseite: Countdown, Wörter, wie viele sicher sitzen,
+Balken und ein Satz zur Bereitschaft. Abgefragt wird immer **Deutsch → Fremdsprache**; eigene
+Testrunden oder einen Probetest gibt es nicht mehr – die Testwörter kommen in den normalen Aufgaben
+von „Heute zu tun“. Danach verschwindet der Test für das Kind; Eltern und MCP sehen ihn weiter mit dem
+Stand am Testtag.
 
 - **Bereitschaft** (`examReadiness` in `src/lib/exam.ts`): dieselben Stufen nach Tagen wie oben,
   aus den bewerteten Antworten (keine Wiederholungen innerhalb einer Runde). *Sicher* = zuletzt
@@ -324,27 +287,14 @@ und MCP sehen ihn weiter mit dem Stand am Testtag (Antworten bis zum Testtag mit
   Rückmeldung im Browser nach einer Testrunde rechnet so (`withAnswer`). Daraus „Super vorbereitet!“,
   „Fast geschafft. Bei 5 Wörtern hakt es noch …“ (höchstens ein Viertel offen) oder „4 Wörter sitzen
   noch nicht. Bis Freitag sind es noch 3 Tage – übe am besten jeden Tag eine Runde.“
-- **Testmischung** statt reiner Testrunden (`examWordsPerRound` in `src/lib/exam.ts`,
-  `pickExamWords` in `src/lib/packages.ts`). Testwörter je Runde (von 10, bei anderer Rundengröße
-  anteilig), der Rest ist der übrige Wortschatz – so staut sich nichts an:
-
-  | Tage bis zum Test | Testwörter von 10 |
-  |---|---|
-  | mehr als 7 | 2 |
-  | 4–7 | 5 |
-  | 2–3 | 6 |
-  | 1 (Vortag) | 7; die **schriftliche** Runde ist ein **Probetest auf Papier** mit allen Testwörtern |
-  | Testtag | beide Aufgaben gelten als erledigt; freiwilliges **Aufwärmen** mit allen Testwörtern |
-  | danach | 0 – die Wörter laufen normal über FSRS weiter |
-
-  **Vorziehen:** Alle Testwörter sollen spätestens 3 Tage vor dem Test eingeführt sein
-  (`examIntroPace`): die noch neuen Wörter werden auf die Tage bis dahin verteilt (bei vielen Wörtern
-  kurz vorher entsprechend schneller) und gehen in der Runde vor. Sonst: fällige, dann neue, dann die am
-  längsten nicht geübten; jedes höchstens
-  einmal pro Runde (plus „Zum Schluss nochmal“). Gibt es weniger Testwörter, füllt der Wortschatz auf –
-  eine Runde hat immer volle Größe. Am Testtag zählen die Aufgaben der Sprache auch für Tagesziel und
-  Serie als erledigt (`kidExamDays`). Begründung: Cepeda et al. 2008 (Abstände 20–40 % der Zeit bis zum
-  Test), Kornell 2009 (verteilt statt alles am Vorabend), Testeffekt für den Probetest.
+- **Testwörter in den Runden** (`examWordsPerRound` in `src/lib/exam.ts`): in den 7 Tagen vor dem Test
+  dominieren sie (4–7 Tage vorher 6 von 10, 2–3 Tage 7, Vortag 8; mehr als 7 Tage vorher 2), bis sie
+  sitzen; die Wörter **aller anstehenden Tests einer Sprache** werden gemischt. Am Testtag sind die
+  Aufgaben der Sprache freiwillig.
+- **Rechtzeitig einführen:** noch nie geübte Testwörter werden auf die Tage bis 3 Tage vor dem Test
+  verteilt, höchstens **10 pro Tag** (`examCoverage`), und kommen in der MC-Runde zuerst. Reicht das
+  nicht mehr, warnt die Kind-Seite im Elternbereich (und `kid_progress`). In den 3 Tagen vor einem Test
+  kommen keine anderen neuen Wörter dazu. Begründung: Cepeda et al. 2008, Kornell 2009.
 - **Verdichtete Abstände**: Ein Wort eines anstehenden Tests ist spätestens nach der Hälfte der
   verbleibenden Tage wieder fällig (mindestens 1 Tag): bei 8 Tagen also nach 4, 2, 1, 1 Tagen –
   mehrmals vor dem Test. Das wird beim Lesen des Plans angewandt (`examDueAt`), nicht gespeichert; nach
@@ -361,8 +311,8 @@ Tag-Filter (`?tag=`). Pakete können auf einen Tag beschränkt werden (`?tag=`).
 ## Datenmodell
 
 Familie → Eltern (Zitadel-Accounts), Kinder (ohne eigenen Login), Vokabellisten (mit Sprache, z. B.
-`en`, `fr`, `la`). Eine Liste wird Kindern mit einer Richtung zugewiesen; der Lernstand liegt je
-Kind × Wort × Richtung. Datenbank ist **Cloudflare D1** (SQLite) – relational passt hier besser als KV.
+`en`, `fr`, `la`). Eine Liste wird Kindern zugewiesen; der Lernstand liegt je Kind × Wort × Richtung
+(genutzt wird nur noch Deutsch → Fremdsprache). Datenbank ist **Cloudflare D1** (SQLite) – relational passt hier besser als KV.
 Schema: `migrations/`.
 
 Elternbereich: `/eltern` zeigt Ampel, Lernstand, Listen und Tests (lesend). Unter **`/eltern/verwalten`**
@@ -371,13 +321,13 @@ pflegen Eltern ohne Claude-Abo alles Wichtige im Browser (mobil zuerst, reine HT
 - **Kinder** anlegen (Name, Bild, Farbe), bearbeiten (auch Aufgaben pro Runde, Wochenziel), löschen
   (Bestätigungsseite mit allem, was verloren geht); Kind einer Klasse zuordnen oder herausnehmen
   (optional mit allen Listen der Klasse).
-- **Zuweisungen**: eigene und Klassenlisten einem Kind zuweisen, Richtung ändern, pausieren, entfernen.
+- **Zuweisungen**: eigene und Klassenlisten einem Kind zuweisen, pausieren, entfernen.
 - **Listen und Wörter**: Liste anlegen (Sprache; Klasse oder nur Familie – Standard wie `create_list`),
   umbenennen, löschen (Bestätigung), in eine Klasse verschieben, als eigene Kopie anlegen; Wörter
   einzeln (Fremdwort, Deutsch, Beispiel, Tags) oder viele auf einmal einfügen (ein Paar pro Zeile,
   getrennt durch Tab, `;`, `=` oder ` – `), Wort ändern (inkl. Hinweis, Tags) und löschen (Bestätigung).
 - **Vokabeltests** eintragen (Liste, Datum, ganze Klasse oder ein Kind, Wörter: alle, Tags, Bereich oder
-  angekreuzt; Richtung Standard Deutsch → Fremdsprache), ändern, löschen (Bestätigung).
+  angekreuzt; abgefragt wird Deutsch → Fremdsprache), ändern, löschen (Bestätigung).
 - **Zweites Elternteil** per E-Mail einladen (`/eltern/familie`, wie `invite_parent`).
 
 Nur über Claude (MCP): Wörter aus einem Foto übernehmen, Ablenker für Multiple Choice selbst vorgeben,
