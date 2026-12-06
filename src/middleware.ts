@@ -1,6 +1,7 @@
 import { defineMiddleware } from 'astro:middleware';
 import { readSession } from './lib/auth/session';
-import { db, sessionSecret } from './lib/config';
+import { classSync, db, sessionSecret } from './lib/config';
+import { maybeSyncUserClasses } from './lib/class-sync';
 import { familyOf, getUser } from './lib/db';
 import { inviteTokenFromPath, rememberInvite } from './lib/auth/invite-cookie';
 
@@ -34,6 +35,8 @@ export const onRequest = defineMiddleware(async (ctx, next) => {
   }
   ctx.locals.user = user;
   ctx.locals.family = family;
+  // Classes from Zitadel: at most every ~15 min per user; never throws.
+  await maybeSyncUserClasses(db(), user, classSync());
 
   const res = await next();
   res.headers.set('x-frame-options', 'DENY');

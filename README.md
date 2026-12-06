@@ -301,6 +301,37 @@ Vokabellisten: eine Familie tippt die Unit ab, alle Kinder der Klasse lernen sie
   wer eine Liste angelegt hat („von euch“ nur bei den eigenen). Auf der Listenseite stehen nur die
   eigenen Kinder.
 
+### Klassen aus dem Schul-Login (Zitadel) 🏫
+
+Klassen werden **außerhalb der App in Zitadel** (`id.fws-maschsee-test.de`, Org „FWS Maschsee“)
+verwaltet: jede Schulklasse ist ein Zitadel-Projekt `klasse-<name>` (z. B. `klasse-wiesen`) mit den
+Rollen `mitglied` und `admin`; Eltern bekommen dort eine Berechtigung (User Grant) auf das Projekt.
+Die App spiegelt das (`src/lib/class-sync.ts`, Migration `0012_zitadel_classes.sql`):
+
+- **Wann:** bei jedem Login (`/auth/callback`), sonst höchstens alle ~15 min pro Person bei
+  angemeldeten Anfragen und MCP-Aufrufen (`users.classes_synced_at`), sofort mit dem MCP-Tool
+  `sync_classes`.
+- **Wie:** `POST {OIDC_ISSUER}/management/v1/users/grants/_search` mit der Zitadel-User-ID (= OIDC
+  `sub`), `Authorization: Bearer $ZITADEL_SYNC_TOKEN`, `x-zitadel-orgid: $ZITADEL_ORG_ID`. Es zählen
+  aktive Grants auf Projekten mit dem Präfix `ZITADEL_CLASS_PROJECT_PREFIX` (`klasse-`).
+- **Spiegel:** pro Projekt eine Klasse mit `classes.idp_project_id` (Name aus dem Projektnamen:
+  `klasse-wiesen` → „Klasse Wiesen“; ein Projektname mit Leerzeichen/Großbuchstaben bleibt wie er ist;
+  Umbenennungen werden übernommen). Die Grants jeder Person liegen in `user_class_grants`. Eine Familie
+  ist Mitglied, solange *irgendein* Elternteil einen Grant hat (Admin, wenn eines die Rolle `admin` hat).
+  Fällt der letzte Grant weg, verlässt die Familie die Klasse wie bei `leave_class` (Kinder raus,
+  Klassenlisten nicht mehr zugewiesen, Lernstand bleibt); die Klasse selbst bleibt.
+- **Manuelle Klassen** (`idp_project_id IS NULL`, vor dem Sync angelegt) fasst der Sync nie an.
+- **Fehler:** Ist Zitadel nicht erreichbar, bleibt alles wie es ist (Warnung im Log, der Token wird nie
+  geloggt); der Login wird nie blockiert.
+- **In der App:** Ist der Sync eingerichtet (Secret gesetzt), gibt es kein `create_class`, keine
+  Klassen-Einladungslinks und kein `leave_class`/Umbenennen für synchronisierte Klassen („Klassen werden
+  im Schul-Login (Zitadel) verwaltet.“). Familien-Einladungen bleiben. Welches Kind in welcher Klasse
+  ist, wählen die Eltern weiter mit `add_kid_to_class`. `list_classes` markiert synchronisierte
+  Klassen mit „aus dem Schul-Login (Zitadel)“.
+- **Einrichtung:** Service-User in Zitadel mit `ORG_OWNER_VIEWER` (nur lesend), PAT als Secret:
+  `npx wrangler secret put ZITADEL_SYNC_TOKEN`. Ohne Secret (lokal, Previews) ist der Sync aus und
+  Klassen funktionieren wie oben beschrieben.
+
 ### Einladungslinks
 
 `create_invite` erzeugt `https://…/einladung/<token>`: `kind=family` (die Person wird Elternteil der
@@ -359,7 +390,7 @@ Seiten gelöscht. Nach einem Deploy erscheint oben **„Neue Version – neu lad
 `add_vocab`, `list_vocab`, `update_vocab`, `delete_vocab`, `assign_list`, `pause_list`, `unassign_list`,
 `kid_progress`, `invite_parent`; Klassen: `create_class`, `update_class`, `list_classes`,
 `add_kid_to_class`, `remove_kid_from_class`, `leave_class`, `share_list`, `copy_list`, `create_invite`,
-`list_invites`, `revoke_invite` (`create_list` hat `class`/`family_only`, `overview` zeigt die Klassen).
+`list_invites`, `revoke_invite`, `sync_classes` (`create_list` hat `class`/`family_only`, `overview` zeigt die Klassen).
 Löschende Tools liefern ohne `confirm=true` nur eine Vorschau.
 
 ## Betrieb

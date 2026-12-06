@@ -33,7 +33,12 @@
     "AZURE_SPEECH_REGION": "germanywestcentral",
     // "Problem melden": these users see the reports of all families via MCP
     // (list_problem_reports all=true). Comma-separated.
-    "REPORT_ADMIN_EMAILS": "post@levinkeller.de"
+    "REPORT_ADMIN_EMAILS": "post@levinkeller.de",
+    // Classes are managed in Zitadel (src/lib/class-sync.ts): projects named
+    // klasse-<name> with roles mitglied/admin. Active only with the secret
+    // ZITADEL_SYNC_TOKEN (PAT of a read-only service user, ORG_OWNER_VIEWER).
+    "ZITADEL_CLASS_PROJECT_PREFIX": "klasse-",
+    "ZITADEL_ORG_ID": "384786281864888351"
   },
   "d1_databases": [
     {
@@ -71,7 +76,9 @@
       // Enables the demo login (/auth/dev-login) on preview hostnames only.
       "PREVIEW": "1",
       "AZURE_SPEECH_REGION": "germanywestcentral",
-      "REPORT_ADMIN_EMAILS": "post@levinkeller.de"
+      "REPORT_ADMIN_EMAILS": "post@levinkeller.de",
+      "ZITADEL_CLASS_PROJECT_PREFIX": "klasse-",
+      "ZITADEL_ORG_ID": "384786281864888351"
     },
     "d1_databases": [
       {

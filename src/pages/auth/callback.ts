@@ -1,7 +1,8 @@
 import type { APIRoute } from 'astro';
 import { exchangeCode } from '../../lib/auth/oidc';
 import { OIDC_STATE_COOKIE, readSession, safeNext, setSession } from '../../lib/auth/session';
-import { allowedEmails, db, oidcConfig, sessionSecret } from '../../lib/config';
+import { allowedEmails, classSync, db, oidcConfig, sessionSecret } from '../../lib/config';
+import { syncUserClasses } from '../../lib/class-sync';
 import { verifyJwt } from '../../lib/crypto';
 import { upsertUserFromOidc } from '../../lib/db';
 import { afterLogin } from '../../lib/auth/invite-cookie';
@@ -45,6 +46,9 @@ export const GET: APIRoute = async ({ url, cookies, redirect }) => {
     email: info.email_verified ? info.email : null,
     name: info.name ?? info.given_name ?? null,
   });
+  // Classes are managed in Zitadel: mirror the user's grants (never blocks the login).
+  const sync = classSync();
+  if (sync) await syncUserClasses(db(), user, sync);
   await setSession(cookies, url, await sessionSecret(), user.id);
   return redirect(afterLogin(cookies, safeNext(String(st.next))), 302);
 };

@@ -160,7 +160,7 @@ export const redeemInvite = async (db: D1Database, token: string, user: User, t 
     return { ok: true, already: false, invite, family: target, cls: null };
   }
   if (!current) throw new UserError('Du hast noch keine Familie.');
-  const cls: Class = { id: invite.class_id!, name: invite.class_name!, school: invite.class_school, created_at: 0 };
+  const cls: Class = { id: invite.class_id!, name: invite.class_name!, school: invite.class_school, created_at: 0, idp_project_id: null };
   const member = await db
     .prepare('SELECT 1 FROM class_members WHERE class_id = ? AND family_id = ?')
     .bind(cls.id, current.id)

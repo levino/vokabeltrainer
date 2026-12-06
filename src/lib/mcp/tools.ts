@@ -10,6 +10,7 @@ import { LEVEL_LABEL } from '../srs';
 import { enqueueSpeech, type JobQueue, vocabJobs } from '../tts-queue';
 import { classLabel, classListImpact, myClasses, classLists } from '../classes';
 import { registerClassTools } from './class-tools';
+import type { ClassSyncConfig } from '../class-sync';
 import { formatReport, listReports, type ReportScope, resolveReport } from '../reports';
 
 /** Context every tool runs in: the authenticated parent and their family. */
@@ -23,11 +24,13 @@ export interface ToolContext {
   origin?: string;
   /** User is in REPORT_ADMIN_EMAILS: may see and resolve the problem reports of all families. */
   reportAdmin?: boolean;
+  /** Classes are managed in Zitadel (src/lib/class-sync.ts): no class creation/invites in the app. */
+  classSync?: ClassSyncConfig | null;
 }
 
 export const INSTRUCTIONS = `Vokabeltrainer für Kinder. Eltern pflegen hier Vokabellisten und weisen sie ihren Kindern zu; die Kinder lernen am Tablet – schriftlich (Wort sehen, auf Papier schreiben, aufdecken, richtig/falsch) oder mündlich (Lösung sagen, die App prüft Antwort und Aussprache). Jeden Tag steht pro Sprache je eine mündliche und eine schriftliche Runde auf „Heute zu tun“.
 Typischer Ablauf: overview → create_list → add_vocab (z. B. aus einem Foto der Schulbuchseite) → assign_list. Steht ein Vokabeltest an: create_exam (Datum, Liste, ggf. Wortbereich).
-Klassen: Familien einer Schulklasse teilen sich Listen (create_class, create_invite, share_list). Ist die Familie in einer Klasse, landen neue Listen und Vokabeltests standardmäßig dort; Lernstand und Testergebnisse bleiben immer pro Kind privat.
+Klassen: Familien einer Schulklasse teilen sich Listen (list_classes, share_list). Klassen aus dem Schul-Login (Zitadel) kommen automatisch, sync_classes holt sie sofort; mit add_kid_to_class wählen die Eltern, welches Kind in welcher Klasse ist. Ist die Familie in einer Klasse, landen neue Listen und Vokabeltests standardmäßig dort; Lernstand und Testergebnisse bleiben immer pro Kind privat.
 Nichts erfinden: Wörter nur aus Unterlagen des Menschen übernehmen; bei Unklarheit nachfragen. Löschen nur nach ausdrücklicher Zustimmung (erst Vorschau, dann confirm=true).`;
 
 const DIRECTION_LABEL: Record<data.ListDirection, string> = {

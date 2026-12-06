@@ -12,6 +12,7 @@ import {
   shareList,
   updateClass,
 } from '../classes';
+import { SYNCED_CLASS_MESSAGE, syncUserClasses } from '../class-sync';
 import * as data from '../db';
 import { languageName } from '../db';
 import { createInvite, DEFAULT_INVITE_DAYS, inviteStatus, inviteUrl, listInvites, revokeInvite } from '../invites';
@@ -19,15 +20,44 @@ import type { RegisterTool, ToolContext } from './tools';
 
 /** MCP tools for classes, shared lists and invite links (see src/lib/classes.ts
  * for the permission and privacy rules). Registered by registerTools. */
-export const registerClassTools = (tool: RegisterTool, { db, user, family, origin }: ToolContext) => {
+export const registerClassTools = (tool: RegisterTool, { db, user, family, origin, classSync = null }: ToolContext) => {
   const required = (desc: string) => z.string().refine((s) => s.trim() !== '', 'darf nicht leer sein').describe(desc);
   const optStr = (desc: string) => z.string().describe(desc).optional();
   const classRef = required('Name oder ID der Klasse');
   const kidRef = required('Name oder ID des Kindes');
   const listRef = required('Name oder ID der Vokabelliste');
   const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeZone: 'Europe/Berlin' });
+  const synced = (c: { idp_project_id: string | null }) => c.idp_project_id !== null;
 
   tool(
+    'sync_classes',
+    {
+      title: 'Klassen aus dem Schul-Login holen',
+      description:
+        'Gleicht die Klassen sofort mit dem Schul-Login (Zitadel) ab: Klassen, für die ein Elternteil eurer Familie dort freigeschaltet ist, kommen dazu; entzogene Klassen werden verlassen. Passiert sonst automatisch bei der Anmeldung und etwa alle 15 Minuten.',
+      inputSchema: {},
+      annotations: { idempotentHint: true },
+    },
+    async () => {
+      if (!classSync) throw new data.UserError('Der Abgleich mit dem Schul-Login ist hier nicht eingerichtet.');
+      const r = await syncUserClasses(db, user, classSync);
+      if (!r.ok) throw new data.UserError('Der Schul-Login war gerade nicht erreichbar; die Klassen bleiben wie sie sind. Bitte später noch einmal versuchen.');
+      const mine = r.classes.length
+        ? r.classes.map((c) => `- ${c.name}${c.role === 'admin' ? ' (Admin)' : ''}`).join('\n')
+        : '- keine';
+      return [
+        'Abgleich mit dem Schul-Login erledigt.',
+        `Deine Klassen dort:\n${mine}`,
+        r.joined.length ? `Neu beigetreten: ${r.joined.join(', ')}` : null,
+        r.left.length ? `Verlassen: ${r.left.join(', ')}` : null,
+        'Alle Klassen eurer Familie: list_classes. Kinder zuordnen: add_kid_to_class.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+    },
+  );
+
+  if (!classSync) tool(
     'create_class',
     {
       title: 'Klasse anlegen',
@@ -50,7 +80,10 @@ export const registerClassTools = (tool: RegisterTool, { db, user, family, origi
       annotations: { idempotentHint: true },
     },
     async ({ class: ref, ...patch }) => {
-      const c = await updateClass(db, family.id, await findClass(db, family.id, ref), patch);
+      const found = await findClass(db, family.id, ref);
+      if (synced(found) && patch.name !== undefined && patch.name.trim() !== found.name)
+        throw new data.UserError(`${SYNCED_CLASS_MESSAGE} Der Name kommt von dort.`);
+      const c = await updateClass(db, family.id, found, patch);
       return `Gespeichert: ${classLabel(c)}.`;
     },
   );
@@ -66,11 +99,14 @@ export const registerClassTools = (tool: RegisterTool, { db, user, family, origi
     },
     async () => {
       const classes = await myClasses(db, family.id);
-      if (!classes.length) return 'Eure Familie ist noch in keiner Klasse. Anlegen mit create_class oder über einen Einladungslink beitreten.';
+      if (!classes.length)
+        return classSync
+          ? `Eure Familie ist noch in keiner Klasse. ${SYNCED_CLASS_MESSAGE} Nach der Freischaltung dort: sync_classes.`
+          : 'Eure Familie ist noch in keiner Klasse. Anlegen mit create_class oder über einen Einladungslink beitreten.';
       const lines: string[] = [];
       for (const c of classes) {
         lines.push(
-          `${classLabel(c)} (id ${c.id})`,
+          `${classLabel(c)} (id ${c.id})${synced(c) ? ' · aus dem Schul-Login (Zitadel)' : ''}`,
           `  Rolle: ${c.role === 'admin' ? 'Admin' : 'Mitglied'} · ${c.family_count} Familien · ${c.kid_count} Kinder`,
           `  Eure Kinder in der Klasse: ${c.my_kids.map((k) => `${k.emoji} ${k.name}`).join(', ') || 'keine (add_kid_to_class)'}`,
         );
@@ -128,6 +164,7 @@ export const registerClassTools = (tool: RegisterTool, { db, user, family, origi
     },
     async (a) => {
       const c = await findClass(db, family.id, a.class);
+      if (synced(c)) throw new data.UserError(`${SYNCED_CLASS_MESSAGE} Austreten nur dort (Schule fragen).`);
       if (a.confirm !== true) {
         const last = c.family_count === 1 ? ' Ihr seid die letzte Familie: die Klasse und alle ihre Listen würden gelöscht.' : '';
         return `Vorschau: Eure Familie würde „${c.name}“ verlassen; eure Kinder lernen deren Listen dann nicht mehr.${last} Zum Verlassen erneut mit confirm=true aufrufen.`;
@@ -174,7 +211,7 @@ export const registerClassTools = (tool: RegisterTool, { db, user, family, origi
     {
       title: 'Einladungslink erstellen',
       description:
-        `Erstellt einen Einladungslink. kind=family: die Person wird Elternteil eurer Familie. kind=class (nur Klassen-Admins): die Familie der Person tritt der Klasse bei. ` +
+        `Erstellt einen Einladungslink. kind=family: die Person wird Elternteil eurer Familie. kind=class (nur Klassen-Admins; nicht, wenn Klassen im Schul-Login verwaltet werden): die Familie der Person tritt der Klasse bei. ` +
         `Gültig ${DEFAULT_INVITE_DAYS} Tage (expires_in_days, 0 = unbegrenzt), optional max_uses. Der Link wird nur jetzt angezeigt – bitte direkt weitergeben (z. B. in die Eltern-Gruppe).`,
       inputSchema: {
         kind: z.enum(['family', 'class']).describe('family = in die Familie, class = in die Klasse'),
@@ -184,6 +221,7 @@ export const registerClassTools = (tool: RegisterTool, { db, user, family, origi
       },
     },
     async (a) => {
+      if (a.kind === 'class' && classSync) throw new data.UserError(`${SYNCED_CLASS_MESSAGE} Einladungen in Klassen gibt es deshalb hier nicht; Familien-Einladungen (kind=family) gehen weiter.`);
       const cls = a.kind === 'class' ? await findClass(db, family.id, a.class ?? '') : undefined;
       const { invite, token } = await createInvite(db, { user, family }, { kind: a.kind, cls, expiresInDays: a.expires_in_days, maxUses: a.max_uses });
       const url = inviteUrl(origin ?? 'https://vokabeltrainer.fws-maschsee-test.de', token);

@@ -1,4 +1,5 @@
 import { env } from 'cloudflare:workers';
+import { type ClassSyncConfig, classSyncConfigFrom, type ClassSyncVars } from './class-sync';
 import { randomToken } from './crypto';
 import type { TestItem } from './db';
 import { claudeCommenter, type Commenter, stubCommenter } from './feedback';
@@ -145,3 +146,7 @@ export const reportDeps = (url: URL): ReportDeps => ({
 /** Users who see the problem reports of all families via MCP (var REPORT_ADMIN_EMAILS, comma-separated). */
 export const reportAdminEmails = (vars: { REPORT_ADMIN_EMAILS?: string } = env as unknown as { REPORT_ADMIN_EMAILS?: string }): string[] =>
   parseEmailList(vars.REPORT_ADMIN_EMAILS);
+
+/** Zitadel class sync (src/lib/class-sync.ts); null unless the secret
+ * ZITADEL_SYNC_TOKEN is set. */
+export const classSync = (): ClassSyncConfig | null => classSyncConfigFrom(env as unknown as ClassSyncVars);

@@ -47,6 +47,8 @@ export interface Class {
   name: string;
   school: string | null;
   created_at: number;
+  /** Zitadel project of a class managed in the school login (src/lib/class-sync.ts); null = created in the app. */
+  idp_project_id: string | null;
 }
 export interface MyClass extends Class {
   role: ClassRole;
@@ -69,7 +71,7 @@ export const myClasses = async (db: D1Database, familyId: string): Promise<MyCla
   const rows = (
     await db
       .prepare(
-        `SELECT c.id, c.name, c.school, c.created_at, m.role,
+        `SELECT c.id, c.name, c.school, c.created_at, c.idp_project_id, m.role,
                 (SELECT COUNT(*) FROM class_members o WHERE o.class_id = c.id) AS family_count,
                 (SELECT COUNT(*) FROM class_kids ck WHERE ck.class_id = c.id) AS kid_count
          FROM classes c JOIN class_members m ON m.class_id = c.id
