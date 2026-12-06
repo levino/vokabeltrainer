@@ -100,3 +100,20 @@ export const startRecording = async (onLevel?: (level: number) => void): Promise
   proc.connect(ac.destination);
   return { stop: () => finish(), done };
 };
+
+/** Gives the microphone back to the system (the browser's "in use" marker
+ * goes away). Called whenever the page is left or hidden, so an installed
+ * PWA never keeps the mic blocked; the next recording asks for it again. */
+export const releaseMic = (): void => {
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = null;
+  void ctx?.close().catch(() => {});
+  ctx = null;
+};
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', releaseMic);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') releaseMic();
+  });
+}
