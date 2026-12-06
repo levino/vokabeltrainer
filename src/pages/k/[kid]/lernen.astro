@@ -1,6 +1,7 @@
 ---
 import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
+import ReportProblem from '../../../components/ReportProblem.astro';
 import { db, speechFor } from '../../../lib/config';
 import { buildCramSession, buildSession, findKid, findList, UserError } from '../../../lib/db';
 
@@ -67,7 +68,7 @@ const payload = { kidId: kid.id, kidName: kid.name, mode, style, cards, home: `/
     )}
 
     <section id="stage" class="stage" hidden>
-      <div class="meta"><span id="list-name"></span><span id="new-badge" class="pill new" hidden>Neu</span><span id="cram-badge" class="pill" hidden>Wiederholung</span></div>
+      <div class="meta"><span id="list-name"></span><span id="new-badge" class="pill new" hidden>Neu</span><span id="cram-badge" class="pill" hidden>Wiederholung</span><ReportProblem /></div>
       <p id="notice" class="notice" hidden></p>
 
       <div class="side prompt">

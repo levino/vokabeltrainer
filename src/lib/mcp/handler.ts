@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { familyOf, getUser } from '../db';
 import type { JobQueue } from '../tts-queue';
+import { isReportAdmin, parseEmailList } from '../reports';
 import type { McpProps } from './provider';
 import { INSTRUCTIONS, registerTools, type ToolContext } from './tools';
 
@@ -13,11 +14,18 @@ export const buildServer = (ctx: ToolContext) => {
 };
 
 /** Stateless Streamable HTTP: one server and transport per request. */
-export const handleMcp = async (request: Request, db: D1Database, userId: string, speechQueue: JobQueue | null = null) => {
+export const handleMcp = async (
+  request: Request,
+  db: D1Database,
+  userId: string,
+  speechQueue: JobQueue | null = null,
+  opts: { reportAdminEmails?: string[] } = {},
+) => {
   const user = await getUser(db, userId);
   const family = user ? await familyOf(db, user.id) : null;
   if (!user || !family) return new Response('Unknown user', { status: 403 });
-  const server = buildServer({ db, user, family, speechQueue });
+  const reportAdmin = isReportAdmin(user, opts.reportAdminEmails ?? []);
+  const server = buildServer({ db, user, family, speechQueue, reportAdmin });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   return transport.handleRequest(request);
@@ -28,6 +36,7 @@ export const mcpHandler = {
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const props = ctx.props as McpProps | undefined;
     if (!props?.userId) return new Response('Unauthorized', { status: 401 });
-    return handleMcp(request, env.DB, props.userId, (env as { TTS_QUEUE?: JobQueue }).TTS_QUEUE ?? null);
+    const vars = env as { TTS_QUEUE?: JobQueue; REPORT_ADMIN_EMAILS?: string };
+    return handleMcp(request, env.DB, props.userId, vars.TTS_QUEUE ?? null, { reportAdminEmails: parseEmailList(vars.REPORT_ADMIN_EMAILS) });
   },
 };

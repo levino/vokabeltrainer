@@ -7,6 +7,7 @@ import { type Family, type Kid, languageName, type User, UserError } from '../db
 import { ALGORITHMS, schedulers } from '../srs';
 import { enqueueSpeech, type JobQueue, vocabJobs } from '../tts-queue';
 import { gamificationLines, getGoals, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from '../gamification';
+import { formatReport, listReports, type ReportScope, resolveReport } from '../reports';
 
 /** Context every tool runs in: the authenticated parent and their family. */
 export interface ToolContext {
@@ -15,6 +16,8 @@ export interface ToolContext {
   family: Family;
   /** Pre-generates the read-aloud clips of new or changed words (absent on previews and in tests). */
   speechQueue?: JobQueue | null;
+  /** User is in REPORT_ADMIN_EMAILS: may see and resolve the problem reports of all families. */
+  reportAdmin?: boolean;
 }
 
 export const INSTRUCTIONS = `Vokabeltrainer für Kinder. Eltern pflegen hier Vokabellisten und weisen sie ihren Kindern zu; die Kinder lernen am Tablet – schriftlich (Wort sehen, auf Papier schreiben, aufdecken, richtig/falsch) oder mündlich (Lösung sagen, die App prüft Antwort und Aussprache).
@@ -55,7 +58,7 @@ interface ToolConfig<S extends ZodRawShapeCompat> {
 }
 
 /** Registers all parent-facing tools on the given server. */
-export const registerTools = (server: McpServer, { db, family, speechQueue }: ToolContext) => {
+export const registerTools = (server: McpServer, { db, user, family, speechQueue, reportAdmin = false }: ToolContext) => {
   const tool = <S extends ZodRawShapeCompat>(name: string, config: ToolConfig<S>, run: (args: ShapeOutput<S>) => Promise<string>) => {
     const handler = async (args: ShapeOutput<S>): Promise<CallToolResult> => {
       try {
@@ -386,6 +389,45 @@ export const registerTools = (server: McpServer, { db, family, speechQueue }: To
       return r === 'added'
         ? `${email} gehört jetzt zu „${family.name}“.`
         : `${email} ist eingeladen und wird beim ersten Login automatisch „${family.name}“ zugeordnet.`;
+    },
+  );
+
+  tool(
+    'list_problem_reports',
+    {
+      title: 'Problemmeldungen',
+      description:
+        'Zeigt, was die Kinder beim Üben über „Problem melden“ gemeldet haben (Wort falsch vorgelesen, Antwort falsch bewertet, Vokabel falsch, Technik …): Zusammenfassung, Text bzw. Transkript der Sprachnachricht, Hinweis zum Nachstellen und – wenn das Kind zugestimmt hat – den Kontext der Karte. Standard: nur offene. Ist eine Vokabel falsch, kann sie mit update_vocab korrigiert werden; danach resolve_problem_report.',
+      inputSchema: {
+        status: z.enum(['open', 'resolved', 'all']).optional().describe('open (Standard), resolved oder all'),
+        all: z.boolean().optional().describe('Nur für Administratoren: Meldungen aller Familien'),
+        limit: optInt('Höchstens so viele (Standard 50, max. 200)'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async (a) => {
+      if (a.all && !reportAdmin) throw new UserError('Meldungen aller Familien sehen nur Administratoren.');
+      const scope: ReportScope = a.all ? { all: true } : { familyId: family.id };
+      const status = a.status ?? 'open';
+      const rows = await listReports(db, scope, { status, limit: a.limit });
+      const what = status === 'open' ? 'offenen ' : status === 'resolved' ? 'erledigten ' : '';
+      if (!rows.length) return `Keine ${what}Problemmeldungen${a.all ? ' (alle Familien)' : ''}.`;
+      return [`${rows.length} ${what}Problemmeldung${rows.length === 1 ? '' : 'en'}${a.all ? ' (alle Familien)' : ''}:`, ...rows.map((r) => formatReport(r, { showFamily: !!a.all }))].join('\n\n');
+    },
+  );
+
+  tool(
+    'resolve_problem_report',
+    {
+      title: 'Problemmeldung erledigen',
+      description: 'Markiert eine Problemmeldung als erledigt, mit einer kurzen Notiz, was getan wurde (z. B. „Übersetzung korrigiert“).',
+      inputSchema: { id: required('ID der Meldung (aus list_problem_reports)'), note: optStr('Was wurde getan?') },
+      annotations: { idempotentHint: true },
+    },
+    async (a) => {
+      const scope: ReportScope = reportAdmin ? { all: true } : { familyId: family.id };
+      const r = await resolveReport(db, scope, a.id, a.note ?? null, user.id);
+      return r.wasResolved ? `Meldung ${r.id} war schon erledigt; Notiz aktualisiert.` : `Meldung ${r.id} ist erledigt.`;
     },
   );
 };

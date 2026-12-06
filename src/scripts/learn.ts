@@ -152,7 +152,34 @@ export const start = () => {
   let decided: Grade | null = null;
   let recording: Recording | null = null;
   let busy = false;
+  /** The recognised spoken answer of the current card (for "Problem melden"). */
+  let spoken: SpokenResult | null = null;
   void flush();
+
+  /** Tells the "Problem melden" button which card is on screen. Event
+   * contract: src/components/ReportProblem.astro. */
+  const cardEvent = (phase: 'shown' | 'revealed' | 'answered') => {
+    const c = current?.card;
+    const detail = c && {
+      phase,
+      kidId: data.kidId,
+      vocabId: c.vocabId,
+      listName: c.listName,
+      direction: c.direction,
+      prompt: c.prompt,
+      promptLang: c.promptLang,
+      answer: c.answer,
+      answerLang: c.answerLang,
+      style: cardOral ? 'oral' : 'written',
+      mode: data.mode,
+      serverVoices: data.serverVoices,
+      answerGiven: spoken?.heard ?? null,
+      grade: decided,
+      autoGrade: spoken ? (spoken.correct ? 'good' : 'again') : null,
+      pronunciation: spoken?.pronunciation ? { score: spoken.pronunciation.score, weakWords: spoken.weakWords } : null,
+    };
+    document.dispatchEvent(new CustomEvent('vt:card', { detail: detail ?? null }));
+  };
 
   if (!total) {
     $('empty').hidden = false;
@@ -176,7 +203,11 @@ export const start = () => {
 
   const show = () => {
     current = queue.shift() ?? null;
-    if (!current) return done();
+    spoken = null;
+    if (!current) {
+      cardEvent('shown');
+      return done();
+    }
     const c = current.card;
     decided = null;
     busy = false;
@@ -218,6 +249,7 @@ export const start = () => {
     $('pron').hidden = true;
     $('counter').textContent = `${finished} / ${total}`;
     $<HTMLSpanElement>('progress').style.width = `${(finished / total) * 100}%`;
+    cardEvent('shown');
     // New foreign words are read out once so the kid hears the pronunciation.
     if (c.isNew && c.direction === 'to_native') void speak(c.prompt, c.promptLang);
   };
@@ -236,6 +268,7 @@ export const start = () => {
     $('hear-right').hidden = !canSpeak(c.answerLang);
     $('practice').hidden = !(oral && canSpeak(f.lang));
     $('practice').textContent = `🗣️ „${f.text}“ nachsprechen`;
+    cardEvent('revealed');
   };
 
   const grade = (g: Grade) => {
@@ -370,6 +403,7 @@ export const start = () => {
     v.className = `verdict ${g}`;
     v.textContent = g === 'good' ? '✅ Richtig!' : '❌ Nicht ganz.';
     $('override').textContent = g === 'good' ? 'War doch falsch' : 'War doch richtig ✅';
+    cardEvent('answered');
   };
 
   const showComment = (card: SessionCard, r: SpokenResult, target: 'answer' | 'foreign') => {
@@ -384,6 +418,7 @@ export const start = () => {
   };
 
   const showSpoken = (card: SessionCard, r: SpokenResult) => {
+    spoken = r;
     reveal(true);
     setVerdict(r.correct ? 'good' : 'again');
     $('override').hidden = false;
@@ -404,6 +439,7 @@ export const start = () => {
     v.hidden = false;
     v.className = 'verdict again';
     v.textContent = 'Kein Problem – so heißt es:';
+    cardEvent('answered');
     $('override').hidden = true;
     $('heard').textContent = '';
     $('pron').hidden = true;
