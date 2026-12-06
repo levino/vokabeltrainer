@@ -15,7 +15,9 @@ export const MCP_SCOPE = 'vokabeln';
 
 export const providerOptions = (
   origin: string,
+  // getOAuthApi() (consent page) needs handlers only to pass validation.
   handlers: Pick<OAuthProviderOptions, 'apiHandler' | 'defaultHandler'> = {
+    apiHandler: { fetch: () => new Response('not used', { status: 500 }) },
     defaultHandler: { fetch: () => new Response('not used', { status: 500 }) },
   },
 ): OAuthProviderOptions => ({

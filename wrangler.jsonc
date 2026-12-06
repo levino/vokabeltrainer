@@ -12,11 +12,10 @@
   "routes": [{ "pattern": "vokabeltrainer.levinkeller.de", "custom_domain": true }],
   "vars": {
     "OIDC_ISSUER": "https://id.levinkeller.de",
-    // Zitadel app "vokabeltrainer-web" (PKCE, no client secret).
-    "OIDC_CLIENT_ID": "402762012213444705",
-    // Optional comma-separated allow-list of e-mail addresses. Empty = every
-    // account on id.levinkeller.de may log in (each gets its own family).
-    "ALLOWED_EMAILS": "post@levinkeller.de,luzlottakeller@gmail.com"
+    // Zitadel app "vokabeltrainer-web" (confidential: OIDC_CLIENT_SECRET + PKCE).
+    // Every account on id.levinkeller.de may log in and gets its own family;
+    // further parents join via the MCP tool invite_parent.
+    "OIDC_CLIENT_ID": "402762012213444705"
   },
   "d1_databases": [
     {

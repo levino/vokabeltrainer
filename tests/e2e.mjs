@@ -42,7 +42,7 @@ assert((anon.headers.get('www-authenticate') ?? '').includes('resource_metadata'
 
 // MCP OAuth: dynamic registration, consent in the browser, PKCE token.
 const redirect = 'http://localhost:9/callback';
-const reg = await (await fetch(`${BASE}/oauth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'E2E', redirect_uris: [redirect] }) })).json();
+const reg = await (await fetch(`${BASE}/oauth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'E2E', redirect_uris: [redirect], token_endpoint_auth_method: 'none' }) })).json();
 assert(reg.client_id, 'dynamic client registration returns a client_id');
 const verifier = randomBytes(40).toString('base64url');
 const challenge = createHash('sha256').update(verifier).digest('base64url');
@@ -51,7 +51,7 @@ await shot('03-consent');
 const [req] = await Promise.all([page.waitForRequest((r) => r.url().startsWith(redirect)), page.click('button[value=allow]').catch(() => {})]);
 const cb = new URL(req.url());
 assert(cb.searchParams.get('state') === 's1', 'consent redirects back with state');
-const tok = await (await fetch(`${BASE}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code: cb.searchParams.get('code'), code_verifier: verifier, client_id: reg.client_id, redirect_uri: redirect }) })).json();
+const tokRes = await fetch(`${BASE}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code: cb.searchParams.get('code'), code_verifier: verifier, client_id: reg.client_id, redirect_uri: redirect }) }); const tok = await tokRes.json().catch(() => ({})); if (!tok.access_token) console.error("token response", tokRes.status, JSON.stringify(tok));
 assert(tok.access_token, 'token endpoint issues an access token');
 
 let rpcId = 0;

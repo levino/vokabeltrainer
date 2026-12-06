@@ -26,7 +26,8 @@ export const GET: APIRoute = async ({ url, cookies, redirect }) => {
 
   const user = await upsertUserFromOidc(db(), {
     sub: info.sub,
-    email: info.email,
+    // Only a verified address may claim invites addressed to it.
+    email: info.email_verified ? info.email : null,
     name: info.name ?? info.given_name ?? null,
   });
   await setSession(cookies, url, await sessionSecret(), user.id);
