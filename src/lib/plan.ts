@@ -1,4 +1,4 @@
-import { berlinDate, daysBetween, dayName } from './exam';
+import { berlinDate, daysBetween, dayName, examRoundKind, examWordsPerRound } from './exam';
 import { languageName } from './langs';
 
 /**
@@ -7,8 +7,11 @@ import { languageName } from './langs';
  * round spoken ("mündlich") and one round written ("schriftlich"): a kid with
  * English and French lists sees four items. Several lists of one language
  * count once (a round takes words from all of them). If an upcoming exam
- * covers the language, its rounds are exam-focused (the exam's words in the
- * exam's direction) and marked ("Test am Freitag!"). An item is checked off
+ * covers the language, its rounds mix the test words with the normal
+ * vocabulary (Testmischung, exam.ts#examWordsPerRound) and are marked ("Test
+ * am Freitag!"). The day before the test the written round is a practice
+ * test on paper with all test words; on the test day both to-dos count as
+ * done and the round is an optional warm-up. An item is checked off
  * once a round in that language and style was finished today. Nothing piles
  * up: a missed day just shows today's four items again (FSRS keeps track of
  * what is due; a round is capped at the session size).
@@ -56,6 +59,8 @@ export interface TodoItem {
   tag: string | null;
   /** A short nudge ("Seit 5 Tagen nicht geübt – heute wieder dran?"), or null. */
   hint: string | null;
+  /** Test rounds: "mix", "probe" (practice test on paper) or "warmup" (test day). */
+  examKind?: 'mix' | 'probe' | 'warmup';
   done: boolean;
   /** Query parameters of the round (/k/<kid>/lernen?…). */
   params: { lang: string; modus: string; exam?: string; n: number };
@@ -66,6 +71,14 @@ export const STALE_DAYS = 3;
 
 export const examTag = (date: string, daysLeft: number) =>
   daysLeft <= 0 ? 'Test heute!' : daysLeft === 1 ? 'Test morgen!' : `Test am ${dayName(date, daysLeft)}!`;
+
+/** "5 Testwörter + 5 aus deinem Wortschatz" (mix) or the practice test / warm-up line. */
+export const examHint = (kind: 'mix' | 'probe' | 'warmup', daysLeft: number, n: number) => {
+  if (kind === 'warmup') return 'Heute ist der Test – zum Aufwärmen kannst du alle Testwörter einmal üben.';
+  if (kind === 'probe') return 'Probetest auf Papier: alle Testwörter, wie morgen im Test.';
+  const k = Math.min(n, examWordsPerRound(daysLeft, n));
+  return `${k} Testwörter + ${n - k} aus deinem Wortschatz`;
+};
 
 export const hintOf = (l: TodoLangInput, t: number, size: number): string | null => {
   if (l.lastPracticedAt == null) return 'Noch nicht angefangen – leg los!';
@@ -105,17 +118,21 @@ export const buildTodos = (o: {
     .sort((a, b) => (a.exam ? a.exam.daysLeft : 1e9) - (b.exam ? b.exam.daysLeft : 1e9) || a.i - b.i);
   const items: TodoItem[] = [];
   for (const { l, exam } of ordered)
-    for (const style of styles)
+    for (const style of styles) {
+      const kind = exam ? examRoundKind(exam.daysLeft, style) : undefined;
       items.push({
         key: doneKey(l.lang, style),
         lang: l.lang,
         style,
-        title: `${l.name} ${STYLE_LABEL[style]}`,
+        title: kind === 'probe' ? `${l.name}: Probetest auf Papier` : kind === 'warmup' ? `${l.name} ${STYLE_LABEL[style]}: Aufwärmen` : `${l.name} ${STYLE_LABEL[style]}`,
         tag: exam ? examTag(exam.date, exam.daysLeft) : null,
-        hint: exam ? null : hintOf(l, o.t, n),
-        done: o.done.has(doneKey(l.lang, style)),
+        hint: exam && kind ? examHint(kind, exam.daysLeft, n) : hintOf(l, o.t, n),
+        // Test day: nothing is required any more, the warm-up is optional.
+        done: o.done.has(doneKey(l.lang, style)) || kind === 'warmup',
+        examKind: kind,
         params: exam ? { lang: l.lang, modus: STYLE_PARAM[style], exam: exam.id, n } : { lang: l.lang, modus: STYLE_PARAM[style], n },
       });
+    }
   // Stable: open before done.
   return items.map((it, i) => ({ it, i })).sort((a, b) => Number(a.it.done) - Number(b.it.done) || a.i - b.i).map((x) => x.it);
 };

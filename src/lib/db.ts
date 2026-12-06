@@ -1,9 +1,9 @@
 import { newId } from './crypto';
-import { berlinDate, daysBetween, examDueAt, type ExamItemState, examReadiness, isIsoDate, type Readiness } from './exam';
-import { type DirectionChoice, effectiveChoice, mixDirections, pickByShare, PRODUCTIVE_SHARE, withIntros } from './directions';
+import { berlinDate, daysBetween, examDueAt, type ExamItemState, examReadiness, examRoundKind, examWordsPerRound, isIsoDate, NO_NEW_BEFORE_EXAM_DAYS, type Readiness } from './exam';
+import { type DirectionChoice, effectiveChoice, mixDirections, productiveShare, receptiveSlots, withIntros } from './directions';
 import { languageName } from './langs';
 import { judgeAnswer } from './match';
-import { DEFAULT_ROUND_SIZE, fillPackage, MAX_ROUND_SIZE, newWordBudget, type PackageSize, type RestCandidate } from './packages';
+import { DEFAULT_ROUND_SIZE, type ExamCandidate, fillPackage, MAX_ROUND_SIZE, newWordBudget, newWordsPerDay, NEW_WORDS_PER_DAY, type PackageSize, pickExamWords, type RestCandidate, roundCap } from './packages';
 import { buildTodos, doneKey, type TodoExamInput, type TodoLangInput } from './plan';
 import {
   ALGORITHM,
@@ -310,7 +310,7 @@ export const createKid = async (db: D1Database, familyId: string, input: KidInpu
     name: input.name.trim(),
     emoji: input.emoji?.trim() || '🦊',
     color: input.color ?? KID_COLORS[existing.length % KID_COLORS.length],
-    daily_new_limit: input.daily_new_limit ?? 10,
+    daily_new_limit: input.daily_new_limit ?? NEW_WORDS_PER_DAY,
     session_size: clampRound(input.session_size) ?? DEFAULT_ROUND_SIZE,
   };
   await db
@@ -853,8 +853,8 @@ const loadKidCards = async (db: D1Database, kid: Kid, opts: { listId?: string; a
 
 /** The words of an exam (whether or not their list is assigned), one row per
  * asked direction (list_direction = that direction). */
-const loadExamCards = async (db: D1Database, kid: Kid, examId: string, t: number) => {
-  const rows = (
+const loadExamRows = async (db: D1Database, examId: string) =>
+  (
     await db
       .prepare(
         `SELECT v.id AS vocab_id, v.list_id, l.name AS list_name, v.foreign_text, v.native_text, v.example, v.notes,
@@ -865,8 +865,11 @@ const loadExamCards = async (db: D1Database, kid: Kid, examId: string, t: number
       .bind(examId)
       .all<CardRow & { list_direction: Direction }>()
   ).results;
-  return { rows, stateOf: await loadStates(db, kid, t) };
-};
+
+const loadExamCards = async (db: D1Database, kid: Kid, examId: string, t: number) => ({
+  rows: await loadExamRows(db, examId),
+  stateOf: await loadStates(db, kid, t),
+});
 
 const startOfToday = (t: number) => {
   const d = new Date(t);
@@ -884,41 +887,92 @@ export interface PackageOptions {
   lang?: string;
   /** Only words with this tag. */
   tag?: string;
-  /** Only the words of this exam (see "exams" below), asked in the exam's direction. */
+  /** A test is coming: its words get their share of the round (Testmischung,
+   * see examWordsPerRound), the rest is the normal vocabulary of its
+   * language; the day before (written) and on the test day all test words. */
   examId?: string;
   /** The kid's direction choice (default: the kid's saved choice, else mixed). */
   direction?: DirectionChoice | null;
+  /** Practice style of the round: the productive share of "Gemischt" depends on it. */
+  style?: 'oral' | 'written' | null;
 }
 
-const introducedOn = async (db: D1Database, kidId: string, t: number) =>
+/** Words (not cards) of one language the kid met for the first time today –
+ * the new-word budget is per language. Words of the kid's tests (today or
+ * later) do not count: introducing test words never uses up the budget of
+ * the normal vocabulary. */
+const introducedOn = async (db: D1Database, kid: Kid, lang: string | null, t: number) =>
   (
     await db
-      .prepare("SELECT COUNT(*) AS n FROM card_state WHERE kid_id = ? AND first_seen_at >= ? AND direction NOT LIKE 'conj:%'")
-      .bind(kidId, startOfToday(t))
+      .prepare(
+        `SELECT COUNT(*) AS n FROM (
+           SELECT cs.vocab_id FROM card_state cs JOIN vocab v ON v.id = cs.vocab_id JOIN lists l ON l.id = v.list_id
+           WHERE cs.kid_id = ?1 AND cs.direction NOT LIKE 'conj:%' AND (?3 IS NULL OR l.foreign_lang = ?3)
+             AND cs.vocab_id NOT IN (SELECT ev.vocab_id FROM exam_vocab ev JOIN exams e ON e.id = ev.exam_id WHERE ${examForKidSql('e', '?1')} AND e.date >= ?4)
+           GROUP BY cs.vocab_id HAVING MIN(cs.first_seen_at) >= ?2)`,
+      )
+      .bind(kid.id, startOfToday(t), lang, berlinDate(t))
       .first<{ n: number }>()
   )?.n ?? 0;
 
+const plusDays = (date: string, days: number) => new Date(Date.parse(`${date}T12:00:00Z`) + days * DAY).toISOString().slice(0, 10);
+
+/** Is a test of this language coming within NO_NEW_BEFORE_EXAM_DAYS (or today)? */
+const examSoonIn = async (db: D1Database, kid: Kid, lang: string, t: number) => {
+  const today = berlinDate(t);
+  return !!(await db
+    .prepare(
+      `SELECT 1 FROM exams e JOIN exam_vocab ev ON ev.exam_id = e.id JOIN vocab v ON v.id = ev.vocab_id JOIN lists l ON l.id = v.list_id
+       WHERE ${examForKidSql('e', '?1')} AND e.date >= ?2 AND e.date <= ?3 AND l.foreign_lang = ?4 LIMIT 1`,
+    )
+    .bind(kid.id, today, plusDays(today, NO_NEW_BEFORE_EXAM_DAYS), lang)
+    .first());
+};
+
+/** Spreads `a` evenly into `b` (the test words into the rest of the round). */
+const interleave = <T>(a: T[], b: T[]): T[] => {
+  const out: T[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && (j >= b.length || i / a.length <= j / b.length)) out.push(a[i++]);
+    else out.push(b[j++]);
+  }
+  return out;
+};
+
 /**
- * Builds a learning package for a kid (rules in packages.ts): first every
- * card that is due (oldest first), then new words within the new-word
- * budget, and – for an explicitly chosen size – an Extra-Runde of the
- * weakest words to fill it up. Directions (rules in directions.ts): in a
- * mixed round about PRODUCTIVE_SHARE of the cards are native → foreign,
- * interleaved; a new word of a list learned in both directions is introduced
- * foreign → native and asked native → foreign a few cards later in the same
- * round. One direction only (kid's choice or the exam's): new words still
- * get a receptive introduction card first.
+ * Builds a learning package for a kid (rules in packages.ts): first the
+ * test words' share if a test is coming, then every due card (oldest first),
+ * new words within the new-word budget, and – for an explicitly chosen size –
+ * an Extra-Runde of the weakest words to fill it up. Never more cards than
+ * the round has tasks. Directions (rules in directions.ts): "Gemischt" is
+ * 100 % native → foreign in written rounds and 70 % in oral rounds, enforced
+ * when the cards are selected; a new word gets an ungraded "Kennenlernen"
+ * card first and its productive question a few cards later.
  */
 export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOptions = {}, t = now()) => {
   const size = opts.size ?? null;
+  const style = opts.style ?? null;
+  const stateOf = await loadStates(db, kid, t);
   let exam: Exam | null = null;
+  let examRows: (CardRow & { list_direction: Direction })[] = [];
+  let examDaysLeft: number | null = null;
+  let examKind: ReturnType<typeof examRoundKind> | null = null;
   let rows: CardRow[];
-  let stateOf: Awaited<ReturnType<typeof loadStates>>;
   if (opts.examId) {
     exam = await getExamOfKid(db, kid, opts.examId);
-    ({ rows, stateOf } = await loadExamCards(db, kid, exam.id, t));
+    examRows = await loadExamRows(db, exam.id);
+    examDaysLeft = daysBetween(berlinDate(t), exam.date);
+    examKind = examRoundKind(examDaysLeft, style);
+    if (opts.lang && examRows.some((r) => r.foreign_lang === opts.lang)) examRows = examRows.filter((r) => r.foreign_lang === opts.lang);
+    const examIds = new Set(examRows.map((r) => r.vocab_id));
+    rows =
+      examKind === 'mix'
+        ? (await loadKidCards(db, kid, { activeOnly: true, t })).rows.filter((r) => !examIds.has(r.vocab_id))
+        : [];
   } else {
-    ({ rows, stateOf } = await loadKidCards(db, kid, { listId: opts.listId, activeOnly: !opts.listId, t }));
+    ({ rows } = await loadKidCards(db, kid, { listId: opts.listId, activeOnly: !opts.listId, t }));
     const tagged = opts.tag
       ? new Set(
           (await db.prepare('SELECT vocab_id FROM vocab_tags WHERE tag_key = ?').bind(tagKey(opts.tag)).all<{ vocab_id: string }>()).results.map(
@@ -928,71 +982,124 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
       : null;
     rows = rows.filter((r) => (!opts.lang || r.foreign_lang === opts.lang) && (!tagged || tagged.has(r.vocab_id)));
   }
-  // One language per round: the language with the most due cards (then the first assigned).
-  const langs = [...new Set(rows.map((r) => r.foreign_lang))];
+  // One language per round: the test's language, else the language with the most due cards (then the first assigned).
+  const langs = [...new Set([...examRows, ...rows].map((r) => r.foreign_lang))];
   const dueIn = (lang: string) =>
     rows
       .filter((r) => r.foreign_lang === lang)
       .reduce((n, r) => n + directionsOf(r.list_direction).filter((d) => (stateOf(r.vocab_id, d)?.due_at ?? Infinity) <= t).length, 0);
-  const lang = langs.length > 1 ? [...langs].sort((a, b) => dueIn(b) - dueIn(a))[0] : (langs[0] ?? null);
-  if (lang) rows = rows.filter((r) => r.foreign_lang === lang);
+  const lang = examRows.length ? examRows[0].foreign_lang : langs.length > 1 ? [...langs].sort((a, b) => dueIn(b) - dueIn(a))[0] : (langs[0] ?? null);
+  if (lang) {
+    rows = rows.filter((r) => r.foreign_lang === lang);
+    examRows = examRows.filter((r) => r.foreign_lang === lang);
+  }
 
-  const allowed = new Set(rows.flatMap((r) => directionsOf(r.list_direction)));
+  const allowed = new Set([...rows, ...examRows].flatMap((r) => directionsOf(r.list_direction)));
   const choice: DirectionChoice = exam ? 'mixed' : effectiveChoice(opts.direction ?? kid.practice_direction ?? 'mixed', allowed);
-  const share = choice === 'to_foreign' ? 1 : choice === 'to_native' ? 0 : PRODUCTIVE_SHARE;
+  const share =
+    choice === 'to_foreign' || !allowed.has('to_native') ? 1 : choice === 'to_native' || !allowed.has('to_foreign') ? 0 : productiveShare(style);
+  const n = roundCap(size, kid.session_size);
+  /** Seen in any direction (else a new word starts with "Kennenlernen"). */
+  const seen = (vocabId: string) => !!(stateOf(vocabId, 'to_foreign') || stateOf(vocabId, 'to_native'));
+  const cost = (c: SessionCard) => (c.direction === 'to_foreign' && c.isNew && !seen(c.vocabId) ? 2 : 1);
 
+  // ── the test's words: one card per word, due → new → longest unpractised ──
+  let examCards: SessionCard[] = [];
+  let examTasks = 0;
+  if (exam) {
+    const byWord = new Map<string, (CardRow & { list_direction: Direction })[]>();
+    for (const r of examRows) byWord.set(r.vocab_id, [...(byWord.get(r.vocab_id) ?? []), r]);
+    const cands: ExamCandidate<SessionCard>[] = [...byWord.values()].map((rs) => {
+      const dirs = rs.map((r) => r.list_direction);
+      const st = (d: Direction) => stateOf(rs[0].vocab_id, d);
+      const due = dirs.filter((d) => (st(d)?.due_at ?? Infinity) <= t).sort((a, b) => st(a)!.due_at - st(b)!.due_at);
+      const last = (d: Direction) => st(d)?.last_reviewed_at ?? -1;
+      // Written: productive whenever the test asks it; otherwise the due direction, else the one practised longest ago.
+      const d =
+        style !== 'oral' && dirs.includes('to_foreign')
+          ? 'to_foreign'
+          : (due[0] ?? (dirs.includes('to_foreign') && !st('to_foreign') ? 'to_foreign' : [...dirs].sort((a, b) => last(a) - last(b))[0]));
+      const s = st(d);
+      const card = toCard(rs.find((r) => r.list_direction === d)!, d, !s);
+      return {
+        card,
+        due: !!s && s.due_at <= t,
+        dueAt: s?.due_at ?? Infinity,
+        isNew: !s,
+        lastReviewedAt: Math.max(...dirs.map((x) => st(x)?.last_reviewed_at ?? 0)) || null,
+        cost: cost(card),
+      };
+    });
+    const picked =
+      examKind === 'mix'
+        ? pickExamWords(cands, examWordsPerRound(examDaysLeft!, n), n)
+        : pickExamWords(cands, Infinity, MAX_ROUND_SIZE);
+    examCards = picked.map((p) => (!p.due && !p.isNew ? { ...p.card, extra: true } : p.card));
+    examTasks = picked.reduce((sum, p) => sum + p.cost, 0);
+  }
+
+  // ── the normal vocabulary ("Fundus") ──
   const due: { card: SessionCard; dueAt: number }[] = [];
   const fresh: SessionCard[] = [];
+  const freshKnown: SessionCard[] = [];
   const rest: RestCandidate<SessionCard>[] = [];
-  for (const r of rows)
-    for (const d of directionsOf(r.list_direction)) {
-      if (choice !== 'mixed' && d !== choice) continue;
+  for (const r of rows) {
+    const dirs = directionsOf(r.list_direction).filter((d) => choice === 'mixed' || d === choice);
+    if (!seen(r.vocab_id)) {
+      // A new word: one card (productive if possible; the "Kennenlernen" card comes with it).
+      const d = dirs.includes('to_foreign') && share > 0 ? 'to_foreign' : dirs[0];
+      if (d) fresh.push(toCard(r, d, true));
+      continue;
+    }
+    for (const d of dirs) {
       const s = stateOf(r.vocab_id, d);
-      // directionsOf gives to_native first: a new word is met receptively first.
-      if (!s) fresh.push(toCard(r, d, true));
+      if (!s) freshKnown.push(toCard(r, d, true));
       else if (s.due_at <= t) due.push({ card: toCard(r, d, false), dueAt: s.due_at });
       else rest.push({ card: toCard(r, d, false), lastGrade: s.last_grade as Grade | null, lastReviewedAt: s.last_reviewed_at, mastery: masteryOf(s) });
     }
+  }
   due.sort((a, b) => a.dueAt - b.dueAt);
-  const dueCards = share > 0 && share < 1 ? pickByShare(due.map((d) => d.card), due.length, share) : due.map((d) => d.card);
-  const introducedToday = await introducedOn(db, kid.id, t);
+  const fundTasks = exam ? (examKind === 'mix' ? Math.max(0, n - examTasks) : 0) : n;
+  const introducedToday = await introducedOn(db, kid, lang, t);
+  const examSoon = lang ? await examSoonIn(db, kid, lang, t) : false;
   const filled = fillPackage({
-    due: dueCards,
+    due: due.map((d) => d.card),
     fresh,
+    freshKnown,
     rest,
-    size,
-    sessionSize: kid.session_size,
-    newBudget: newWordBudget({
-      dailyLimit: kid.daily_new_limit,
-      introducedToday,
-      sessionSize: kid.session_size,
-      size,
-      exam: !!exam,
-    }),
+    n: fundTasks,
+    extras: size != null,
+    share,
+    newBudget: newWordBudget({ dailyLimit: kid.daily_new_limit, introducedToday, examSoon }),
+    newCost: cost,
+    // The receptive share holds for the whole round, test words included.
+    receptiveCap: receptiveSlots(exam ? n : fundTasks, share) - examCards.filter((c) => c.direction === 'to_native').length,
+    overflowNew: !examSoon,
   });
-  let cards: SessionCard[] = filled.cards.map(({ card, kind }) => (kind === 'extra' ? { ...card, extra: true } : card));
-  // A new word introduced receptively gets its productive question in the same round.
-  for (const c of [...cards])
-    if (c.isNew && c.direction === 'to_native') {
-      const productive = fresh.find((f) => f.vocabId === c.vocabId && f.direction === 'to_foreign');
-      if (productive && !cards.includes(productive)) cards.push(productive);
-    }
-  const rowOf = new Map(rows.map((r) => [r.vocab_id, r]));
-  cards = withIntros(cards, (id) => !!stateOf(id, 'to_native'), (c) => toCard(rowOf.get(c.vocabId)!, 'to_native', true));
+  const fund = filled.cards.map(({ card, kind }) => (kind === 'extra' ? { ...card, extra: true } : card));
+  const rowOf = new Map([...rows, ...examRows].map((r) => [r.vocab_id, r]));
+  let cards = withIntros(interleave(examCards, fund), seen, (c) => toCard(rowOf.get(c.vocabId)!, 'to_native', true));
   cards = mixDirections(cards, share);
   return {
     cards,
     dueTotal: due.length,
     newAvailable: fresh.length,
     newToday: introducedToday,
-    extraRound: filled.extraRound,
+    extraRound: !exam && filled.extraRound,
     exam,
+    /** Test rounds: "mix" (test words + normal vocabulary), "probe" (practice test the day before: all test words) or "warmup" (test day). */
+    examKind,
+    examDaysLeft,
+    /** Test words in this round. */
+    examWords: examCards.length,
     /** The language of this round (null = no words), and all languages in scope. */
     lang,
     langs,
     /** Directions the lists of this round allow, and the choice that applies. */
     allowed: [...allowed],
     direction: choice,
+    /** Productive share that applied. */
+    share,
   };
 };
 
@@ -1091,20 +1198,21 @@ export const wordLevel = (dirs: Level[]): Level => {
   return min === 'new' && dirs.some((d) => d !== 'new') ? 'learning' : min;
 };
 
-/** When all words are "dran": new cards are introduced up to the kid's
- * daily_new_limit per day (counted in cards, all lists together, see
- * packages.ts#newWordBudget), so with both directions that is about half as
- * many words. Assumes the kid practises every day. */
+/** When all words are "dran": new words are introduced at newWordsPerDay
+ * (the kid's daily_new_limit read as words, at most 5 a day; see
+ * packages.ts#newWordBudget), counted in words – a word learned in both
+ * directions is one new word. Assumes the kid practises every day (and no
+ * test pauses new words). */
 export const newWordsPace = (lists: ListProgress[], dailyNewLimit: number) => {
   const active = lists.filter((l) => l.active);
   const newWords = active.reduce((n, l) => n + l.levels.new, 0);
-  const newCards = active.reduce((n, l) => n + l.newCards, 0);
-  if (!newCards || dailyNewLimit < 1) return { newWords, wordsPerDay: 0, days: 0 };
+  const perDay = newWordsPerDay(dailyNewLimit);
+  if (!newWords || perDay < 1) return { newWords, wordsPerDay: 0, days: 0 };
   return {
     newWords,
-    /** New words per practised day (rounded, at least 1). */
-    wordsPerDay: Math.max(1, Math.round((dailyNewLimit * Math.max(newWords, 1)) / newCards)),
-    days: Math.ceil(newCards / dailyNewLimit),
+    /** New words per practised day. */
+    wordsPerDay: perDay,
+    days: Math.ceil(newWords / perDay),
   };
 };
 
@@ -1425,8 +1533,8 @@ export const examForKidSql = (alias: string, kidParam: string) =>
 /** Which words: a whole list, or – combinable – the words with any of some
  * tags plus explicit words (id, foreign or native text), minus words with an
  * excluded tag; a range of positions (1 = first word as list_vocab shows it)
- * narrows the list first. direction defaults to the list's assignment, else
- * to_native. */
+ * narrows the list first. direction defaults to to_foreign (Deutsch →
+ * Fremdsprache, as most school tests ask). */
 export interface ExamSelection {
   list: string;
   from?: number;
@@ -1506,7 +1614,7 @@ const resolveExamWords = async (db: D1Database, familyId: string, kid: Kid | nul
         .bind(kid.id, list.id)
         .first<{ direction: ListDirection }>()
     : null;
-  const direction = sel.direction ?? assigned?.direction ?? 'to_native';
+  const direction = sel.direction ?? 'to_foreign';
   if (!isListDirection(direction)) throw new UserError('Richtung muss to_native, to_foreign oder both sein.');
   return { list, vocab: chosen, direction, assigned: !!assigned };
 };
@@ -1666,6 +1774,20 @@ export const kidExams = async (db: D1Database, kid: Kid, opts: { includePast?: b
     }),
   );
 };
+
+/** Test days of a kid with their languages: on a test day the language's
+ * to-dos count as done ("Heute zu tun", daily goal, streak). */
+export const kidExamDays = async (db: D1Database, kidId: string) =>
+  (
+    await db
+      .prepare(
+        `SELECT DISTINCT e.date, l.foreign_lang AS lang FROM exams e JOIN exam_vocab ev ON ev.exam_id = e.id
+         JOIN vocab v ON v.id = ev.vocab_id JOIN lists l ON l.id = v.list_id WHERE ${examForKidSql('e', '?1')}`,
+      )
+      .bind(kidId)
+      .all<{ date: string; lang: string }>()
+      .catch(() => ({ results: [] as { date: string; lang: string }[] }))
+  ).results;
 
 /** The words of an exam (for MCP list_exams). */
 export const examWords = async (db: D1Database, examId: string) =>

@@ -38,7 +38,7 @@ describe('families', () => {
 });
 
 describe('vocabulary and sessions', () => {
-  it('builds sessions: due first, new words limited, a new word asked both ways in the same round', async () => {
+  it('builds sessions: due first, new words limited (in words), a new word met once before it is asked', async () => {
     const { family } = await setup('learner');
     const kid = await data.createKid(db, family.id, { name: 'Mia', daily_new_limit: 3, session_size: 10 });
     const list = await data.createList(db, family.id, { name: 'Unit 1', foreign_lang: 'en' });
@@ -52,26 +52,35 @@ describe('vocabulary and sessions', () => {
 
     const t = Date.UTC(2026, 2, 2, 15);
     const s1 = await data.buildSession(db, kid, t);
-    // A new word is met receptively first, then asked productively later in the same round.
-    expect(s1.cards.map((c) => `${c.prompt}|${c.direction}`)).toEqual(['dog|to_native', 'cat|to_native', 'der Hund|to_foreign', 'die Katze|to_foreign']);
-    expect(s1.cards[0]).toMatchObject({ answer: 'der Hund', promptLang: 'en', answerLang: 'de', isNew: true });
-
-    await data.recordReview(db, kid, { vocabId: s1.cards[0].vocabId, direction: 'to_native', grade: 'good', mode: 'learn' }, t);
-    await data.recordReview(db, kid, { vocabId: s1.cards[1].vocabId, direction: 'to_native', grade: 'again', mode: 'learn' }, t);
-    // The daily limit of 3 new cards counts the 2 introduced today.
-    const s2 = await data.buildSession(db, kid, t + 1000);
-    expect(s2.cards.map((c) => `${c.prompt}|${c.direction}`)).toEqual(['der Hund|to_foreign']);
-
-    // Next day: the forgotten card is due (FSRS waits 3 days with the known
-    // one); the productive cards not answered yet and the next word are new.
-    const s3 = await data.buildSession(db, kid, t + DAY);
-    expect(s3.cards.filter((c) => !c.isNew).map((c) => c.prompt).sort()).toEqual(['cat']);
-    expect(s3.cards.filter((c) => c.isNew).map((c) => `${c.prompt}|${c.direction}`)).toEqual([
+    // 3 new words: each met once ("Kennenlernen", ungraded), then asked German → English.
+    const show = (cs: data.SessionCard[]) => cs.map((c) => `${c.prompt}|${c.direction}${c.intro ? '|intro' : ''}`);
+    expect(show(s1.cards)).toEqual([
+      'dog|to_native|intro',
+      'cat|to_native|intro',
+      'house|to_native|intro',
       'der Hund|to_foreign',
-      'house|to_native',
       'die Katze|to_foreign',
       'das Haus|to_foreign',
     ]);
+    expect(s1.cards[0]).toMatchObject({ answer: 'der Hund', promptLang: 'en', answerLang: 'de', isNew: true });
+
+    await data.recordReview(db, kid, { vocabId: added[0].id, direction: 'to_foreign', grade: 'good', mode: 'learn' }, t);
+    await data.recordReview(db, kid, { vocabId: added[1].id, direction: 'to_foreign', grade: 'again', mode: 'learn' }, t);
+    // The daily limit of 3 new words counts the 2 introduced today.
+    const s2 = await data.buildSession(db, kid, t + 1000);
+    expect(show(s2.cards)).toEqual(['house|to_native|intro', 'das Haus|to_foreign']);
+
+    // Next day: the forgotten word is due (FSRS waits 3 days with the known
+    // one), the next words are new; written rounds ask nothing receptively.
+    const s3 = await data.buildSession(db, kid, t + DAY, { style: 'written' });
+    expect(s3.cards.filter((c) => !c.isNew).map((c) => c.prompt)).toEqual(['die Katze']);
+    expect(s3.cards.filter((c) => c.isNew && !c.intro).map((c) => `${c.prompt}|${c.direction}`)).toEqual(['das Haus|to_foreign', 'gehen|to_foreign']);
+    expect(s3.cards.every((c) => c.direction === 'to_foreign' || c.intro)).toBe(true);
+    // Oral: the listening direction of the known words may come in (at most 30 %).
+    const o3 = await data.buildSession(db, kid, t + DAY, { style: 'oral', size: 10 });
+    const receptive = o3.cards.filter((c) => c.direction === 'to_native' && !c.intro);
+    expect(receptive.length).toBeGreaterThan(0);
+    expect(receptive.length).toBeLessThanOrEqual(3);
 
     const p = await data.kidProgress(db, kid, t + 1000);
     expect(p.lists[0]).toMatchObject({ cards: 8, seen: 2, due: 0 });
@@ -113,9 +122,10 @@ describe('word levels', () => {
     expect(data.wordLevel(['new', 'new'])).toBe('new');
     expect(data.wordLevel(['secure'])).toBe('secure');
   });
-  it('estimates when all new words are "dran" (the limit counts cards)', () => {
+  it('estimates when all new words are "dran" (5 words a day at most)', () => {
     const l = { active: true, levels: { new: 60, learning: 0, almost: 0, secure: 0 }, newCards: 120 } as data.ListProgress;
     expect(data.newWordsPace([l], 10)).toEqual({ newWords: 60, wordsPerDay: 5, days: 12 });
+    expect(data.newWordsPace([l], 3)).toEqual({ newWords: 60, wordsPerDay: 3, days: 20 });
     expect(data.newWordsPace([{ ...l, active: false }], 10)).toEqual({ newWords: 0, wordsPerDay: 0, days: 0 });
   });
 });

@@ -159,7 +159,7 @@ describe('class lists: ownership and visibility', () => {
     expect(await names(eva)).toEqual([]); // not in the class
 
     // Results stay per kid.
-    await data.recordReview(db, ben, { vocabId: added[0].id, direction: 'to_native', grade: 'good', mode: 'learn' }, t);
+    await data.recordReview(db, ben, { vocabId: added[0].id, direction: 'to_foreign', grade: 'good', mode: 'learn' }, t);
     const [benExam] = await data.kidExams(db, ben, { t });
     const [miaExam] = await data.kidExams(db, mia, { t });
     expect(benExam.readiness.unseen).toBe(1);

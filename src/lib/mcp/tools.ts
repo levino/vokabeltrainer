@@ -6,6 +6,7 @@ import * as data from '../db';
 import { type Family, type Kid, languageName, type User, UserError } from '../db';
 import { berlinDate, countdown, shortDate, weekdayOf } from '../exam';
 import { gamificationLines, getGoals, kidOverview, statusLines, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from '../gamification';
+import { newWordsPerDay } from '../packages';
 import { levelSummary } from '../srs';
 import { enqueueSpeech, type JobQueue, vocabJobs } from '../tts-queue';
 import { classLabel, classListImpact, myClasses, classLists } from '../classes';
@@ -41,7 +42,7 @@ const DIRECTION_LABEL: Record<data.ListDirection, string> = {
   both: 'beide Richtungen',
 };
 const kidLine = (k: Kid) =>
-  `${k.emoji} ${k.name} (id ${k.id}) · ${k.daily_new_limit} neue/Tag · ${k.session_size} Aufgaben/Runde`;
+  `${k.emoji} ${k.name} (id ${k.id}) · ${newWordsPerDay(k.daily_new_limit)} neue Wörter/Tag · ${k.session_size} Aufgaben/Runde`;
 
 const berlinToday = () => berlinDate(Date.now());
 const dateLabel = (date: string) => `${weekdayOf(date)}, ${shortDate(date)}${date.slice(0, 4)}`;
@@ -152,7 +153,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       inputSchema: {
         name: required('Vorname des Kindes'),
         emoji: optStr('Optional: Emoji als Avatar, z. B. 🦊'),
-        daily_new_limit: optInt('Neue Wörter pro Tag (Standard 10)'),
+        daily_new_limit: optInt('Neue Wörter pro Tag (gezählt in Wörtern, Standard und höchstens 5; höchstens 3 pro Runde)'),
         session_size: optInt('Aufgaben pro Lernrunde (Standard 10, höchstens 20; jede Antwort zählt, richtig oder falsch)'),
       },
     },
@@ -484,7 +485,8 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         '',
         'Details:',
         `Heute: ${p.reviewsToday} Abfragen, davon ${p.correctToday} gewusst`,
-        `Heute zu tun: ${todos.items.filter((i) => i.done).length} von ${todos.items.length} erledigt${todos.items.length ? ` (${todos.items.map((i) => `${i.done ? '✅' : '⬜'} ${i.title}${i.tag ? ` – ${i.tag}` : ''}`).join('; ')})` : ''}`,
+        `Heute zu tun: ${todos.items.filter((i) => i.done).length} von ${todos.items.length} erledigt${todos.items.length ? ` (${todos.items.map((i) => `${i.done ? '✅' : '⬜'} ${i.title}${i.tag ? ` – ${i.tag}` : ''}${i.examKind && i.hint ? ` (${i.hint})` : ''}`).join('; ')})` : ''}`,
+        'So wird geübt: schriftlich nur Deutsch → Fremdsprache (auf Papier, nur richtig, wenn es genau so dasteht), mündlich 70 % Deutsch → Fremdsprache und 30 % Hören → Deutsch; ein neues Wort wird erst einmal gezeigt, vorgelesen und abgeschrieben (ohne Bewertung), dann abgefragt.',
         `Letzte 7 Tage: ${days.map((d) => `${weekdayOf(d.date).slice(0, 2)} ${shortDate(d.date)} ${d.rounds} Runden/${d.answers} Antworten`).join(' · ')}`,
         ...(await gamificationLines(db, kid)),
         '',
@@ -494,7 +496,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
             `- „${l.name}“${l.active ? '' : ' (pausiert)'}: ${l.words} Wörter: ${levelSummary(l.levels, ', ')} · ${l.due} jetzt fällig`,
         ),
         ...(pace.newWords
-          ? [`Noch nicht dran: ${pace.newWords} Wörter – bis zu ${pace.wordsPerDay} neue pro Tag (Limit ${kid.daily_new_limit} neue Karten/Tag, jede Richtung zählt einzeln), alle in etwa ${pace.days} ${pace.days === 1 ? 'Tag' : 'Tagen'} dran, wenn täglich geübt wird.`]
+          ? [`Noch nicht dran: ${pace.newWords} Wörter – bis zu ${pace.wordsPerDay} neue Wörter pro Tag (höchstens 3 pro Runde; in den 3 Tagen vor einem Test keine neuen außer Testwörtern), alle in etwa ${pace.days} ${pace.days === 1 ? 'Tag' : 'Tagen'} dran, wenn täglich geübt wird.`]
           : []),
       ];
       if (exams.length) lines.push('', 'Vokabeltests:', ...exams.map((e) => `- ${examLine(e)}`));
@@ -527,7 +529,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       .array(z.string())
       .optional()
       .describe('Optional: diese Wörter (Fremdwort, Übersetzung oder ID aus list_vocab), auch zusätzlich zu tags. Ohne tags/words: alle Wörter der Liste.'),
-    direction: direction.optional().describe('Abfragerichtung im Test; Standard: wie die Liste dem Kind zugewiesen ist, sonst to_native.'),
+    direction: direction.optional().describe('Abfragerichtung im Test; Standard: to_foreign (Deutsch → Fremdsprache).'),
   };
   const selectionOf = (a: {
     list: string;
@@ -552,7 +554,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     {
       title: 'Vokabeltest eintragen',
       description:
-        'Trägt einen anstehenden Vokabeltest (Klassenarbeit, Test) ein. Ist die Liste eine Klassenliste, gilt der Test für die ganze Klasse (alle Kinder der Klasse sehen ihn; jedes Kind hat seinen eigenen Stand) – außer mit family_only=true, dann nur für das angegebene Kind. Das Kind sieht ihn auf seiner Startseite mit Countdown, Bereitschaft und „Für den Test üben“; die Wörter werden bis zum Termin öfter wiederholt, in der Testrichtung. Wörter: alle einer Liste, alle mit bestimmten Tags (z. B. Seiten), einzelne Wörter oder Kombinationen (Tags + Extra-Wörter, exclude_tags); from_position/to_position grenzen vorher auf einen Bereich ein. Weitere Listen mit update_exam (add=true) hinzufügen.',
+        'Trägt einen anstehenden Vokabeltest (Klassenarbeit, Test) ein. Ist die Liste eine Klassenliste, gilt der Test für die ganze Klasse (alle Kinder der Klasse sehen ihn; jedes Kind hat seinen eigenen Stand) – außer mit family_only=true, dann nur für das angegebene Kind. Das Kind sieht ihn auf seiner Startseite mit Countdown, Bereitschaft und „Für den Test üben“. Bis zum Termin mischen die täglichen Runden Testwörter (in der Testrichtung) und den übrigen Wortschatz: mehr als 7 Tage vorher 2 von 10 Aufgaben, 4–7 Tage 5, 2–3 Tage 6, am Vortag 7 und die schriftliche Runde wird ein Probetest auf Papier mit allen Testwörtern; am Testtag gelten die Aufgaben als erledigt (freiwilliges Aufwärmen). In den 3 Tagen vorher kommen keine neuen Wörter außer Testwörtern dazu. Wörter: alle einer Liste, alle mit bestimmten Tags (z. B. Seiten), einzelne Wörter oder Kombinationen (Tags + Extra-Wörter, exclude_tags); from_position/to_position grenzen vorher auf einen Bereich ein. Weitere Listen mit update_exam (add=true) hinzufügen.',
       inputSchema: {
         kid: optStr('Name oder ID des Kindes (nötig für Familienlisten oder mit family_only=true)'),
         class: optStr('Optional: Name oder ID der Klasse (Standard: die Klasse der Liste)'),

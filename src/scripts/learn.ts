@@ -291,9 +291,12 @@ export const start = (): (() => void) | void => {
     busy = false;
     bestScore = null;
     praised = false;
-    cardOral = oral && canSpeak(c.answerLang);
+    // "Kennenlernen" cards are not asked: seen, heard, copied once.
+    cardOral = oral && canSpeak(c.answerLang) && !c.intro;
     $('list-name').textContent = c.listName;
-    $('new-badge').hidden = !c.isNew || current.repeat;
+    $('new-badge').hidden = !c.isNew || current.repeat || !!c.intro;
+    $('meet-badge').hidden = !c.intro;
+    $('meet').hidden = true;
     $('cram-badge').hidden = !current.repeat;
     $('extra-badge').hidden = !c.extra || current.repeat;
     $('prompt-lang').textContent = languageName(c.promptLang);
@@ -342,11 +345,42 @@ export const start = (): (() => void) | void => {
     pc.classList.remove('enter');
     void pc.offsetWidth;
     pc.classList.add('enter');
+    if (c.intro) return meet(c);
+    // Oral rounds: foreign → native is listening – the word is read out and
+    // shown only with the answer (if this device can read it out).
+    const listening = oral && c.direction === 'to_native' && canSpeak(c.promptLang);
+    if (listening) {
+      $('prompt').textContent = '👂';
+      $('hint').textContent = cardOral ? 'Hör gut zu und sag es auf Deutsch. Tippe dann auf „Prüfen“.' : 'Hör gut zu und sag es auf Deutsch.';
+    }
     // New foreign words are read out once so the kid hears the pronunciation;
     // the microphone starts listening after that.
-    const intro = c.isNew && c.direction === 'to_native' ? speak(c.prompt, c.promptLang) : Promise.resolve();
+    const intro = (c.isNew || listening) && c.direction === 'to_native' ? speak(c.prompt, c.promptLang) : Promise.resolve();
     if (cardOral) void intro.then(() => (current?.card === c ? listen(c) : undefined));
     cardEvent('shown');
+  };
+
+  /** "Kennenlernen": a new word with its meaning, read out, to copy once – no question, no grade. */
+  const meet = (c: SessionCard) => {
+    $('ask').hidden = true;
+    $('answer-box').hidden = false;
+    $('meet').hidden = false;
+    $('meet-hint').textContent = oral ? 'Neues Wort! Hör gut zu und sprich es einmal nach.' : 'Neues Wort! Hör es dir an und schreib es einmal ab.';
+    $('hear-right').hidden = true;
+    $('practice').hidden = true;
+    void speak(c.prompt, c.promptLang);
+    cardEvent('shown');
+  };
+  /** Next after "Kennenlernen": one task, nothing is graded or sent. */
+  const meetDone = () => {
+    if (!current?.card.intro || $('meet').hidden) return;
+    stopSpeaking();
+    attempts++;
+    const timeUp = Date.now() - startedAt > ROUND_TIME_MS;
+    if (timeUp || !queue.length) {
+      if (startRepeat(timeUp)) return;
+    }
+    show();
   };
 
   /** Shows the answer. `spoken`: the oral result view (verdict, Weiter) instead of ❌/✅. */
@@ -358,7 +392,10 @@ export const start = (): (() => void) | void => {
     $('written-grade').hidden = spoken;
     $('oral-grade').hidden = !spoken;
     $('oral-result').hidden = !spoken;
+    // Written rounds: the strict rule for self-checking.
+    $('strict-hint').hidden = spoken || data.style !== 'written';
     const c = current.card;
+    $('prompt').textContent = c.prompt;
     const f = foreignOf(c);
     $('hear-right').hidden = !canSpeak(f.lang);
     $('practice').hidden = !(oral && canSpeak(f.lang));
@@ -771,6 +808,7 @@ export const start = (): (() => void) | void => {
     on('hear-right', 'click', () => current && void speak(foreignOf(current.card).text, foreignOf(current.card).lang)),
     on('override', 'click', () => decided && setVerdict(decided === 'good' ? 'again' : 'good')),
     on('next', 'click', () => decided && grade(decided)),
+    on('meet-next', 'click', meetDone),
   ];
   document.querySelectorAll<HTMLButtonElement>('.grade').forEach((b) => {
     const fn = () => {
@@ -796,6 +834,11 @@ export const start = (): (() => void) | void => {
         e.preventDefault();
         continueRepeat();
       }
+      return;
+    }
+    if (!$('meet').hidden && (e.key === ' ' || e.key === 'Enter')) {
+      e.preventDefault();
+      meetDone();
       return;
     }
     const asking = !$('ask').hidden;

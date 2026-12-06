@@ -11,7 +11,9 @@ import {
   mixDirections,
   pickByShare,
   pickLanguage,
-  PRODUCTIVE_SHARE,
+  ORAL_PRODUCTIVE_SHARE,
+  productiveShare,
+  receptiveSlots,
   withIntros,
 } from '../src/lib/directions';
 
@@ -45,49 +47,66 @@ describe('direction choice', () => {
   });
 });
 
+describe('productive share', () => {
+  it('is 100 % in written rounds and 70 % in oral rounds', () => {
+    expect(productiveShare('written')).toBe(1);
+    expect(productiveShare(null)).toBe(1);
+    expect(productiveShare('oral')).toBe(0.7);
+    expect(receptiveSlots(10, 1)).toBe(0);
+    expect(receptiveSlots(10, 0.7)).toBe(3);
+  });
+});
+
 describe('pickByShare', () => {
-  it('takes about 75 % productive cards, interleaved, keeping each queue in order', () => {
+  it('enforces the share at selection: excess receptive cards wait, interleaved, each queue in order', () => {
     const cards = [...Array.from({ length: 20 }, (_, i) => card(`f${i}`, 'to_foreign')), ...Array.from({ length: 20 }, (_, i) => card(`n${i}`, 'to_native'))];
-    const out = pickByShare(cards, 20);
-    expect(out).toHaveLength(20);
-    expect(share(out)).toBeCloseTo(PRODUCTIVE_SHARE, 1);
+    const out = pickByShare(cards, 10, ORAL_PRODUCTIVE_SHARE);
+    expect(out).toHaveLength(10);
+    expect(share(out)).toBeCloseTo(0.7, 5);
     const f = out.filter((c) => c.direction === 'to_foreign').map((c) => c.vocabId);
     expect(f).toEqual(f.slice().sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))));
     // Interleaved, not blocked: a receptive card within the first five.
     expect(out.slice(0, 5).some((c) => c.direction === 'to_native')).toBe(true);
+    // Written: no receptive card at all, even if only receptive ones are due.
+    expect(pickByShare(cards.filter((c) => c.direction === 'to_native'), 10, 1)).toHaveLength(0);
   });
 
-  it('fills up from the other direction when one runs out', () => {
-    const out = pickByShare([card('a', 'to_native'), card('b', 'to_native'), card('c', 'to_foreign')], 3);
-    expect(out).toHaveLength(3);
+  it('makes up missing receptive cards with productive ones, never the other way round', () => {
+    expect(pickByShare([card('a', 'to_native'), card('b', 'to_native'), card('c', 'to_foreign')], 3, 0.7)).toHaveLength(2);
+    expect(pickByShare([card('a', 'to_native'), card('c', 'to_foreign'), card('d', 'to_foreign'), card('e', 'to_foreign')], 3, 0.7)).toHaveLength(3);
+    // The kid chose foreign → native: all receptive.
+    expect(pickByShare([card('a', 'to_native'), card('b', 'to_native')], 2, 0)).toHaveLength(2);
   });
 });
 
 describe('mixDirections', () => {
-  it('asks a new word receptively first and productively later in the same round, at least INTRO_GAP cards apart', () => {
+  const meet = (w: string): DirCard => ({ ...card(w, 'to_native', true), intro: true });
+  it('puts a new word\'s "Kennenlernen" card at least INTRO_GAP cards before its productive question', () => {
     const cards: DirCard[] = [];
-    for (const w of ['a', 'b', 'c', 'd']) cards.push(card(w, 'to_native', true), card(w, 'to_foreign', true));
-    for (let i = 0; i < 12; i++) cards.push(card(`due${i}`, 'to_foreign'));
-    const out = mixDirections(cards);
+    for (const w of ['a', 'b', 'c']) cards.push(meet(w), card(w, 'to_foreign', true));
+    for (let i = 0; i < 4; i++) cards.push(card(`due${i}`, 'to_foreign'));
+    const out = mixDirections(cards, 1);
     expect(out).toHaveLength(cards.length);
-    for (const w of ['a', 'b', 'c', 'd']) {
-      const rec = out.findIndex((c) => c.vocabId === w && c.direction === 'to_native');
+    for (const w of ['a', 'b', 'c']) {
+      const rec = out.findIndex((c) => c.vocabId === w && c.intro);
       const prod = out.findIndex((c) => c.vocabId === w && c.direction === 'to_foreign');
       expect(rec).toBeGreaterThanOrEqual(0);
       expect(prod - rec).toBeGreaterThan(INTRO_GAP);
     }
+    // Introductions are spread, not three in a row.
+    expect(out.slice(0, 3).filter((c) => c.intro).length).toBeLessThan(3);
   });
 
   it('mixes the directions instead of blocking them', () => {
-    const cards = [...Array.from({ length: 9 }, (_, i) => card(`f${i}`, 'to_foreign')), ...Array.from({ length: 3 }, (_, i) => card(`n${i}`, 'to_native'))];
-    const out = mixDirections(cards);
-    const firstHalf = out.slice(0, 6);
+    const cards = [...Array.from({ length: 7 }, (_, i) => card(`f${i}`, 'to_foreign')), ...Array.from({ length: 3 }, (_, i) => card(`n${i}`, 'to_native'))];
+    const out = mixDirections(cards, 0.7);
+    const firstHalf = out.slice(0, 5);
     expect(firstHalf.some((c) => c.direction === 'to_native')).toBe(true);
     expect(firstHalf.some((c) => c.direction === 'to_foreign')).toBe(true);
   });
 
   it('still puts the productive card last in a round too short for the gap', () => {
-    const out = mixDirections([card('a', 'to_foreign', true), card('a', 'to_native', true)]);
+    const out = mixDirections([card('a', 'to_foreign', true), meet('a')], 1);
     expect(dirs(out)).toEqual(['a<', 'a>']);
   });
 
@@ -100,14 +119,14 @@ describe('mixDirections', () => {
 describe('withIntros', () => {
   const intro = (c: DirCard): DirCard => ({ ...c, direction: 'to_native' });
 
-  it('introduces a never-seen word receptively before it is asked productively', () => {
+  it('gives a never-seen word an ungraded "Kennenlernen" card before its productive question', () => {
     const out = withIntros([card('new', 'to_foreign', true), card('old', 'to_foreign')], () => false, intro);
     expect(dirs(out)).toEqual(['new<', 'new>', 'old>']);
     expect(out[0].intro).toBe(true);
   });
 
-  it('skips words already met receptively or with a receptive card in the round', () => {
+  it('skips words the kid has already met', () => {
     expect(withIntros([card('a', 'to_foreign', true)], () => true, intro)).toHaveLength(1);
-    expect(withIntros([card('a', 'to_native', true), card('a', 'to_foreign', true)], () => false, intro)).toHaveLength(2);
+    expect(withIntros([card('a', 'to_native', true)], () => false, intro)).toHaveLength(1);
   });
 });

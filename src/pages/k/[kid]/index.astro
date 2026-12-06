@@ -7,9 +7,9 @@ import { conjLanguages } from '../../../lib/conj-db';
 import { kidStreak, tage } from '../../../lib/gamification';
 import { findKid, kidProgress, kidTodos, languageName, openTest, UserError } from '../../../lib/db';
 import { choicesFor, type Direction, directionLabel, directionParam } from '../../../lib/directions';
-import { countdown } from '../../../lib/exam';
+import { countdown, examRoundKind } from '../../../lib/exam';
 import { PACKAGE_SIZES } from '../../../lib/packages';
-import { STYLE_ICON, STYLE_PARAM } from '../../../lib/plan';
+import { examHint, STYLE_ICON, STYLE_PARAM } from '../../../lib/plan';
 import { levelSummary } from '../../../lib/srs';
 
 const family = Astro.locals.family!;
@@ -69,9 +69,9 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
                   <span class="what">
                     <strong>{it.title}</strong>
                     {it.tag && <span class="pill tag">{it.tag}</span>}
-                    {it.hint && !it.done && <span class="small hint">{it.hint}</span>}
+                    {it.hint && (!it.done || it.examKind === 'warmup') && <span class="small hint">{it.hint}</span>}
                   </span>
-                  <span class="go">{it.done ? 'Noch mal' : 'Los ▶'}</span>
+                  <span class="go">{it.examKind === 'warmup' ? 'Aufwärmen' : it.done ? 'Noch mal' : 'Los ▶'}</span>
                 </a>
               </li>
             ))}
@@ -95,6 +95,7 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
           <span style={`width:${pct(r.shaky, r.total)}%; background: #fcd34d`}></span>
         </div>
         <p class="feedback">{r.message}</p>
+        <p class="small muted mixinfo">{examHint(examRoundKind(daysLeft, null), daysLeft, kid.session_size || 10)}</p>
         <div class="row">
           <a class="btn examgo" href={learn({ exam: exam.id, n: kid.session_size || 10 })}>Für den Test üben ▶</a>
           <form method="post" action={`/k/${kid.id}/test`}>

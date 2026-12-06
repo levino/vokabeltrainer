@@ -61,6 +61,39 @@ export const examDueAt = (dueAt: number, lastReviewedAt: number | null, examDate
   return cap == null ? dueAt : Math.min(dueAt, startOfDayPlus(lastReviewedAt, cap));
 };
 
+/**
+ * Testmischung: how many of a round's tasks go to the words of an upcoming
+ * test, by days left (out of 10; scaled to the round size). The rest of the
+ * round is the kid's normal vocabulary ("Fundus"), so nothing piles up while
+ * a test is coming, and the test words are spaced over the days before it
+ * (Cepeda et al. 2008: gaps of 20–40 % of the time to the test; Kornell 2009:
+ * spacing beats cramming). The day before, the written round is a practice
+ * test with all test words; on the test day an optional warm-up with all of
+ * them (EXAM_ALL). After the test the words simply follow the normal schedule.
+ */
+export const EXAM_MIX: readonly { minDays: number; of10: number }[] = [
+  { minDays: 8, of10: 2 },
+  { minDays: 4, of10: 5 },
+  { minDays: 2, of10: 6 },
+  { minDays: 1, of10: 7 },
+];
+/** Marker: every test word (warm-up on the test day, practice test the day before). */
+export const EXAM_ALL = Infinity;
+/** Test words in a round of `n` tasks with `daysLeft` days to the test
+ * (0 = test day → all; negative = over → all, when asked for explicitly). */
+export const examWordsPerRound = (daysLeft: number, n = 10): number => {
+  if (daysLeft <= 0) return EXAM_ALL;
+  const row = EXAM_MIX.find((r) => daysLeft >= r.minDays)!;
+  return Math.max(1, Math.round((row.of10 * n) / 10));
+};
+/** No new words from the normal vocabulary this many days before a test
+ * (test words themselves are introduced right away). */
+export const NO_NEW_BEFORE_EXAM_DAYS = 3;
+/** Which kind of round an exam to-do is: the mix, the practice test on paper
+ * (written round the day before: all test words) or the warm-up (test day). */
+export const examRoundKind = (daysLeft: number, style: 'oral' | 'written' | null): 'mix' | 'probe' | 'warmup' =>
+  daysLeft <= 0 ? 'warmup' : daysLeft === 1 && style === 'written' ? 'probe' : 'mix';
+
 // ────────────────────────────────── readiness ──────────────────────────────────
 
 /** One exam card (word × direction) with the kid's latest answer to it. */

@@ -6,7 +6,7 @@ import { db, speechFor } from '../../../lib/config';
 import { buildPackage, examItemStates, findKid, findList, languageName, setPracticeDirection, UserError } from '../../../lib/db';
 import { choicesFor, DIRECTION_PARAM, type DirectionChoice, directionLabel, directionParam } from '../../../lib/directions';
 import { berlinDate, daysBetween } from '../../../lib/exam';
-import { parsePackageSize, ROUND_TIME_MS, roundCap } from '../../../lib/packages';
+import { MAX_ROUND_SIZE, parsePackageSize, ROUND_TIME_MS, roundCap } from '../../../lib/packages';
 
 const family = Astro.locals.family!;
 let kid: Kid;
@@ -22,6 +22,11 @@ const q = Astro.url.searchParams;
 const wanted = DIRECTION_PARAM[q.get('richtung') ?? ''] as DirectionChoice | undefined;
 if (wanted && wanted !== kid.practice_direction) kid = await setPracticeDirection(db(), kid, wanted);
 const size = parsePackageSize(q.get('n'));
+// Practice style, chosen per round: written (paper, self-check) or oral (say it, Azure checks).
+const modus = q.get('modus');
+const speech = speechFor(Astro.url);
+const oralReady = !!speech.recognize;
+const style = modus === 'muendlich' && oralReady ? 'oral' : modus === 'schriftlich' || modus === 'muendlich' ? 'written' : null;
 const listId = q.get('list') ? (await findList(db(), family.id, q.get('list')!).catch(() => null))?.id : undefined;
 const pkg = await buildPackage(db(), kid, {
   size,
@@ -29,6 +34,7 @@ const pkg = await buildPackage(db(), kid, {
   lang: listId ? undefined : q.get('lang') || undefined,
   tag: q.get('tag') || undefined,
   examId: q.get('exam') || undefined,
+  style,
 }).catch((e) => {
   if (e instanceof UserError) return null;
   throw e;
@@ -36,7 +42,17 @@ const pkg = await buildPackage(db(), kid, {
 if (!pkg) return Astro.redirect(`/k/${kid.id}`);
 const cards = pkg.cards;
 const foreignName = pkg.lang ? languageName(pkg.lang) : 'Fremdsprache';
-const title = pkg.exam ? `Für den Test üben: ${pkg.exam.name}` : pkg.extraRound ? `Extra-Runde ${foreignName}` : foreignName;
+const title = pkg.exam
+  ? pkg.examKind === 'probe'
+    ? `Probetest auf Papier: ${pkg.exam.name}`
+    : pkg.examKind === 'warmup'
+      ? `Aufwärmen: ${pkg.exam.name}`
+      : `Für den Test üben: ${pkg.exam.name}`
+  : pkg.extraRound
+    ? `Extra-Runde ${foreignName}`
+    : foreignName;
+// "5 Testwörter + 5 aus deinem Wortschatz"
+const examMix = pkg.examKind === 'mix' ? `${pkg.examWords} ${pkg.examWords === 1 ? 'Testwort' : 'Testwörter'} + ${pkg.cards.filter((c) => !c.intro).length - pkg.examWords} aus deinem Wortschatz` : null;
 const exam = pkg.exam
   ? {
       id: pkg.exam.id,
@@ -47,11 +63,6 @@ const exam = pkg.exam
     }
   : null;
 
-// Practice style, chosen per round: written (paper, self-check) or oral (say it, Azure checks).
-const modus = q.get('modus');
-const speech = speechFor(Astro.url);
-const oralReady = !!speech.recognize;
-const style = modus === 'muendlich' && oralReady ? 'oral' : modus === 'schriftlich' || modus === 'muendlich' ? 'written' : null;
 const withParams = (set: Record<string, string>) => {
   const u = new URLSearchParams(q);
   for (const [k, v] of Object.entries(set)) u.set(k, v);
@@ -61,7 +72,8 @@ const withParams = (set: Record<string, string>) => {
 const choices = pkg.exam ? [] : choicesFor(new Set(pkg.allowed));
 const nativeName = cards[0] ? languageName(cards[0].direction === 'to_native' ? cards[0].answerLang : cards[0].promptLang) : 'Deutsch';
 // A round is a fixed number of answers (and at most ROUND_TIME_MS), not "until everything is right".
-const cap = roundCap(size, kid.session_size);
+// Practice test and warm-up: every test word once (up to the biggest round).
+const cap = pkg.examKind === 'probe' || pkg.examKind === 'warmup' ? Math.min(MAX_ROUND_SIZE, Math.max(1, cards.length)) : roundCap(size, kid.session_size);
 const tasks = Math.min(cards.length, cap);
 const ROUND_MINUTES = Math.round(ROUND_TIME_MS / 60_000);
 const payload = {
@@ -132,7 +144,9 @@ const payload = {
               ))}
             </div>
           )}
-          {pkg.exam && <p class="small muted">Gefragt wird wie im Test.</p>}
+          {examMix && <p class="small muted">{examMix}. Die Testwörter werden gefragt wie im Test.</p>}
+          {pkg.examKind === 'probe' && <p class="small muted">Schreib alle Testwörter auf ein Blatt, wie morgen im Test. Danach deckst du auf und prüfst selbst.</p>}
+          {pkg.examKind === 'warmup' && <p class="small muted">Heute ist der Test. Diese Runde ist freiwillig – einmal alle Testwörter zum Aufwärmen.</p>}
           {style === 'oral' && <p class="small muted">Das Mikrofon hört bei jedem Wort gleich zu. Sag die Lösung und tippe auf „Prüfen“.</p>}
         </div>
         <div class="actions">
@@ -142,7 +156,7 @@ const payload = {
     )}
 
     <section id="stage" class="stage" hidden>
-      <div class="meta"><span id="list-name"></span><span id="new-badge" class="pill new" hidden>Neu</span><span id="cram-badge" class="pill" hidden>Nochmal</span><span id="extra-badge" class="pill extra" hidden>Extra-Runde</span><ReportProblem /></div>
+      <div class="meta"><span id="list-name"></span><span id="new-badge" class="pill new" hidden>Neu</span><span id="meet-badge" class="pill new" hidden>Kennenlernen</span><span id="cram-badge" class="pill" hidden>Nochmal</span><span id="extra-badge" class="pill extra" hidden>Extra-Runde</span><ReportProblem /></div>
       <p id="notice" class="notice" hidden></p>
 
       <div class="cardarea">
@@ -198,10 +212,15 @@ const payload = {
           <p id="checking" class="hint checking" hidden>Ich höre mir das an … 👂</p>
         </div>
         <div id="written-grade" hidden>
+          <p class="hint strict" id="strict-hint" hidden>Nur richtig, wenn es genau so dasteht – mit Artikel und Akzenten.</p>
           <div class="grades">
             <button type="button" class="grade again" data-grade="again">❌<span>Falsch</span></button>
             <button type="button" class="grade good" data-grade="good">✅<span>Richtig</span></button>
           </div>
+        </div>
+        <div id="meet" class="meet" hidden>
+          <p class="hint" id="meet-hint">Neues Wort! Hör es dir an und schreib es einmal ab.</p>
+          <div class="row center"><button type="button" id="meet-next" class="btn-big next">Weiter ▶</button></div>
         </div>
         <div id="oral-grade" class="oral-grade" hidden>
           <button type="button" id="override" class="btn-ghost"></button>
@@ -299,6 +318,7 @@ const payload = {
   .answer-box { display: flex; flex-direction: column; gap: 0.6rem; }
   .actions { flex: none; display: flex; flex-direction: column; gap: 0.5rem; align-items: stretch; }
   .ask { text-align: center; }
+  .hint.strict { font-size: 0.95rem; margin: 0 0 0.4rem; }
   .hint { text-align: center; color: var(--muted); font-size: 1.05rem; margin: 0.2rem 0 0.4rem; }
   .center { justify-content: center; text-align: center; }
   .reveal { background: var(--c); min-width: min(14rem, 100%); font-size: 1.5rem; }
