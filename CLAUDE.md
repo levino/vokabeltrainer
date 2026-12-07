@@ -18,3 +18,5 @@
   Regeln zu erfinden. Abweichungen nur mit Begründung und Levins OK.
 - Befunde und Entscheidungsfragen an Levin im Fließtext erklären (User-Story,
   ist das gewollt, was machen andere, was ist üblich), nicht als Abfrage-Fenster.
+- Vorlesen nur mit Azure-Clips (R2-Cache, Retry). Nie die Sprachausgabe des
+  Browsers verwenden; schlägt Azure fehl, „Kein Ton verfügbar“ anzeigen.
