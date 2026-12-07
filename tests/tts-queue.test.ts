@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type AudioStore, speechCacheKey, type Synthesizer } from '../src/lib/speech';
-import { consumeDistractors, consumeSpeech, enqueueDistractors, enqueueSpeech, type JobMessage, type SpeechJob, vocabJobs } from '../src/lib/tts-queue';
+import { cardJobs, consumeDistractors, consumeSpeech, distractorJobs, enqueueDistractors, enqueueSpeech, type JobMessage, QUEUE_MAX_RETRIES, type SpeechJob, vocabJobs } from '../src/lib/tts-queue';
 import { voiceFor } from '../src/lib/voices';
 
 const fakeQueue = (fail = false) => {
@@ -44,6 +44,29 @@ describe('producer', () => {
     const many = Array.from({ length: 150 }, (_, i) => ({ text: `word ${i}`, lang: 'fr' }));
     await enqueueSpeech(q, many);
     expect(q.batches.map((b) => b.length)).toEqual([1, 100, 50]);
+  });
+  it('covers every spoken text of a round and the MC distractors, with the play route normalisation', async () => {
+    const jobs = cardJobs([
+      { prompt: 'laufen; rennen', promptLang: 'de', answer: 'to run', answerLang: 'en', mc: ['to run', 'to walk', 'to jump (sth.)'] },
+      { prompt: 'der Hund', promptLang: 'de', answer: 'amare', answerLang: 'la' },
+    ]);
+    expect(jobs).toHaveLength(7);
+    const q = fakeQueue();
+    expect(await enqueueSpeech(q, jobs)).toBe(5);
+    expect(q.batches[0].map((m) => m.body)).toEqual([
+      { text: 'laufen, rennen', lang: 'de' },
+      { text: 'to run', lang: 'en' },
+      { text: 'to walk', lang: 'en' },
+      { text: 'to jump something', lang: 'en' },
+      { text: 'der Hund', lang: 'de' },
+    ]);
+    expect(distractorJobs({ toForeign: ['the cat'], toNative: ['die Katze'] }, list)).toEqual([
+      { text: 'the cat', lang: 'en' },
+      { text: 'die Katze', lang: 'de' },
+    ]);
+    const r = fakeQueue();
+    await enqueueSpeech(r, [{ text: 'x y', lang: 'en' }], { retry: true });
+    expect(r.batches[0][0].body).toEqual({ text: 'x y', lang: 'en', retry: true });
   });
   it('is a no-op without a queue (previews, tests) and never throws', async () => {
     expect(await enqueueSpeech(null, [{ text: 'x y', lang: 'en' }])).toBe(0);
@@ -106,6 +129,18 @@ describe('consumer', () => {
     const none = msg({ text: 'the dog', lang: 'en' });
     await consumeSpeech([none], { store: store(), synth: null });
     expect(none.acked).toBe(true);
+  });
+
+  it('logs only the last failed delivery and closes re-queued failures that worked', async () => {
+    const failed: [string, number][] = [];
+    const made: string[] = [];
+    const deps = { store: store(), synth: synth('boom'), failed: async (j: SpeechJob, _e: unknown, n: number) => void failed.push([j.text, n]), made: async (j: SpeechJob) => void made.push(j.text) };
+    await consumeSpeech([msg({ text: 'boom', lang: 'en' }, QUEUE_MAX_RETRIES)], deps);
+    expect(failed).toEqual([]);
+    await consumeSpeech([msg({ text: 'boom', lang: 'en' }, QUEUE_MAX_RETRIES + 1)], deps);
+    expect(failed).toEqual([['boom', QUEUE_MAX_RETRIES + 1]]);
+    await consumeSpeech([msg({ text: 'the cat', lang: 'en', retry: true }), msg({ text: 'the cow', lang: 'en' })], deps);
+    expect(made).toEqual(['the cat']);
   });
 
   it('distractor jobs: made per word, retried on failure, dropped without a generator', async () => {

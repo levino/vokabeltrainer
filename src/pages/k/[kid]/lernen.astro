@@ -4,7 +4,7 @@ import Layout from '../../../layouts/Layout.astro';
 import ReportProblem from '../../../components/ReportProblem.astro';
 import { db, speechFor, speechQueue } from '../../../lib/config';
 import { buildPackage, examItemStates, findKid, findList, kidWordsWithoutDistractors, languageName, markDistractorsNeeded, oralLang, testWrongWords, UserError } from '../../../lib/db';
-import { enqueueDistractors } from '../../../lib/tts-queue';
+import { cardJobs, enqueueDistractors, enqueueSpeech } from '../../../lib/tts-queue';
 import { berlinDate, daysBetween } from '../../../lib/exam';
 import { PACKAGE_SIZES, parsePackageSize, ROUND_TIME_MS } from '../../../lib/packages';
 
@@ -59,6 +59,9 @@ if (pkg && speechQueue()) {
   }
 }
 const cards = pkg?.cards ?? [];
+// Read-aloud clips of everything this round may say (prompts, answers, MC options): the queue makes
+// the missing ones in the background (existing clips are skipped), so taps normally hit R2.
+await enqueueSpeech(speechQueue(), cardJobs(cards));
 const foreignName = pkg?.lang ? languageName(pkg.lang) : lang ? languageName(lang) : 'Fremdsprache';
 const title = practice ? `Nochmal üben: ${foreignName}` : style === 'mc' ? `${foreignName}: neue Wörter` : style === 'oral' ? `${foreignName} mündlich` : foreignName;
 // "4 Testwörter in dieser Runde"
@@ -95,6 +98,7 @@ const payload = {
   style: style ?? 'mc',
   cards,
   home: `/k/${kid.id}`,
+  // Without Azure (previews without key) there are no speaker buttons; the browser never reads itself.
   serverVoices: !!speech.synth,
   practiceOnly: !!practice,
   // Reported to /api/rounds when the round is finished; the id makes retries harmless.

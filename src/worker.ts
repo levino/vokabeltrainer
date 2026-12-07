@@ -5,7 +5,8 @@ import { mcpHandler } from './lib/mcp/handler';
 import { providerOptions } from './lib/mcp/provider';
 import { claudeDistractors } from './lib/distractors';
 import { makeDistractors, planAllKids } from './lib/db';
-import { consumeDistractors, consumeSpeech, isDistractorJob } from './lib/tts-queue';
+import { consumeDistractors, consumeSpeech, isDistractorJob, type JobQueue } from './lib/tts-queue';
+import { failureDetail, logTtsFailure, resolveTtsFailure } from './lib/tts-failures';
 
 const providers = new Map<string, OAuthProvider>();
 
@@ -23,14 +24,18 @@ export default {
   async queue(batch, env) {
     const speech = batch.messages.filter((m) => !isDistractorJob(m.body));
     const distractors = batch.messages.filter((m) => isDistractorJob(m.body));
+    const synth = backgroundSynthesizer(env as unknown as SpeechVars);
     const stats = await consumeSpeech(speech, {
       store: env.AUDIO,
-      synth: backgroundSynthesizer(env as unknown as SpeechVars),
+      synth,
+      failed: (job, e) => logTtsFailure(env.DB, { lang: job.lang, text: job.text, source: 'queue', synthId: synth?.id, ...failureDetail(e) }),
+      made: (job) => resolveTtsFailure(env.DB, job.lang, job.text),
     });
+    const ttsQueue = (env as unknown as { TTS_QUEUE?: JobQueue }).TTS_QUEUE ?? null;
     // Multiple-choice distractors (src/lib/distractors.ts), made by Claude.
     const key = (env as unknown as SpeechVars).ANTHROPIC_API_KEY;
     const generate = key ? claudeDistractors(key) : null;
-    const dStats = await consumeDistractors(distractors, generate ? (id) => makeDistractors(env.DB, generate, id) : null);
+    const dStats = await consumeDistractors(distractors, generate ? (id) => makeDistractors(env.DB, generate, id, undefined, ttsQueue) : null);
     console.log('tts queue', batch.queue, JSON.stringify(stats), 'distractors', JSON.stringify(dStats));
   },
   /** Cron trigger (wrangler.jsonc, 03:00 UTC = 04:00/05:00 in Germany): plans

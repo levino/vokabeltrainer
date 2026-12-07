@@ -12,10 +12,15 @@ export class SpeechError extends Error {
   constructor(
     message: string,
     readonly reason: 'nothing' | 'unavailable',
+    /** What went wrong underneath (Azure HTTP status and body, network error), for the failure log. */
+    readonly detail?: { status?: number; error?: string; attempts?: number },
   ) {
     super(message);
   }
 }
+
+/** Azure answers worth a second try: overloaded, throttled or a server error. */
+export const isTransientStatus = (status: number): boolean => status === 408 || status === 429 || status >= 500;
 
 const TIMEOUT_MS = 15_000;
 
@@ -59,28 +64,58 @@ export const ssml = (text: string, voice: Voice): string =>
     : `<prosody rate="${SPEAK_RATE}">${escapeXml(text)}</prosody>`) +
   `</voice></speak>`;
 
-export const azureSynthesizer = (key: string, region: string, fetcher: typeof fetch = fetch): Synthesizer => ({
+/** Tries per clip: a transient Azure error (5xx, 429, timeout, network) gets
+ * one more try after a short pause; a 4xx (bad SSML, wrong key) does not. */
+export const SYNTH_TRIES = 2;
+
+export const azureSynthesizer = (
+  key: string,
+  region: string,
+  fetcher: typeof fetch = fetch,
+  opts: { tries?: number; pauseMs?: number } = {},
+): Synthesizer => ({
   id: 'azure',
   contentType: 'audio/mpeg',
   async synthesize(text, voice) {
-    const res = await fetcher(`https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
-      method: 'POST',
-      headers: {
-        'Ocp-Apim-Subscription-Key': key,
-        'Content-Type': 'application/ssml+xml',
-        'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3',
-        'User-Agent': 'vokabeltrainer',
-      },
-      body: ssml(text, voice),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    if (!res.ok) {
-      console.error('tts: azure', res.status, await res.text().catch(() => ''));
-      throw new SpeechError('Vorlesen klappt gerade nicht.', 'unavailable');
+    const tries = opts.tries ?? SYNTH_TRIES;
+    let last: { status?: number; error: string } = { error: 'no attempt' };
+    let attempt = 0;
+    while (attempt < tries) {
+      attempt++;
+      if (attempt > 1) await new Promise((r) => setTimeout(r, opts.pauseMs ?? 400));
+      try {
+        const res = await fetcher(`https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+          method: 'POST',
+          headers: {
+            'Ocp-Apim-Subscription-Key': key,
+            'Content-Type': 'application/ssml+xml',
+            'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3',
+            'User-Agent': 'vokabeltrainer',
+          },
+          body: ssml(text, voice),
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+        if (res.ok) {
+          const audio = await res.arrayBuffer();
+          if (audio.byteLength > 0) return audio;
+          last = { status: res.status, error: 'empty audio' };
+          continue;
+        }
+        last = { status: res.status, error: (await res.text().catch(() => '')).slice(0, 300) || res.statusText };
+        console.error('tts: azure', res.status, last.error, `try ${attempt}/${tries}`);
+        if (!isTransientStatus(res.status)) break;
+      } catch (e) {
+        last = { error: e instanceof Error ? `${e.name}: ${e.message}` : String(e) };
+        console.error('tts: azure request failed', last.error, `try ${attempt}/${tries}`);
+      }
     }
-    return res.arrayBuffer();
+    return fail(last, attempt);
   },
 });
+
+const fail = (last: { status?: number; error: string }, attempts: number): never => {
+  throw new SpeechError('Vorlesen klappt gerade nicht.', 'unavailable', { ...last, attempts });
+};
 
 /** Development and e2e: a short silent WAV (see speechFor in config.ts). */
 export const stubSynthesizer: Synthesizer = {

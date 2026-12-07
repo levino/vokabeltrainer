@@ -25,7 +25,7 @@
  *   prompt, promptLang, answer, answerLang   – card texts as shown, language codes
  *   style        'written' | 'oral' | 'photo'
  *   mode?        'learn' | 'cram'
- *   serverVoices? boolean                 – false: the browser's voice reads (no Azure clip)
+ *   serverVoices? boolean                 – false: no read-aloud (no Azure key; the browser never reads itself)
  *   clips?       { side, text, lang, url, voice, engine }[] – read-aloud clips; if absent,
  *                derived here from prompt/answer (audioUrl + Azure voice id, src/lib/voices.ts)
  *   answerGiven? string | null            – what the kid said (recognised transcript) or typed

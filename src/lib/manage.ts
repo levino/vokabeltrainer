@@ -1,7 +1,7 @@
 import * as data from './db';
 import { type Exam, type Family, type Kid, type List, type ListDirection, UserError } from './db';
 import { addKidToClass, classListImpact, copyList, type MyClass, myClasses, removeKidFromClass, shareList } from './classes';
-import { enqueueDistractors, enqueueSpeech, type JobQueue, vocabJobs } from './tts-queue';
+import { distractorJobs, enqueueDistractors, enqueueSpeech, type JobQueue, vocabJobs } from './tts-queue';
 import { audit, type AuditActor, changes } from './audit';
 import { getGoals, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from './gamification';
 
@@ -110,9 +110,10 @@ export const addVocabWithJobs = async (ctx: ManageCtx, list: List, items: VocabI
   const auto: string[] = [];
   for (const v of added) {
     const given = items.find((it) => it.foreign.trim() === v.foreign_text && it.native.trim() === v.native_text)?.distractors;
-    if (given && (given.to_foreign?.length || given.to_native?.length))
+    if (given && (given.to_foreign?.length || given.to_native?.length)) {
       await data.saveDistractors(db, v, { toForeign: given.to_foreign ?? [], toNative: given.to_native ?? [] }, 'parent');
-    else auto.push(v.id);
+      await enqueueSpeech(speechQueue, distractorJobs({ toForeign: given.to_foreign, toNative: given.to_native }, list));
+    } else auto.push(v.id);
   }
   await enqueueDistractors(speechQueue, await data.markDistractorsNeeded(db, auto));
   if (added.length)
@@ -139,9 +140,10 @@ export const updateVocabWithJobs = async (
   const list = await data.findList(db, family.id, v.list_id);
   if (patch.foreign || patch.native) await enqueueSpeech(speechQueue, vocabJobs([v], list));
   const ownDistractors = !!distractors && !!(distractors.to_foreign?.length || distractors.to_native?.length);
-  if (ownDistractors)
+  if (ownDistractors) {
     await data.saveDistractors(db, v, { toForeign: distractors!.to_foreign ?? [], toNative: distractors!.to_native ?? [] }, 'parent');
-  else if (patch.foreign || patch.native) await enqueueDistractors(speechQueue, await data.markDistractorsNeeded(db, [v.id]));
+    await enqueueSpeech(speechQueue, distractorJobs({ toForeign: distractors!.to_foreign, toNative: distractors!.to_native }, list));
+  } else if (patch.foreign || patch.native) await enqueueDistractors(speechQueue, await data.markDistractorsNeeded(db, [v.id]));
   const diff = { ...changes(before, v, ['foreign_text', 'native_text', 'example', 'notes']) } as Record<string, unknown>;
   if (patch.tags !== undefined && JSON.stringify(oldTags) !== JSON.stringify(patch.tags)) diff.tags = [oldTags, patch.tags];
   if (ownDistractors) diff.distractors = distractors;

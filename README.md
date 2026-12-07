@@ -144,25 +144,38 @@ stattdessen `ANTHROPIC_API_KEY=…` in `.dev.vars` eintragen.
 
 ## Vorlesen und Sprache (Azure AI Speech) 🔊
 
-- **Vorlesen** überall mit Azure-Neural-Stimmen statt der Browserstimme: `GET /api/audio/<sprache>/<text>`
+- **Vorlesen** nur mit Azure-Neural-Stimmen – der Browser liest nie selbst (kein `speechSynthesis`):
+  `GET /api/audio/<sprache>/<text>`
   (hinter dem Login, eine feste URL je Text, `cache-control: private, max-age=31536000, immutable`; der
   PWA-Service-Worker cacht `/api/audio/` cache-first). Der Server holt den Clip aus **R2**
   (`vokabeltrainer-audio`, Binding `AUDIO`; Schlüssel `tts/azure/<stimme>/sha256(stimme, tempo, text)`)
   oder erzeugt ihn per REST (SSML, `-10 %` Tempo, mp3 24 kHz/48 kbit) und legt ihn ab.
 - **Vorab erzeugen:** `add_vocab`, `update_vocab` (geänderter Text) und `update_list` (geänderte
   Sprache) legen je Text eine Nachricht `{text, lang}` in die **Queue** `vokabeltrainer-tts`
-  (dedupliziert, `sendBatch`). Der `queue()`-Handler in `src/worker.ts` erzeugt fehlende Clips unter
+  (dedupliziert, `sendBatch`), ebenso gespeicherte Multiple-Choice-Distraktoren (Claude oder Eltern)
+  und jede Übungsseite für alle Texte ihrer Runde (Frage, Lösung, MC-Optionen; vorhandene Clips
+  überspringt der Consumer per R2-`head`). Queue und Abspiel-Route normalisieren gleich
+  (`ttsText`, `src/lib/tts-text.ts`) und treffen so denselben R2-Schlüssel. Der `queue()`-Handler in `src/worker.ts` erzeugt fehlende Clips unter
   demselben Schlüssel (vorhandene werden übersprungen); Fehler → `retry` mit Backoff, nach 5 Versuchen
   in die Dead-Letter-Queue `vokabeltrainer-tts-dlq`. Hängt die Queue, erzeugt die Abspiel-Route den
   Clip beim ersten Tippen (≈ 0,8 s). Einmalig für alle vorhandenen Wörter:
-  `NODE_USE_ENV_PROXY=1 node scripts/backfill-tts.mjs` (`--dry-run` zählt nur).
-- **Stimmen** (`src/lib/voices.ts`): en-GB Sonia, fr-FR Denise, es-ES Elvira, it-IT Elsa, de-DE Katja,
-  nl-NL Fenna, pt-PT Raquel, ru-RU Svetlana, pl-PL Zofia, tr-TR Emel, zh-CN Xiaoxiao, ja-JP Nanami,
-  el-GR Athina, sv-SE Sofie, da-DK Christel (Standard-Neural: klar und günstig; HD-Stimmen wären
-  doppelt so teuer und bei Einzelwörtern kaum besser). Latein hat keine Stimme: kein 🔊.
-- **Rückfall:** Kann der Server nicht vorlesen (Previews ohne Schlüssel, Störung), liest die
-  Browserstimme (`speechSynthesis`) – nur als dieser Notfall. Die Browser-Spracherkennung
-  (`webkitSpeechRecognition`) ist entfernt.
+  `NODE_USE_ENV_PROXY=1 node scripts/backfill-tts.mjs` (`--dry-run` zählt nur; auch nach einer
+  Änderung von `SSML_VERSION`, dann haben alle Clips neue Schlüssel).
+- **Stimmen** (`src/lib/voices.ts`): wo vorhanden Azure-DragonHD-Stimmen (de Seraphina, en-GB Sonia,
+  fr Vivienne, es Ximena, it Isabella, zh Xiaochen, ja Nanami; Sprache per `<lang>` festgelegt), sonst
+  Standard-Neural (nl Fenna, pt-PT Raquel, ru Svetlana, pl Zofia, tr Emel, el Athina, sv Sofie,
+  da Christel). Latein hat keine Stimme: kein 🔊.
+- **Fehler:** Azure-Fehler (5xx, 429, Timeout, Netz) versucht der Server ein zweites Mal
+  (`SYNTH_TRIES`). Der Browser versucht einen Clip dreimal (Pausen 0,5 s und 1,5 s,
+  `src/lib/play-retry.ts`); klappt es nicht, zeigt der Lautsprecher kurz 🔇 und eine kleine Leiste
+  „Kein Ton verfügbar“ – nie die Browserstimme. Ohne Azure (Previews ohne Schlüssel) gibt es keine
+  🔊-Knöpfe. Die Browser-Spracherkennung (`webkitSpeechRecognition`) ist ebenfalls entfernt.
+- **Fehlerprotokoll** (`tts_failures`, `src/lib/tts-failures.ts`): je Sprache + gesprochenem Text
+  mit Anzahl, erstem/letztem Auftreten, Quelle (`queue` nach dem letzten Queue-Versuch, `endpoint`,
+  `client` = „Kein Ton verfügbar“ über `POST /api/tts-failures`, Login, Kind der Familie,
+  begrenzt), Fehler/Status, Versuchen, R2-Schlüssel und Wort/Liste/Kind. App-Admins sehen es per
+  MCP-Tool `tts_failures` (Filter `lang`, `since`, `status`, `limit`; `action=resolve` markiert
+  erledigt, `action=retry` stellt die Clips neu in die Queue und erledigt sie bei Erfolg selbst).
 - **Erkennung:** `POST /api/speech?vocab=…&direction=…&target=answer|foreign` mit WAV-Body (im Browser
   per Web Audio aufgenommen und auf 16 kHz mono 16 bit umgerechnet, `src/lib/wav.ts`; max. 10 s). Die
   erwartete Lösung lädt der Server aus D1. `POST /api/speech/comment` holt den Claude-Kommentar.
@@ -509,7 +522,7 @@ Sie berühren keine Produktionsdaten:
   `vokabeltrainer-preview`, `OAUTH_KV` an die KV `vokabeltrainer-preview-oauth` und
   `AUDIO` an den R2-Bucket `vokabeltrainer-audio-preview` und setzt `PREVIEW=1` (Vars
   und Bindings werden nicht von oben geerbt). Previews haben keine Secrets: Mündlich
-  zeigt „nicht eingerichtet“, Vorlesen nimmt die Browserstimme, Fotos lesen geht nicht.
+  zeigt „nicht eingerichtet“, Vorlesen gibt es nicht (keine 🔊-Knöpfe), Fotos lesen geht nicht.
   Keine Queue: `wrangler preview` bindet nur Producer, keine Consumer – ohne
   `TTS_QUEUE` wird schlicht nichts vorab erzeugt.
 - `npm run deploy:preview` wendet die Migrationen auf die Preview-DB an

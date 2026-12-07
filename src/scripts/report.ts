@@ -15,6 +15,7 @@ export interface CardClip {
   lang: string;
   url: string;
   voice: string | null;
+  /** Always 'azure' now; 'browser' only in reports from before the browser voice was removed. */
   engine: 'azure' | 'browser';
 }
 
@@ -72,8 +73,8 @@ export const clipsOf = (c: CardContext): CardClip[] =>
     const text = side === 'prompt' ? c.prompt : c.answer;
     const lang = side === 'prompt' ? c.promptLang : c.answerLang;
     const v = voiceFor(lang);
-    if (!v || !text?.trim()) return [];
-    return [{ side, text, lang, url: audioUrl(text, lang), voice: v.voice, engine: c.serverVoices === false ? 'browser' : 'azure' } as CardClip];
+    if (!v || !text?.trim() || c.serverVoices === false) return [];
+    return [{ side, text, lang, url: audioUrl(text, lang), voice: v.voice, engine: 'azure' } as CardClip];
   });
 
 /** What goes to the server: the card context only with consent; kidId always. */

@@ -204,6 +204,32 @@ describe('text to speech', () => {
     expect(calls[0].init.body).toContain('l&apos;arbre');
   });
 
+  it('tries a transient Azure error once more, a 4xx not', async () => {
+    let n = 0;
+    const flaky = fakeFetch(() => (++n === 1 ? new Response('busy', { status: 503 }) : new Response(new Uint8Array([7]))));
+    const audio = await azureSynthesizer('KEY', 'r', flaky.f, { pauseMs: 0 }).synthesize('hello', en);
+    expect(new Uint8Array(audio)).toEqual(new Uint8Array([7]));
+    expect(flaky.calls).toHaveLength(2);
+
+    const down = fakeFetch(() => new Response('down', { status: 500 }));
+    const e = await azureSynthesizer('KEY', 'r', down.f, { pauseMs: 0 }).synthesize('hello', en).catch((x) => x);
+    expect(e).toBeInstanceOf(SpeechError);
+    expect(e.detail).toMatchObject({ status: 500, error: 'down', attempts: 2 });
+    expect(down.calls).toHaveLength(2);
+
+    const bad = fakeFetch(() => new Response('bad ssml', { status: 400 }));
+    const e2 = await azureSynthesizer('KEY', 'r', bad.f, { pauseMs: 0 }).synthesize('hello', en).catch((x) => x);
+    expect(e2.detail).toMatchObject({ status: 400, attempts: 1 });
+    expect(bad.calls).toHaveLength(1);
+
+    let m = 0;
+    const net: typeof fetch = async () => {
+      if (++m === 1) throw new TypeError('network down');
+      return new Response(new Uint8Array([9]));
+    };
+    expect(new Uint8Array(await azureSynthesizer('KEY', 'r', net, { pauseMs: 0 }).synthesize('hello', en))).toEqual(new Uint8Array([9]));
+  });
+
   it('keys the cache by synthesizer, voice and spoken text', async () => {
     const k = await speechCacheKey('azure', en, 'the dog');
     expect(k).toMatch(/^tts\/azure\/en-GB-Sonia:DragonHDLatestNeural\/[0-9a-f]{64}$/);

@@ -8,6 +8,7 @@ import { DEFAULT_ROUND_SIZE, MAX_ROUND_SIZE, newWordBudget, NEW_WORDS_PER_ROUND,
 import { buildDayPlan, type DayPlan, extendPlan, PLAN_VERSION, prunePlan, type PlanExamInput, type PlanLangInput, type PlanWord, requiredKeys } from './daily-plan';
 import { doneKey, sortTodos, TEST_MIN, TEST_WORDS, type TodoItem, type TodoLangInput } from './plan';
 import { voiceFor } from './voices';
+import { distractorJobs, enqueueSpeech, type JobQueue } from './tts-queue';
 import {
   ALGORITHM,
   berlinDayStart,
@@ -1206,8 +1207,15 @@ export const kidWordsWithoutDistractors = async (db: D1Database, kid: Kid, limit
       .all<{ id: string }>()
   ).results.map((r) => r.id);
 
-/** Queue job: makes and stores the distractors of one word (unless parents gave fitting ones). */
-export const makeDistractors = async (db: D1Database, generate: DistractorGenerator, vocabId: string, t = now()): Promise<'made' | 'skipped'> => {
+/** Queue job: makes and stores the distractors of one word (unless parents
+ * gave fitting ones) and queues their read-aloud clips (MC options). */
+export const makeDistractors = async (
+  db: D1Database,
+  generate: DistractorGenerator,
+  vocabId: string,
+  t = now(),
+  speechQueue: JobQueue | null = null,
+): Promise<'made' | 'skipped'> => {
   const v = await db
     .prepare(
       `SELECT v.id, v.list_id, v.foreign_text, v.native_text, v.example, v.notes, l.foreign_lang, l.native_lang
@@ -1231,6 +1239,7 @@ export const makeDistractors = async (db: D1Database, generate: DistractorGenera
     context,
   });
   await saveDistractors(db, v, set, 'claude', t);
+  await enqueueSpeech(speechQueue, distractorJobs({ toForeign: cleanDistractors(set.toForeign, v.foreign_text), toNative: cleanDistractors(set.toNative, v.native_text) }, v));
   return 'made';
 };
 

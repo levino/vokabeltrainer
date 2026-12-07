@@ -2,9 +2,9 @@
  * a voice must not read out literally: alternatives ("laufen; rennen",
  * "der/die"), dictionary abbreviations ("etw.", "jdn.", "sb.", "sth."),
  * placeholders ("~", "…") and notes in brackets ("(ugs.)", "[AE]"). This turns
- * them into plain speech for the language of the text. Shared by the server
- * (Azure clip + R2 cache key) and the browser fallback (speechSynthesis); it
- * is idempotent, so normalising twice gives the same text and the same key. */
+ * them into plain speech for the language of the text. Used for the Azure
+ * clip and its R2 cache key by the play route and the TTS queue alike; it is
+ * idempotent, so normalising twice gives the same text and the same key. */
 
 import { baseLang } from './voices';
 

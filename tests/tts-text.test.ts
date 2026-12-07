@@ -3,7 +3,6 @@ import { type CardRow, toCard } from '../src/lib/db';
 import { speakableText, ssml } from '../src/lib/speech';
 import { ttsText } from '../src/lib/tts-text';
 import { voiceFor } from '../src/lib/voices';
-import { pickBrowserVoice } from '../src/scripts/audio';
 
 describe('ttsText: card text → what the voice reads', () => {
   const cases: [string, string, string][] = [
@@ -74,18 +73,5 @@ describe('language → voice', () => {
     expect([f.prompt, f.promptLang, f.answer, f.answerLang]).toEqual(['laufen', 'de', 'to run', 'en']);
     const n = toCard(row, 'to_native', true);
     expect([n.prompt, n.promptLang, n.answer, n.answerLang]).toEqual(['to run', 'en', 'laufen', 'de']);
-  });
-
-  it('browser fallback picks a voice of the locale, never another language', () => {
-    const voices = [
-      { lang: 'en-US', default: true, localService: true, name: 'Samantha' },
-      { lang: 'de_AT', localService: true, name: 'AT' },
-      { lang: 'de-DE', localService: false, name: 'DE online' },
-      { lang: 'de-DE', localService: true, name: 'Anna' },
-    ];
-    expect(pickBrowserVoice(voices, 'de-DE')?.name).toBe('Anna');
-    expect(pickBrowserVoice(voices.slice(0, 2), 'de-DE')?.name).toBe('AT');
-    expect(pickBrowserVoice(voices.slice(0, 1), 'de-DE')).toBeNull();
-    expect(pickBrowserVoice([], 'fr-FR')).toBeNull();
   });
 });

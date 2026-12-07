@@ -93,6 +93,6 @@
     // No queue: `wrangler preview` only binds producers, never consumers, and
     // previews have no Azure key anyway. Without TTS_QUEUE the app skips
     // pre-generation; the play route generates on demand (here: "nicht
-    // eingerichtet" → browser voice).
+    // eingerichtet" → no speaker buttons; the browser never reads itself).
   }
 }

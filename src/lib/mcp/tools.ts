@@ -8,7 +8,8 @@ import { berlinDate, countdown, shortDate, weekdayOf } from '../exam';
 import { gamificationLines, kidOverview, statusLines } from '../gamification';
 import { NEW_WORDS_PER_ROUND } from '../packages';
 import { levelSummary } from '../srs';
-import type { JobQueue } from '../tts-queue';
+import { enqueueSpeech, type JobQueue } from '../tts-queue';
+import { formatTtsFailure, listTtsFailures, markTtsFailuresResolved } from '../tts-failures';
 import {
   addVocabWithJobs,
   assignListLogged,
@@ -770,6 +771,51 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       });
       if (!rows.length) return 'Keine Einträge im Änderungsprotokoll (für diese Filter).';
       return [`${rows.length} Einträge, neueste zuerst:`, ...rows.map((r) => formatAudit(r, null))].join('\n');
+    },
+  );
+
+  // Only for app admins: read-aloud clips that failed (src/lib/tts-failures.ts).
+  if (ctx.appAdmin) tool(
+    'tts_failures',
+    {
+      title: 'Vorlese-Fehler (nur Admins)',
+      description:
+        'Nur für App-Admins. Wörter, deren Azure-Vorlese-Clip nicht erzeugt oder abgespielt werden konnte (Queue, Abspiel-Route oder „Kein Ton verfügbar“ im Browser), je Sprache + gesprochenem Text mit Anzahl, erstem/letztem Auftreten, Fehler und Wort/Liste/Kind. action=list (Standard) zeigt sie; action=resolve markiert die angegebenen ids (oder alle gefilterten) als erledigt; action=retry stellt ihre Clips neu in die TTS-Queue (gelingt es, wird der Eintrag automatisch erledigt).',
+      inputSchema: {
+        action: z.enum(['list', 'resolve', 'retry']).optional().describe('list (Standard), resolve oder retry'),
+        ids: z.array(z.string()).optional().describe('Für resolve/retry: diese Einträge (sonst alle, die zu den Filtern passen)'),
+        status: z.enum(['open', 'resolved', 'all']).optional().describe('open (Standard), resolved oder all'),
+        lang: optStr('Optional: nur diese Sprache (z. B. fr)'),
+        since: optStr('Optional: zuletzt aufgetreten ab diesem Datum (JJJJ-MM-TT) oder Zeitpunkt (ISO)'),
+        limit: optInt('Höchstens so viele (Standard 50, max. 500)'),
+      },
+    },
+    async (a) => {
+      let since: number | undefined;
+      if (a.since?.trim()) {
+        const s = a.since.trim();
+        since = /^\d{4}-\d{2}-\d{2}$/.test(s) ? Date.parse(`${s}T00:00:00+01:00`) : Date.parse(s);
+        if (Number.isNaN(since)) throw new UserError(`„${a.since}“ ist kein Datum (JJJJ-MM-TT).`);
+      }
+      const action = a.action ?? 'list';
+      const rows = await listTtsFailures(db, {
+        lang: a.lang,
+        since,
+        status: action === 'list' ? a.status : action === 'resolve' ? 'open' : (a.status ?? 'open'),
+        limit: a.limit,
+        ids: a.ids,
+      });
+      if (action === 'resolve') {
+        const n = await markTtsFailuresResolved(db, rows.map((r) => r.id));
+        return `${n} Eintr${n === 1 ? 'ag' : 'äge'} als erledigt markiert.`;
+      }
+      if (action === 'retry') {
+        if (!ctx.speechQueue) throw new UserError('Die TTS-Queue ist hier nicht verfügbar.');
+        const n = await enqueueSpeech(ctx.speechQueue, rows.map((r) => ({ text: r.spoken, lang: r.lang })), { retry: true });
+        return `${n} Clip${n === 1 ? '' : 's'} neu in die Queue gestellt; gelingt die Erzeugung, wird der Eintrag automatisch erledigt.`;
+      }
+      if (!rows.length) return 'Keine Vorlese-Fehler (für diese Filter).';
+      return [`${rows.length} Vorlese-Fehler, zuletzt aufgetretene zuerst:`, ...rows.map(formatTtsFailure)].join('\n');
     },
   );
 

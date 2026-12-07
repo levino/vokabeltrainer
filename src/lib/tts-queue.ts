@@ -6,11 +6,16 @@ import { MAX_SPEAK_CHARS, voiceFor } from './voices';
  * Queue `vokabeltrainer-tts`; the Worker's queue handler (src/worker.ts)
  * synthesizes it into R2 under the same key the play route reads
  * (/api/audio/<lang>/<text>). The play route still generates on a miss, so a lagging or
- * missing queue only costs the first tap a second. */
+ * missing queue only costs the first tap a second. Producers: new or changed
+ * words (both sides), multiple-choice distractors once they are stored, and
+ * every learning page for the texts of its round (cardJobs) – the consumer
+ * skips clips that exist (R2 head), so that costs one small batch per round. */
 
 export interface SpeechJob {
   text: string;
   lang: string;
+  /** Re-queued by the app admin (MCP tts_failures): a made clip closes its failure row. */
+  retry?: boolean;
 }
 
 /** The same queue also makes the multiple-choice distractors of a word
@@ -53,11 +58,32 @@ export const vocabJobs = (
     { text: v.native_text, lang: list.native_lang },
   ]);
 
+/** Distractors read aloud as multiple-choice options: wrong foreign words
+ * in the foreign language, wrong native words in the native one. */
+export const distractorJobs = (
+  set: { toForeign?: readonly string[]; toNative?: readonly string[] },
+  list: { foreign_lang: string; native_lang: string },
+): SpeechJob[] => [
+  ...(set.toForeign ?? []).map((text) => ({ text, lang: list.foreign_lang })),
+  ...(set.toNative ?? []).map((text) => ({ text, lang: list.native_lang })),
+];
+
+/** Every text the learning screen may read for these cards: prompt, answer
+ * and the multiple-choice options (in the answer language). */
+export const cardJobs = (
+  cards: readonly { prompt: string; promptLang: string; answer: string; answerLang: string; mc?: readonly string[] | null }[],
+): SpeechJob[] =>
+  cards.flatMap((c) => [
+    { text: c.prompt, lang: c.promptLang },
+    { text: c.answer, lang: c.answerLang },
+    ...(c.mc ?? []).map((text) => ({ text, lang: c.answerLang })),
+  ]);
+
 const BATCH = 100; // Queues: at most 100 messages per sendBatch
 
 /** Enqueues the jobs that have a voice, once per voice + text. Never throws:
  * pre-generation is an optimisation, the play route covers any gap. */
-export const enqueueSpeech = async (queue: JobQueue | null | undefined, jobs: SpeechJob[]): Promise<number> => {
+export const enqueueSpeech = async (queue: JobQueue | null | undefined, jobs: SpeechJob[], opts: { retry?: boolean } = {}): Promise<number> => {
   if (!queue) return 0;
   const seen = new Set<string>();
   const unique: SpeechJob[] = [];
@@ -67,7 +93,7 @@ export const enqueueSpeech = async (queue: JobQueue | null | undefined, jobs: Sp
     const key = `${voice?.voice}\n${text}`;
     if (!voice || !text || text.length > MAX_SPEAK_CHARS || seen.has(key)) continue;
     seen.add(key);
-    unique.push({ text, lang: j.lang });
+    unique.push(opts.retry || j.retry ? { text, lang: j.lang, retry: true } : { text, lang: j.lang });
   }
   try {
     for (let i = 0; i < unique.length; i += BATCH) await queue.sendBatch(unique.slice(i, i + BATCH).map((body) => ({ body })));
@@ -112,12 +138,24 @@ export const consumeDistractors = async (messages: readonly JobMessage[], make: 
   return stats;
 };
 
+/** max_retries of the consumer in wrangler.jsonc: a message is delivered at
+ * most this + 1 times, then it goes to the dead-letter queue. */
+export const QUEUE_MAX_RETRIES = 5;
+
 /** Queue consumer: synthesizes missing clips into the store. Failures are
  * retried with backoff (max_retries in wrangler.jsonc, then the dead-letter
- * queue). Without Azure (previews, no key) messages are dropped. */
+ * queue); the last failed delivery is logged (`failed`, tts-failures.ts).
+ * Without Azure (previews, no key) messages are dropped. */
 export const consumeSpeech = async (
   messages: readonly JobMessage[],
-  deps: { store: AudioStore | null; synth: Synthesizer | null },
+  deps: {
+    store: AudioStore | null;
+    synth: Synthesizer | null;
+    /** The last delivery failed too: log it (tts_failures). */
+    failed?: (job: SpeechJob, error: unknown, attempts: number) => Promise<unknown>;
+    /** A re-queued clip (job.retry) is there now: close its failure row. */
+    made?: (job: SpeechJob) => Promise<unknown>;
+  },
 ) => {
   const stats = { generated: 0, existing: 0, skipped: 0, retried: 0 };
   for (const m of messages) {
@@ -130,9 +168,11 @@ export const consumeSpeech = async (
     try {
       if (await ensureSpeech(deps.store, deps.synth, job.text, job.lang)) stats.generated++;
       else stats.existing++;
+      if (job.retry) await deps.made?.(job);
       m.ack();
     } catch (e) {
-      console.error('tts queue: generating failed', job.lang, e);
+      console.error('tts queue: generating failed', job.lang, job.text, e);
+      if (m.attempts > QUEUE_MAX_RETRIES) await deps.failed?.(job, e, m.attempts);
       stats.retried++;
       m.retry({ delaySeconds: Math.min(600, 15 * 2 ** m.attempts) });
     }
