@@ -83,9 +83,12 @@ describe('multiple choice for new words', () => {
     const { kid, added } = await setup();
     await answer(kid, added[1].id, 'again', 'written', T);
     expect(await isMc(kid, added[1].id)).toBe(false);
-    // An old answer in the other direction does not count.
+    // Learned in the old flow: an answer in the other direction counts too (its card state has repetitions).
     await answer(kid, added[2].id, 'good', 'oral', T, 'to_native');
-    expect(await isMc(kid, added[2].id)).toBe(true);
+    expect(await isMc(kid, added[2].id)).toBe(false);
+    // A wrong practice answer alone is no learning.
+    await answer(kid, added[3].id, 'again', 'written', T, 'to_foreign', 'practice');
+    expect(await isMc(kid, added[3].id)).toBe(true);
   });
 
   it('a round asks new words as MC (list words as fallback, stored distractors when they fit)', async () => {

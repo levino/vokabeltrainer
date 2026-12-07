@@ -339,18 +339,20 @@ describe('rounds and celebrations', () => {
     const start = Date.UTC(2026, 2, 2, 15);
     for (const [i, w] of words.entries()) await answer(kid, w.id, 'good', start + i * 1000);
     const t = start + 10_000;
-    // The daily goal is "Heute zu tun": here (no speech recognition) one written English round.
+    // The daily goal is "Heute zu tun": here (no speech recognition) the English
+    // multiple-choice round (known words as practice) and the written test.
     const round = { id: 'round-abc-123', mode: 'learn', cards: 6, firstTryGood: 6, startedAt: start, lang: 'en', style: 'written' };
+    const mc = await g.finishRound(db, kid, { id: 'round-abc-mc', mode: 'learn', cards: 6, firstTryGood: 6, startedAt: start - 1000, lang: 'en', style: 'mc' }, t - 1, { oral: false });
+    expect(mc.daily).toMatchObject({ done: 1, goal: 2, reached: false });
     const c = await g.finishRound(db, kid, round, t, { oral: false });
-    const codes = c.newAchievements.map((a) => a.code);
+    const codes = [...mc.newAchievements, ...c.newAchievements].map((a) => a.code);
     expect(codes).toEqual(expect.arrayContaining(['first-round', 'perfect-round', 'all-done-1']));
+    expect(c.newAchievements.map((a) => a.code)).toContain('all-done-1');
     expect(codes).not.toContain('daily-goal');
     expect(codes).not.toContain('first-words');
     expect(c.perfect).toBe(true);
-    expect(c.daily).toMatchObject({ done: 1, goal: 1, unit: 'Aufgaben', reached: true, justReached: true });
-    expect(c.gained).toBe(6 * g.POINTS.review.good + g.roundPoints(6, 6) + codes.length * g.POINTS.achievement);
-    expect(c.points).toBe(c.gained);
-    expect(c.levelUp).toBe(c.level.level > 1);
+    expect(c.daily).toMatchObject({ done: 2, goal: 2, unit: 'Aufgaben', reached: true, justReached: true });
+    expect(c.points).toBe(mc.points + g.roundPoints(6, 6) + c.newAchievements.length * g.POINTS.achievement);
 
     // Reporting the same round again (a retry) books nothing new.
     const again = await g.finishRound(db, kid, round, t + 1000, { oral: false });
@@ -369,8 +371,11 @@ describe('rounds and celebrations', () => {
     const { kid } = await setup('repeat', 2);
     const d0 = Date.UTC(2026, 2, 2, 15);
     let n = 0;
-    const roundOn = (day: number) =>
-      g.recordRound(db, kid, { id: `round-rep-${++n}x`, mode: 'learn', cards: 2, firstTryGood: 2, startedAt: d0 + day * DAY, lang: 'en', style: 'mc' }, d0 + day * DAY + 1000);
+    // A day is done with both to-dos (no speech recognition): multiple choice and the written test.
+    const roundOn = async (day: number) => {
+      for (const style of ['mc', 'written'])
+        await g.recordRound(db, kid, { id: `round-rep-${++n}x`, mode: 'learn', cards: 2, firstTryGood: 2, startedAt: d0 + day * DAY, lang: 'en', style }, d0 + day * DAY + 1000 + n);
+    };
     // Days 0, 1, 3 (day 2 bridged by the saver), then a break, then 10, 11, 12.
     for (const d of [0, 1, 3]) await roundOn(d);
     let gm = await g.kidGamification(db, kid, { t: d0 + 3 * DAY + 2000, evaluate: true, oral: false });

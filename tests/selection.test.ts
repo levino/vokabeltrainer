@@ -118,7 +118,8 @@ describe('new words from all lists (audit §1.2)', () => {
   it('takes new words round-robin from the lists, the newest assigned list first', async () => {
     const { kid, lists } = await setup([{ name: 'old', words: 100 }, { name: 'unit', words: 10 }]);
     const pkg = await data.buildPackage(db, kid, { lang: 'en', mode: 'mc' }, T0);
-    expect(pkg.cards.filter((c) => c.intro).map((c) => (lists[1].added.some((v) => v.id === c.vocabId) ? 'unit' : 'old'))).toEqual(['unit', 'old', 'unit', 'old', 'unit']);
+    // The 5 planned new words round-robin, then the round is filled (still round-robin).
+    expect(pkg.cards.filter((c) => c.intro).map((c) => (lists[1].added.some((v) => v.id === c.vocabId) ? 'unit' : 'old')).slice(0, 5)).toEqual(['unit', 'old', 'unit', 'old', 'unit']);
     // After a week of to-dos both lists are well under way.
     const seen = new Set<string>();
     for (let d = 0; d < 7; d++)

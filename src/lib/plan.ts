@@ -3,20 +3,22 @@ import { languageName } from './langs';
 
 /**
  * "Heute zu tun": the kid's fixed daily lessons (Levin's decision, plan
- * sections B and G). Per language, every day the same:
- *  - ✏️ one written test ("schriftlicher Test"): up to 10 words the kid
- *    should know, all on one screen, written on paper, one photo, checked by
- *    the app (src/pages/k/[kid]/test). Needs at least TEST_MIN known words;
- *    with fewer the test is left out that day.
+ * sections B and G). Every language with words (active lists, or an upcoming
+ * test) gets the same three to-dos every day, never skipped:
+ *  - ✏️ one written test ("schriftlicher Test"): TEST_WORDS words, all on one
+ *    screen, written on paper, one photo, checked by the app
+ *    (src/pages/k/[kid]/test).
  *  - 🎤 one oral round: native → foreign, checked by speech recognition
- *    (only for languages the recogniser knows).
- *  - 🧩 one multiple-choice round, if there are new words or words still in
- *    the multiple-choice phase ("neue Wörter"): meet the word, then pick it
- *    from four.
- * Also when nothing is due: the rounds are filled with known words. Nothing
- * piles up: a missed day just shows today's items again (FSRS keeps track of
- * what is due). On the day of a test of a language its items are optional
- * (the test at school is the practice of that day).
+ *    (only for languages with an Azure voice).
+ *  - 🧩 one multiple-choice round ("neue Wörter"): meet the word, then pick it
+ *    from four; with nothing new or unsure it practises known words.
+ * Every round is full (packages.ts): too few known words for the test or the
+ * oral round – filled with practised, then new words; too few new words for
+ * multiple choice – filled with practised ones. Fewer only when the language
+ * has fewer words in all. Nothing piles up: a missed day just shows today's
+ * items again (FSRS keeps track of what is due). On the day of a test of a
+ * language its items are optional (the test at school is the practice of
+ * that day).
  * Pure; db.ts collects the numbers.
  */
 
@@ -27,10 +29,6 @@ export const STYLE_PARAM: Record<TodoStyle, string> = { oral: 'muendlich', writt
 export const STYLE_LABEL: Record<TodoStyle, string> = { oral: 'mündlich', written: 'schriftlicher Test', mc: 'neue Wörter' };
 export const STYLE_ICON: Record<TodoStyle, string> = { oral: '🎤', written: '✏️', mc: '🧩' };
 
-/** A written test needs at least this many known words (fewer: no test that day). */
-export const TEST_MIN = 5;
-/** A language needs this many words for multiple choice (1 answer + 3 distractors). */
-export const MC_MIN_WORDS = 4;
 /** Words in a written test. */
 export const TEST_WORDS = 10;
 
@@ -41,7 +39,7 @@ export interface TodoLangInput {
   name: string;
   /** Words the kid learns in this language (active lists). */
   words: number;
-  /** Words past the multiple-choice phase ("known": asked freely). */
+  /** Words past the multiple-choice phase ("known": asked freely; also learned in the old flow). */
   known: number;
   /** Known words due now. */
   due: number;
@@ -88,8 +86,8 @@ export const hintOf = (l: TodoLangInput, style: TodoStyle, t: number): string | 
   if (l.lastPracticedAt == null) return style === 'mc' ? 'Noch nicht angefangen – leg los!' : null;
   const days = Math.max(0, daysBetween(berlinDate(l.lastPracticedAt), berlinDate(t)));
   if (days >= STALE_DAYS) return `Seit ${days} Tagen nicht geübt – heute wieder dran?`;
-  if (style === 'mc') return 'Neue Wörter kennenlernen und aus vier Antworten wählen.';
-  if (style === 'written') return `${Math.min(TEST_WORDS, l.known)} Wörter auf Papier schreiben, ein Foto – ich korrigiere.`;
+  if (style === 'mc') return l.mcOpen > 0 ? 'Neue Wörter kennenlernen und aus vier Antworten wählen.' : 'Bekannte Wörter wiederholen – aus vier Antworten wählen.';
+  if (style === 'written') return `${Math.min(TEST_WORDS, l.known + l.mcOpen)} Wörter auf Papier schreiben, ein Foto – ich korrigiere.`;
   if (l.due > 0) return l.due === 1 ? '1 Wort wartet auf dich.' : `${l.due} Wörter warten auf dich.`;
   return 'Laut sagen – ich höre zu.';
 };
@@ -129,11 +127,11 @@ export const buildTodos = (o: {
     .sort((a, b) => (a.exam ? a.exam.daysLeft : 1e9) - (b.exam ? b.exam.daysLeft : 1e9) || a.i - b.i);
   const items: TodoItem[] = [];
   for (const { l, exam } of ordered) {
-    const styles: TodoStyle[] = [];
-    if (l.known >= TEST_MIN) styles.push('written');
-    if (l.known > 0 && (o.oralLang?.(l.lang) ?? true)) styles.push('oral');
-    // MC needs the answer and three other words of the language as options.
-    if (l.mcOpen > 0 && l.known + l.mcOpen >= MC_MIN_WORDS) styles.push('mc');
+    // Every language with words: all three, every day (oral only with a voice).
+    if (l.known + l.mcOpen <= 0) continue;
+    const styles: TodoStyle[] = ['written'];
+    if (o.oralLang?.(l.lang) ?? true) styles.push('oral');
+    styles.push('mc');
     const testDay = upcoming.some((e) => e.daysLeft === 0 && e.langs.includes(l.lang));
     for (const style of styles)
       items.push({

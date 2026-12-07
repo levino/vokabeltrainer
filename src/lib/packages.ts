@@ -25,14 +25,15 @@ import type { Grade } from './srs/types';
  *    words first (front-loading, daily-plan.ts), then up to
  *    NEW_WORDS_PER_ROUND new words of the normal vocabulary (round-robin over
  *    the lists, newest assignment first), then the words still in the MC
- *    phase. Free places: more new words, then known words as practice
- *    (weak and long unseen first; does not touch the schedule).
- *  - Oral round and written test (pickKnownRound): only words past the MC
- *    phase. Due first (most overdue first), then a weighted random pick of
+ *    phase. Free places: known words as practice (weak and long unseen
+ *    first; does not touch the schedule), then more new words: a round is
+ *    always full while the language has words.
+ *  - Oral round and written test (pickKnownRound): words past the MC
+ *    phase (too few: filled with recently seen, then new words). Due first (most overdue first), then a weighted random pick of
  *    the others (restWeight: weak and long unseen words more often; words
  *    seen today only if nothing else is left). With a test coming, its words
  *    take their share first (examWordsPerRound: the majority in the 7 days
- *    before it) until they sit. Fewer known words: a shorter round.
+ *    before it) until they sit.
  * Every word at most once per round.
  */
 export const PACKAGE_SIZES = [10, 15, 20] as const;
@@ -185,6 +186,9 @@ const byPriority = <C>(cs: WordCandidate<C>[], o: PickOptions) => {
  * Oral round and written test: `n` known words. Words of an upcoming test
  * that do not sit yet take their share first (examWordsPerRound by the
  * nearest test), then the rest of the known vocabulary; both due first.
+ * Too few known words (Levin's decision: every language gets its test and
+ * oral round every day): filled with the most recently seen words still in
+ * the multiple-choice phase, then with new words (in the given order).
  */
 export const pickKnownRound = <C>(cands: WordCandidate<C>[], n: number, o: PickOptions = {}): WordCandidate<C>[] => {
   const known = cands.filter((c) => c.known);
@@ -195,7 +199,11 @@ export const pickKnownRound = <C>(cands: WordCandidate<C>[], n: number, o: PickO
   const taken = new Set(examPicked.map((c) => c.vocabId));
   const rest = byPriority(known.filter((c) => !taken.has(c.vocabId)), o).slice(0, n - examPicked.length);
   // A short list of test words leaves room: more test words before other words is not needed.
-  return interleave(examPicked, rest);
+  const out = interleave(examPicked, rest);
+  if (out.length >= n) return out;
+  const seen = cands.filter((c) => !c.known && !c.isNew).sort((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0));
+  const fresh = cands.filter((c) => !c.known && c.isNew);
+  return [...out, ...[...seen, ...fresh].slice(0, n - out.length)];
 };
 
 export interface McPick<C> {
@@ -209,7 +217,8 @@ export interface McPick<C> {
  * word comes on top): planned new test words, then new words of the normal
  * vocabulary (in the given order, up to `newBudget`), then words still in the
  * MC phase (test words first), then more new words (test words first; normal
- * ones only with `overflowNew`), then known words as practice.
+ * ones only with `overflowNew`), then known words as practice, then – if the
+ * round is still not full – more new words.
  */
 export const pickMcRound = <C>(
   cands: WordCandidate<C>[],
@@ -237,5 +246,8 @@ export const pickMcRound = <C>(
   add(fresh.filter((c) => c.examDays != null), Math.max(0, MAX_NEW_PER_ROUND - planned.length));
   if (o.overflowNew) add(fresh, n);
   add(byPriority(cands.filter((c) => c.known), o), n, true);
+  // Levin's decision: a round always has its full number of tasks while the
+  // language has words – still free places take more new words.
+  add(fresh, n);
   return out;
 };

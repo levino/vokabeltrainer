@@ -178,7 +178,9 @@ describe('languages are separate worlds', () => {
     for (const w of frWords) await answer(kid, w.id, 'again', T - 3_600_000, 'learn', 'to_foreign');
     for (const w of frWords.slice(0, 20)) await answer(kid, w.id, 'good', T - 1_800_000, 'extra', 'to_native');
     const after = await data.buildPackage(db, kid, opts, T);
-    expect(after.cards.length).toBe(6);
+    // 6 known English words first, filled to the full round with other English words.
+    expect(after.tasks).toBe(10);
+    expect(after.cards.map((c) => c.vocabId)).toEqual(expect.arrayContaining(enWords.slice(0, 6).map((w) => w.id)));
     expect(after.cards).toEqual(before.cards);
   });
 

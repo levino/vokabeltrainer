@@ -4,7 +4,7 @@ import { createTest, findKid, openTest, UserError } from '../../../../lib/db';
 
 // The written test of a language (?lang=…, from "Heute zu tun"): goes back to
 // a test of that language started in the last hours, else starts a new one
-// (10 known words, at least 5 – with fewer there is no test).
+// (10 words: known ones first, filled with practised, then new words).
 const family = Astro.locals.family!;
 let kidId: string | null = null;
 try {

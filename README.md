@@ -3,8 +3,9 @@
 Vokabeltrainer für die Kinder, gebaut fürs Tablet. Ein Elternteil meldet sich einmal über
 `id.fws-maschsee-test.de` (Zitadel der Freien Waldorfschule Hannover-Maschsee) an, danach tippen die Kinder ihr Profil an und lernen:
 
-Abgefragt wird **immer Deutsch → Fremdsprache** (wie im Schultest; ältere Stände der Gegenrichtung
-werden ignoriert, Verben üben bleibt, wie es ist). Es gibt drei Übungsarten:
+Abgefragt wird **immer Deutsch → Fremdsprache** (wie im Schultest; Verben üben bleibt, wie es ist).
+Wörter, die im **alten Ablauf** gelernt wurden (richtige Antworten der Gegenrichtung, Übungsantworten,
+Kartenstände mit Wiederholungen von vor Multiple Choice), gelten als **bekannt** (`knownWords`). Es gibt drei Übungsarten:
 
 **🧩 Neue Wörter (Multiple Choice)**
 1. Ein neues Wort kommt zuerst als **Kennenlernen** (deutsches Wort, Fremdwort, vorgelesen; ohne
@@ -13,7 +14,7 @@ werden ignoriert, Verben üben bleibt, wie es ist). Es gibt drei Übungsarten:
    Nach **zwei richtigen MC-Antworten in Folge** gilt das Wort als **bekannt** (`MC_TO_GRADUATE`) und
    wird ab dann frei abgefragt – mündlich und im schriftlichen Test.
 
-**🎤 Mündlich** (nur bekannte Wörter, Spracherkennung prüft)
+**🎤 Mündlich** (bekannte Wörter zuerst, Spracherkennung prüft)
 1. Vor der ersten Karte tippt das Kind **„Los geht's“** – dieser Tipp öffnet das Mikrofon (iPad-Safari
    braucht dafür eine Berührung). Der Mikrofon-Stream bleibt für die Runde offen; bei jeder neuen Karte
    hört die App sofort zu (roter Punkt, Pegel), das Kind sagt die Lösung und tippt **✅ Prüfen**
@@ -79,12 +80,18 @@ Duolingo und Quizlet):
 Die Startseite des Kindes zeigt oben groß **„Heute zu tun“**, je Sprache **immer dieselben Aufgaben**
 (`src/lib/plan.ts`):
 
-- ✏️ **ein schriftlicher Test** (ab 5 bekannten Wörtern),
-- 🎤 **eine mündliche Runde** (ab einem bekannten Wort, nur Sprachen mit Spracherkennung),
-- 🧩 **eine Multiple-Choice-Runde**, wenn es neue oder noch unsichere Wörter gibt.
+- 🧩 **neue Wörter** (Multiple Choice); gibt es nichts Neues oder Unsicheres, werden bekannte Wörter
+  geübt,
+- ✏️ **ein schriftlicher Test**,
+- 🎤 **eine mündliche Runde** (nur Sprachen mit Azure-Stimme).
 
-Auch wenn nichts fällig ist, werden die Runden mit bekannten Wörtern aufgefüllt – es gibt kein „fertig
-für heute“. Nichts türmt sich auf: nach einem ausgelassenen Tag stehen einfach wieder die heutigen
+Jede Sprache mit zugewiesenen Listen bekommt **jeden Tag alle drei** – nie ausgelassen, auch nicht mit
+wenigen bekannten Wörtern. Jede Runde hat die **volle Wortzahl** (Rundengröße, Test 10 Wörter): fehlen
+bekannte Wörter für Test/mündlich, wird mit zuletzt geübten, dann mit neuen Wörtern der Listen aufgefüllt
+(neue Wörter werden mündlich zuerst „kennengelernt“); fehlen neue Wörter für Multiple Choice, mit schon
+geübten (als Übung), dann mit weiteren neuen. Weniger nur, wenn die Sprache insgesamt weniger Wörter hat.
+Ein heute schon gespeicherter Plan nach älteren Regeln (`PLAN_RULES`) bekommt beim nächsten Laden die
+fehlenden Aufgaben dazu (nichts wird entfernt). Es gibt kein „fertig für heute“. Nichts türmt sich auf: nach einem ausgelassenen Tag stehen einfach wieder die heutigen
 Aufgaben da. Am **Testtag** einer Sprache sind ihre Aufgaben freiwillig. Abgehakt wird eine Aufgabe,
 sobald heute eine zählende Runde in dieser Sprache und Art fertig wurde (`POST /api/rounds`, Tabelle
 `rounds`; der Test bucht sich selbst beim „Fertig“).
@@ -95,7 +102,8 @@ Runden (`src/lib/packages.ts`, `buildPackage` in `src/lib/db.ts`) haben immer **
   `NEW_WORDS_PER_ROUND` = 5 je Runde, reihum aus den Listen, die zuletzt zugewiesene zuerst), Wörter in
   der MC-Phase, aufgefüllt mit bekannten Wörtern (als Übung, ohne Wirkung auf FSRS).
 - **Mündlich / Test:** bekannte Wörter – fällige zuerst, dann eine gewichtete Zufallsauswahl (wacklige
-  und lange nicht gesehene öfter, Wörter von heute zuletzt); jedes Wort höchstens einmal.
+  und lange nicht gesehene öfter, Wörter von heute zuletzt); zu wenige: aufgefüllt mit zuletzt geübten,
+  dann neuen Wörtern; jedes Wort höchstens einmal.
 - **Vor einem Test** (7 Tage) dominieren die Testwörter die Runden, bis sie sitzen; die Wörter aller
   anstehenden Tests einer Sprache werden gemischt (s. Vokabeltests).
 
@@ -121,9 +129,9 @@ wird entfernt, vergangene Tage bleiben unverändert. Alle Tagesgrenzen sind deut
 
 ## Schriftlicher Test ✏️
 
-„Heute zu tun“ → **schriftlicher Test** (`/k/<kind>/test?lang=…`) wählt **10 bekannte Wörter** der
-Sprache (mindestens 5, sonst gibt es heute keinen Test; ein angefangener Test der letzten Stunden wird
-fortgesetzt) und zeigt sie nummeriert auf **einem Bildschirm**. Das Kind schreibt „1. …, 2. …“ auf
+„Heute zu tun“ → **schriftlicher Test** (`/k/<kind>/test?lang=…`) wählt **10 Wörter** der Sprache
+(bekannte zuerst, aufgefüllt mit zuletzt geübten, dann neuen; weniger nur, wenn die Sprache weniger hat;
+ein angefangener Test der letzten Stunden wird fortgesetzt) und zeigt sie nummeriert auf **einem Bildschirm**. Das Kind schreibt „1. …, 2. …“ auf
 Papier und macht **ein Foto**. Ohne Kamera (verweigert oder kein Gerät) ist der Test mit einer
 Anleitung zum Erlauben gesperrt; die Aufgabe bleibt offen. Das Foto wird im Browser auf max. 1600 px
 verkleinert, an den Server geschickt und **nicht gespeichert**: Claude (`claude-sonnet-5-5`,

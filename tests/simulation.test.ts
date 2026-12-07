@@ -27,7 +27,7 @@ describe('simulation', () => {
     const kid = await data.createKid(db, family.id, { name: 'Kind' });
     const list = await data.createList(db, family.id, { name: 'Unit 1', foreign_lang: 'en' });
     await data.addVocab(db, list, Array.from({ length: 80 }, (_, i) => ({ foreign: `w${i + 1}`, native: `W${i + 1}`, tags: i >= 68 ? ['Test'] : [] })));
-    // Ten days of normal practice: day 1 only multiple choice, then all three to-dos.
+    // Ten days of normal practice: all three to-dos every day, always full rounds.
     const start = at(2026, 11, 25);
     await data.assignList(db, kid, list, 'both', start - 3_600_000);
 
@@ -35,15 +35,18 @@ describe('simulation', () => {
     const grade = () => (++answer % 5 === 0 ? 'again' : 'good');
     const day = async (t: number, examIds?: Set<string>) => {
       const todos = await data.kidTodos(db, kid, t, { oral: true });
-      const out: { style: string; testWords: number; tasks: number }[] = [];
+      const out: { style: string; testWords: number; tasks: number; avail?: number }[] = [];
       for (const [k, item] of todos.items.entries()) {
         const tt = t + k * 3_600_000;
         if (item.style === 'written') {
+          // Known test words that do not sit yet: what the test words' share can take.
+          const ctx = await data.loadWordCandidates(db, kid, { lang: 'en' }, tt);
+          const avail = ctx.cands.filter((c) => examIds?.has(c.vocabId) && c.known && !c.secure).length;
           const test = await data.createTest(db, kid, { lang: 'en' }, tt);
           await data.saveTestReading(db, test, data.gradeAnswers(test.items, test.items.map((it) => ({ number: it.n, text: grade() === 'good' ? it.expected : 'xyz', legible: true }))));
           const r = await data.finishTest(db, kid, await data.getTest(db, family.id, test.id), {}, tt + 60_000);
           expect(r.counted).toBe(true);
-          out.push({ style: 'written', testWords: test.items.filter((it) => examIds?.has(it.vocab_id)).length, tasks: test.items.length });
+          out.push({ style: 'written', testWords: test.items.filter((it) => examIds?.has(it.vocab_id)).length, tasks: test.items.length, avail });
           continue;
         }
         const pkg = await data.buildPackage(db, kid, { mode: item.style === 'oral' ? 'oral' : 'mc', lang: 'en', size: 10 }, tt);
@@ -59,11 +62,12 @@ describe('simulation', () => {
     };
 
     const first = await day(start);
-    expect(first.rounds.map((r) => r.style)).toEqual(['mc']);
+    expect(first.rounds.map((r) => r.style).sort()).toEqual(['mc', 'oral', 'written']);
+    for (const r of first.rounds) expect(r.tasks).toBe(10);
     for (let d = 1; d < 10; d++) {
       const { rounds } = await day(start + d * DAY);
-      if (d >= 3) expect(rounds.map((r) => r.style).sort()).toEqual(expect.arrayContaining(['oral', 'written']));
-      if (d >= 5) for (const r of rounds) if (r.style !== "mc") expect(r.tasks).toBe(10);
+      expect(rounds.map((r) => r.style).sort()).toEqual(['mc', 'oral', 'written']);
+      for (const r of rounds) expect(r.tasks).toBe(10);
     }
 
     // A test on Friday 11.12. with w29–w40, entered on Saturday 5.12.
@@ -82,7 +86,10 @@ describe('simulation', () => {
       if (daysLeft === 0) expect(todos.items.every((i) => i.optional)).toBe(true);
       // Once known, the test words (12 of 80) dominate the oral rounds and the test – until they sit.
       if (daysLeft > 0 && daysLeft <= 2) for (const r of rounds) if (r.style !== 'mc') expect(r.testWords).toBeGreaterThanOrEqual(4);
-      if (daysLeft === 2) expect(rounds.find((r) => r.style === 'written')!.testWords).toBeGreaterThanOrEqual(examWordsPerRound(2, 10) - 1);
+      if (daysLeft === 2) {
+        const w = rounds.find((r) => r.style === 'written')!;
+        expect(w.testWords).toBeGreaterThanOrEqual(Math.min(examWordsPerRound(2, 10), w.avail!));
+      }
       // Every test word has met the kid 3 days before the test.
       if (daysLeft === 3) {
         const seen = await db.prepare('SELECT COUNT(DISTINCT vocab_id) AS n FROM reviews WHERE kid_id = ? AND vocab_id IN (SELECT value FROM json_each(?))').bind(kid.id, JSON.stringify([...examIds])).first<{ n: number }>();

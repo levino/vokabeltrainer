@@ -9,7 +9,7 @@ import { classLabel, myClasses } from '../../../lib/classes';
 import { countdown, shortDate, weekdayOf } from '../../../lib/exam';
 import { MAX_NEW_PER_ROUND } from '../../../lib/exam';
 import { NEW_WORDS_PER_ROUND } from '../../../lib/packages';
-import { STYLE_ICON, TEST_MIN, TEST_WORDS } from '../../../lib/plan';
+import { STYLE_ICON, TEST_WORDS } from '../../../lib/plan';
 import { FSRS_DESCRIPTION, FSRS_LABEL, LEVEL_LABEL, levelSummary } from '../../../lib/srs';
 
 // Read-only; changes: /eltern/verwalten/kind/[id] or Claude (MCP).
@@ -128,7 +128,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 
       <h3>Einstellungen</h3>
       <p class="small">Bis {NEW_WORDS_PER_ROUND} neue Wörter pro Runde · {kid.session_size} Aufgaben pro Runde · Lernmethode: {FSRS_LABEL}</p>
-      <p class="small muted">So wird geübt – immer Deutsch → Fremdsprache: Ein neues Wort wird zuerst gezeigt und vorgelesen, dann im Multiple Choice aus vier Antworten gewählt. Nach zwei richtigen Antworten gilt es als bekannt und wird frei abgefragt: mündlich (die Spracherkennung prüft) und im schriftlichen Test ({TEST_WORDS} Wörter auf Papier, ein Foto, die App prüft: richtig, „fast richtig“ bei kleinen Schreibfehlern oder fehlenden Akzenten, falsch bei falschem Artikel oder einem anderen Wort). Jeden Tag je Sprache: ein schriftlicher Test (ab {TEST_MIN} bekannten Wörtern), eine mündliche Runde und, wenn es neue Wörter gibt, eine Multiple-Choice-Runde. Eine Runde zählt, wenn mindestens die Hälfte der Aufgaben beantwortet ist.</p>
+      <p class="small muted">So wird geübt – immer Deutsch → Fremdsprache: Ein neues Wort wird zuerst gezeigt und vorgelesen, dann im Multiple Choice aus vier Antworten gewählt. Nach zwei richtigen Antworten gilt es als bekannt und wird frei abgefragt: mündlich (die Spracherkennung prüft) und im schriftlichen Test ({TEST_WORDS} Wörter auf Papier, ein Foto, die App prüft: richtig, „fast richtig“ bei kleinen Schreibfehlern oder fehlenden Akzenten, falsch bei falschem Artikel oder einem anderen Wort). Jeden Tag je Sprache immer dieselben drei Aufgaben: neue Wörter (Multiple Choice), ein schriftlicher Test und eine mündliche Runde – jede mit der vollen Wortzahl; fehlen bekannte Wörter, wird mit geübten und dann mit neuen Wörtern aufgefüllt, fehlen neue, werden bekannte wiederholt. Eine Runde zählt, wenn mindestens die Hälfte der Aufgaben beantwortet ist.</p>
       <p class="small muted">Vor einem Vokabeltest: In den 7 Tagen davor kommen die Testwörter in allen Runden besonders oft dran, bis sie sitzen (mehrere Tests einer Sprache werden gemischt). Noch nicht geübte Testwörter werden rechtzeitig eingeführt, höchstens {MAX_NEW_PER_ROUND} pro Tag. Am Testtag sind die Aufgaben der Sprache freiwillig.</p>
       <p class="small muted">{FSRS_DESCRIPTION} Ändern unter <a href={`/eltern/verwalten/kind/${kid.id}`}>Bearbeiten</a>.</p>
     </details>

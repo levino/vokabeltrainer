@@ -29,10 +29,12 @@ const read = (test: data.Test, texts: (string | null)[]): data.ReadAnswer[] =>
   test.items.map((it, i) => ({ number: it.n, text: texts[i] ?? '', legible: texts[i] != null }));
 
 describe('creating a test', () => {
-  it('asks 10 known words, German → foreign, numbered; fewer than 5 known: no test', async () => {
+  it('asks 10 known words, German → foreign, numbered; too few known: filled with other words of the language', async () => {
     const { kid, added } = await setup(WORDS);
     await know(kid, added.slice(0, 4).map((v) => v.id));
-    await expect(data.createTest(db, kid, { lang: 'en' }, T)).rejects.toThrow(/mindestens 5/);
+    const few = await data.createTest(db, kid, { lang: 'en' }, T - 10_000);
+    expect(few.items).toHaveLength(10);
+    expect(few.items.slice(0, 4).map((it) => it.vocab_id).sort()).toEqual(added.slice(0, 4).map((v) => v.id).sort());
     await know(kid, added.slice(4, 11).map((v) => v.id));
     const test = await data.createTest(db, kid, { lang: 'en' }, T);
     expect(test.items).toHaveLength(10);
@@ -40,10 +42,9 @@ describe('creating a test', () => {
     expect(test.items.every((it) => it.direction === 'to_foreign' && it.prompt.startsWith('Wort') && it.lang === 'en')).toBe(true);
     // The never practised word is not in it.
     expect(test.items.some((it) => it.vocab_id === added[11].id)).toBe(false);
-    // A short test with 5–9 known words.
-    const other = await setup(WORDS);
-    await know(other.kid, other.added.slice(0, 6).map((v) => v.id));
-    expect((await data.createTest(db, other.kid, { lang: 'en' }, T)).items).toHaveLength(6);
+    // Fewer only when the language has fewer words.
+    const other = await setup(WORDS.slice(0, 3));
+    expect((await data.createTest(db, other.kid, { lang: 'en' }, T)).items).toHaveLength(3);
     // An open test of the language is resumed.
     expect((await data.openTest(db, kid, T + 1000, 'en'))?.id).toBe(test.id);
   });

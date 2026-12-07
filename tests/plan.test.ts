@@ -71,11 +71,19 @@ describe('packages', () => {
     expect(roundCounts(0, 0)).toBe(false);
   });
 
-  it('known round (oral, test): only known words, due first, each once', () => {
+  it('known round (oral, test): known words first (due first), each once', () => {
     const cands = [w('a'), w('b', { due: true, dueAt: T - DAY }), fresh('n'), inMc('m'), w('c', { due: true, dueAt: T - 2 * DAY })];
-    const out = pickKnownRound(cands, 10, opts).map((c) => c.vocabId);
+    const out = pickKnownRound(cands, 3, opts).map((c) => c.vocabId);
     expect(out.slice(0, 2)).toEqual(['c', 'b']);
     expect(out.sort()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('known round: too few known words – filled with practised words (latest first), then new ones; fewer only when the language has fewer', () => {
+    const cands = [fresh('n1'), w('k1'), inMc('m1', { lastSeenAt: T - 5 * DAY }), fresh('n2'), inMc('m2', { lastSeenAt: T - DAY }), w('k2')];
+    expect(pickKnownRound(cands, 5, opts).map((c) => c.vocabId).slice(2)).toEqual(['m2', 'm1', 'n1']);
+    expect(pickKnownRound(cands, 10, opts)).toHaveLength(6);
+    // Nothing known at all (only learned in the new words round so far): still a full round.
+    expect(pickKnownRound([fresh('a'), fresh('b'), inMc('c')], 10, opts).map((c) => c.vocabId)).toEqual(['c', 'a', 'b']);
   });
 
   it('known round: test words dominate the week before the test, until they sit', () => {
@@ -102,13 +110,25 @@ describe('packages', () => {
     expect(ids).toContain('t1');
     expect(out.filter((p) => p.practice).map((p) => p.cand.vocabId).sort()).toEqual(['k1', 'k2']);
     expect(ids).toHaveLength(10);
-    // Just before a test: no normal new words.
-    expect(pickMcRound(cands, 10, { ...opts, newBudget: newWordBudget({ examSoon: true }) }).some((p) => p.cand.vocabId.startsWith('n'))).toBe(false);
+    // Just before a test: normal new words only to fill the round, after the known ones.
+    const soon = pickMcRound(cands, 10, { ...opts, newBudget: newWordBudget({ examSoon: true }) }).map((p) => p.cand.vocabId);
+    expect(soon).toHaveLength(10);
+    expect(soon.indexOf('k1')).toBeLessThan(soon.findIndex((id) => id.startsWith('n')));
   });
 
-  it('multiple choice: at most 10 new test words in a round', () => {
+  it('multiple choice: nothing new or unsure – known words as practice; always full while the language has words', () => {
+    const known = Array.from({ length: 12 }, (_, i) => w(`k${i}`));
+    const out = pickMcRound(known, 10, { ...opts, newBudget: 5 });
+    expect(out).toHaveLength(10);
+    expect(out.every((p) => p.practice)).toBe(true);
+    expect(pickMcRound(known.slice(0, 3), 10, { ...opts, newBudget: 5 })).toHaveLength(3);
+  });
+
+  it('multiple choice: new test words first (at most 10), the rest of the round filled', () => {
     const cands = Array.from({ length: 25 }, (_, i) => fresh(`t${i}`, { examDays: 2 }));
-    expect(pickMcRound(cands, 20, { ...opts, newBudget: 5 })).toHaveLength(10);
+    const out = pickMcRound(cands, 20, { ...opts, newBudget: 5 });
+    expect(out).toHaveLength(20);
+    expect(out.slice(0, 10).map((p) => p.cand.vocabId)).toEqual(Array.from({ length: 10 }, (_, i) => `t${i}`));
   });
 
   it('weights the free pick by weakness and days since last seen', () => {
@@ -246,16 +266,18 @@ describe('today\'s to-dos', () => {
     ...o,
   });
 
-  it('per language: a written test, an oral round and – with new words – a multiple-choice round', () => {
+  it('per language: always a written test, an oral round and a multiple-choice round', () => {
     const items = buildTodos({ langs: [lang('fr'), lang('en', { mcOpen: 0 })], exams: [], t: T });
-    expect(items.map((i) => i.key)).toEqual(['fr:written', 'fr:oral', 'fr:mc', 'en:written', 'en:oral']);
+    expect(items.map((i) => i.key)).toEqual(['fr:written', 'fr:oral', 'fr:mc', 'en:written', 'en:oral', 'en:mc']);
+    expect(items.find((i) => i.key === 'en:mc')?.hint).toContain('Bekannte Wörter wiederholen');
     expect(items.find((i) => i.key === 'fr:written')?.path).toBe('test?lang=fr');
     expect(items.find((i) => i.key === 'fr:oral')?.path).toBe('lernen?lang=fr&modus=muendlich');
   });
 
-  it('no test with fewer than 5 known words, no oral round without known words or recogniser', () => {
-    expect(buildTodos({ langs: [lang('fr', { known: 4 })], exams: [], t: T }).map((i) => i.style)).toEqual(['oral', 'mc']);
-    expect(buildTodos({ langs: [lang('fr', { known: 0 })], exams: [], t: T }).map((i) => i.style)).toEqual(['mc']);
+  it('all three also with few or no known words (Jesse: English learned in the old flow); oral only with a voice; nothing without words', () => {
+    expect(buildTodos({ langs: [lang('fr', { known: 4 })], exams: [], t: T }).map((i) => i.style)).toEqual(['written', 'oral', 'mc']);
+    expect(buildTodos({ langs: [lang('fr', { known: 0, words: 2, mcOpen: 2 })], exams: [], t: T }).map((i) => i.style)).toEqual(['written', 'oral', 'mc']);
+    expect(buildTodos({ langs: [lang('fr', { known: 0, words: 0, mcOpen: 0 })], exams: [], t: T })).toEqual([]);
     expect(buildTodos({ langs: [lang('la')], exams: [], t: T, oralLang: (l) => l !== 'la' }).map((i) => i.style)).toEqual(['written', 'mc']);
   });
 

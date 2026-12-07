@@ -23,6 +23,11 @@ import { buildTodos, type TodoExamInput, type TodoItem, type TodoLangInput } fro
  */
 
 export const PLAN_VERSION = 2;
+/** Revision of the to-do rules (plan.ts#buildTodos). A stored plan of today
+ * with an older revision is extended once by a fresh one (extendPlan: the
+ * to-dos the new rules require are added, nothing is removed). 2: every
+ * language with words always gets all three to-dos. */
+export const PLAN_RULES = 2;
 
 export interface PlanWord {
   id: string;
@@ -65,6 +70,8 @@ export type PlanTodo = Omit<TodoItem, 'done'>;
 
 export interface DayPlan {
   version: number;
+  /** PLAN_RULES the plan was built (or last extended) with; missing = 1. */
+  rules?: number;
   date: string;
   /** The to-dos without their done state (that is daily_plans.done). */
   todos: PlanTodo[];
@@ -97,7 +104,7 @@ export const buildDayPlan = (o: { date: string; t: number; langs: PlanLangInput[
       });
     return { lang, newWords: soon ? [] : (input?.freshWords ?? []).slice(0, Math.min(budget, NEW_WORDS_PER_ROUND)), exams };
   });
-  return { version: PLAN_VERSION, date: o.date, todos, langs };
+  return { version: PLAN_VERSION, rules: PLAN_RULES, date: o.date, todos, langs };
 };
 
 /** Today's plan extended by a fresh one (hook: a list or language was added
@@ -107,6 +114,7 @@ export const extendPlan = (stored: DayPlan, fresh: DayPlan): DayPlan => {
   const langs = new Set(stored.langs.map((l) => l.lang));
   return {
     ...stored,
+    rules: Math.max(stored.rules ?? 1, fresh.rules ?? 1),
     todos: [...stored.todos, ...fresh.todos.filter((t) => !keys.has(t.key))],
     langs: [
       ...stored.langs.map((l) => {

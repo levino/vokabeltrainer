@@ -53,23 +53,27 @@ describe('vocabulary and sessions', () => {
     const t = Date.UTC(2026, 2, 2, 15);
     const mc = await data.buildPackage(db, kid, { mode: 'mc' }, t);
     const asked = mc.cards.filter((c) => !c.intro);
-    expect(asked.length).toBeGreaterThan(0);
-    expect(asked.length).toBeLessThanOrEqual(5);
+    // Always a full round while the language has words: all 6 (5 planned new ones, filled with the 6th).
+    expect(asked.length).toBe(6);
     // Every question is German → English, with four options; every new word is met first.
     expect(asked.every((c) => c.direction === 'to_foreign' && c.mc?.length === 4 && c.mc.includes(c.answer))).toBe(true);
     for (const c of asked) expect(mc.cards.findIndex((x) => x.intro && x.vocabId === c.vocabId)).toBeLessThan(mc.cards.indexOf(c));
     expect(mc.tasks).toBe(asked.length);
-    // Nothing known yet: no oral round, no test.
-    expect((await data.buildPackage(db, kid, { mode: 'oral' }, t)).cards).toEqual([]);
-    await expect(data.createTest(db, kid, { lang: 'en' }, t)).rejects.toThrow(data.UserError);
+    // Nothing known yet: oral round and test still there, with the words of the language (met first orally).
+    const oral0 = await data.buildPackage(db, kid, { mode: 'oral' }, t);
+    expect(oral0.tasks).toBe(6);
+    expect(oral0.cards.filter((c) => c.intro)).toHaveLength(6);
+    expect((await data.createTest(db, kid, { lang: 'en' }, t)).items).toHaveLength(6);
 
     // Two right MC answers in a row → known (oral round asks it freely).
     const w = asked[0].vocabId;
     for (const dt of [1000, DAY]) await data.recordReview(db, kid, { vocabId: w, direction: 'to_foreign', grade: 'hard', mode: 'learn', style: 'mc' }, t + dt);
     const oral = await data.buildPackage(db, kid, { mode: 'oral' }, t + DAY + 1000);
-    expect(oral.cards.map((c) => c.vocabId)).toEqual([w]);
-    expect(oral.cards[0]).toMatchObject({ direction: 'to_foreign', prompt: asked[0].prompt });
-    expect(oral.cards[0].mc).toBeFalsy();
+    // The known word is in it (asked freely), the others fill the round.
+    const kc = oral.cards.find((c) => c.vocabId === w && !c.intro)!;
+    expect(kc).toMatchObject({ direction: 'to_foreign', prompt: asked[0].prompt });
+    expect(kc.mc).toBeFalsy();
+    expect(oral.tasks).toBe(6);
   });
 
   it('keeps families apart', async () => {
