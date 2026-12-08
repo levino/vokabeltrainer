@@ -23,3 +23,6 @@
 - Keine Fallbacks: Schlägt ein Dienst fehl, Fehler loggen und dem Nutzer
   anzeigen; kein Ausweichen auf andere Modelle, Dienste oder stille Ersatzwege.
   Haiku, wo es reicht.
+- Levin nicht mit Detailentscheidungen belasten: Kleinkram selbst entscheiden
+  (nach den Regeln hier und etablierten Konzepten) und nur kurz berichten.
+  Nur grundlegende Fragen vorlegen, kurz und mit Empfehlung.
