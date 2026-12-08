@@ -133,7 +133,8 @@ const checkSpoken = async (card: SessionCard, wav: Blob, target: 'answer' | 'for
   return { ok: true as const, result: body as SpokenResult };
 };
 
-const askComment = async (card: SessionCard, r: SpokenResult, target: 'answer' | 'foreign'): Promise<string | null> => {
+/** Claude's tip: `text` (null: not set up), or `error` when it failed. */
+const askComment = async (card: SessionCard, r: SpokenResult, target: 'answer' | 'foreign'): Promise<{ text: string | null; error?: string }> => {
   const res = await fetch('/api/speech/comment', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -147,8 +148,10 @@ const askComment = async (card: SessionCard, r: SpokenResult, target: 'answer' |
       weakWords: r.weakWords,
     }),
   }).catch(() => null);
-  const body = res?.ok ? ((await res.json().catch(() => ({}))) as { comment?: string | null }) : {};
-  return body.comment ?? null;
+  if (!res) return { text: null, error: 'Keine Verbindung – der Tipp kommt nicht.' };
+  const body = (await res.json().catch(() => ({}))) as { comment?: string | null; error?: string };
+  if (!res.ok) return { text: null, error: body.error ?? 'Der Tipp hat gerade nicht geklappt, bitte später noch mal.' };
+  return { text: body.comment ?? null };
 };
 
 /** Same thresholds as src/lib/speech.ts (wordLevel), duplicated to keep the bundle small. */
@@ -710,10 +713,10 @@ export const start = (): (() => void) | void => {
     const box = $('comment');
     box.hidden = false;
     box.textContent = '💬 …';
-    void askComment(card, r, target).then((text) => {
+    void askComment(card, r, target).then(({ text, error }) => {
       if (current?.card !== card) return;
-      box.textContent = text ? `💬 ${text}` : '';
-      box.hidden = !text;
+      box.textContent = text ? `💬 ${text}` : (error ?? '');
+      box.hidden = !text && !error;
       // The tip arrives late: if it ended up below the visible part of the
       // card area (small phones), scroll it in – never behind the buttons.
       if (text) revealInCardArea(box);

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as data from '../src/lib/db';
-import { cleanDistractors, fallbackDistractors, MC_TO_GRADUATE, mcOptions, normOption } from '../src/lib/distractors';
+import { claudeDistractors, cleanDistractors, listDistractors, MC_TO_GRADUATE, mcOptions, MODEL, normOption } from '../src/lib/distractors';
 import { DAY } from '../src/lib/srs';
 import { freshDb } from './helpers';
 
@@ -27,10 +27,10 @@ describe('distractor helpers', () => {
       { foreign_text: 'le livre', native_text: 'das Buch' },
       { foreign_text: 'manger', native_text: 'essen' },
     ];
-    const opts = fallbackDistractors(word, pool, 'foreign');
+    const opts = listDistractors(word, pool, 'foreign');
     // Same article and closest length first.
     expect(opts).toEqual(['le livre', 'le chat', 'la maison']);
-    expect(fallbackDistractors(word, pool, 'native')).not.toContain('der Hund');
+    expect(listDistractors(word, pool, 'native')).not.toContain('der Hund');
   });
 
   it('builds 4 shuffled options with the answer, or none without enough distractors', () => {
@@ -91,7 +91,7 @@ describe('multiple choice for new words', () => {
     expect(await isMc(kid, added[3].id)).toBe(true);
   });
 
-  it('a round asks new words as MC (list words as fallback, stored distractors when they fit)', async () => {
+  it('a round asks new words as MC (list words while none are stored, stored distractors when they fit)', async () => {
     const { kid, added } = await setup();
     const first = await data.buildPackage(db, kid, { mode: 'mc' }, T);
     const asked = first.cards.filter((c) => !c.intro);
@@ -137,5 +137,30 @@ describe('multiple choice for new words', () => {
     expect(JSON.parse(row!.to_foreign)).toEqual(['the bird', 'the beard', 'the world']);
     // The backfill only finds words without any row.
     expect(await data.kidWordsWithoutDistractors(db, kid)).toEqual([]);
+  });
+});
+
+describe('claudeDistractors', () => {
+  const fake = (reply: Record<string, unknown>) => {
+    const calls: Record<string, unknown>[] = [];
+    const client = { beta: { messages: { create: async (p: Record<string, unknown>) => (calls.push(p), reply) } } };
+    return { calls, client: client as never };
+  };
+  const input = { foreign: 'the dog', native: 'der Hund', foreignLang: 'en', nativeLang: 'de' };
+
+  it('asks Haiku 5.5 with thinking off and effort low, without any fallback', async () => {
+    const { calls, client } = fake({
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: JSON.stringify({ to_foreign: ['the dock', 'the dog', 'the cat'], to_native: ['die Katze', 'der Hut'] }) }],
+    });
+    expect(await claudeDistractors('k', { client })(input)).toEqual({ toForeign: ['the dock', 'the cat'], toNative: ['die Katze', 'der Hut'] });
+    expect(MODEL).toBe('claude-haiku-5-5');
+    expect(calls[0]).toMatchObject({ model: MODEL, thinking: { type: 'disabled' }, output_config: { effort: 'low' } });
+    expect(calls[0]).not.toHaveProperty('fallbacks');
+    expect(calls[0]).not.toHaveProperty('betas');
+  });
+
+  it('throws on a refusal (the queue logs and retries)', async () => {
+    await expect(claudeDistractors('k', { client: fake({ stop_reason: 'refusal', content: [] }).client })(input)).rejects.toThrow();
   });
 });

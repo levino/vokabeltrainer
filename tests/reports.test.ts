@@ -5,6 +5,7 @@ import { handleMcp } from '../src/lib/mcp/handler';
 import {
   claudeSummarizer,
   isReportAdmin,
+  LATER,
   MODEL,
   parseEmailList,
   parseReport,
@@ -168,20 +169,20 @@ describe('submitReport', () => {
     expect(ctx.vocabMissing).toBe(true);
   });
 
-  it('saves even when speech recognition and Claude fail', async () => {
+  it('refuses with 503 (try later) when speech recognition, Claude or R2 fail – nothing half-saved', async () => {
     const { family, kid, user } = await setup();
-    const d = deps({
-      transcribe: async () => {
-        throw new Error('azure down');
-      },
-      summarize: async () => {
-        throw new Error('claude down');
-      },
-    });
-    const input = parseReport({ id: 'report-failures', kidId: kid.id, category: 'tech', text: 'Mikro geht nicht' });
-    const r = await submitReport(d, { familyId: family.id, userId: user.id }, input, silentWav(500));
-    expect(r).toMatchObject({ transcript: null, summary: null });
-    expect(await row('report-failures')).toMatchObject({ text: 'Mikro geht nicht', summary: null, transcript: null });
+    const down = (what: string) => async () => {
+      throw new Error(`${what} down`);
+    };
+    const who = { familyId: family.id, userId: user.id };
+    const input = parseReport({ id: 'report-failures', kidId: kid.id, category: 'tech', text: 'Mikro geht nicht', consent: true });
+    await expect(submitReport(deps({ transcribe: down('azure') }), who, input, silentWav(500))).rejects.toMatchObject({ status: 503, message: LATER });
+    await expect(submitReport(deps({ summarize: down('claude') }), who, input, silentWav(500))).rejects.toMatchObject({ status: 503 });
+    const broken: ReportAudioStore = { put: down('r2'), get: async () => null };
+    await expect(submitReport(deps({ store: broken }), who, input, silentWav(500))).rejects.toMatchObject({ status: 503 });
+    expect(await row('report-failures')).toBeNull();
+    // Later, with the services back, the same report goes through.
+    expect((await submitReport(deps(), who, input, silentWav(500))).duplicate).toBe(false);
   });
 
   it('stores a retried report once and refuses broken or too long audio', async () => {
@@ -225,24 +226,26 @@ describe('voice note and Claude summary', () => {
   };
   const INPUT = { category: 'grading' as const, text: 'Ich habe tragen gesagt', transcript: null, context: { vocab: { foreign: 'porter', native: 'tragen' } } };
 
-  it('asks Sonnet 5.5 for structured output and returns summary, category and repro hint', async () => {
+  it('asks Haiku 5.5 (thinking off, effort low) for structured output and returns summary, category and repro hint', async () => {
     const { calls, client } = fakeClient({
       stop_reason: 'end_turn',
       content: [{ type: 'text', text: JSON.stringify({ summary: 'Richtige Antwort als falsch bewertet', category: 'grading', repro: 'porter → tragen, mündlich' }) }],
     });
     expect(await claudeSummarizer('k', { client })(INPUT)).toEqual({ summary: 'Richtige Antwort als falsch bewertet', category: 'grading', repro: 'porter → tragen, mündlich' });
-    expect(MODEL).toBe('claude-sonnet-5-5');
-    expect(calls[0]).toMatchObject({ model: MODEL, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default', output_config: { effort: 'low' } });
+    expect(MODEL).toBe('claude-haiku-5-5');
+    expect(calls[0]).toMatchObject({ model: MODEL, thinking: { type: 'disabled' }, output_config: { effort: 'low' } });
+    expect(calls[0]).not.toHaveProperty('fallbacks');
+    expect(calls[0]).not.toHaveProperty('betas');
     expect((calls[0].output_config as { format: { type: string } }).format.type).toBe('json_schema');
     expect(summaryPrompt(INPUT)).toContain('<meldung>');
     expect(summaryPrompt(INPUT)).toContain('porter');
   });
 
-  it('returns null on API errors, refusals and garbage instead of throwing', async () => {
+  it('throws on API errors, refusals and garbage (no fallback)', async () => {
     const err = new Anthropic.APIError(529, undefined, 'overloaded', new Headers());
-    expect(await claudeSummarizer('k', { client: fakeClient(err).client })(INPUT)).toBeNull();
-    expect(await claudeSummarizer('k', { client: fakeClient({ stop_reason: 'refusal', content: [] }).client })(INPUT)).toBeNull();
-    expect(await claudeSummarizer('k', { client: fakeClient({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'kein json' }] }).client })(INPUT)).toBeNull();
+    await expect(claudeSummarizer('k', { client: fakeClient(err).client })(INPUT)).rejects.toThrow();
+    await expect(claudeSummarizer('k', { client: fakeClient({ stop_reason: 'refusal', content: [] }).client })(INPUT)).rejects.toThrow();
+    await expect(claudeSummarizer('k', { client: fakeClient({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'kein json' }] }).client })(INPUT)).rejects.toThrow();
   });
 
   it('stub summarizer mentions the word when there is context', async () => {

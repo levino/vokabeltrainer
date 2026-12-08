@@ -43,16 +43,19 @@ export const POST: APIRoute = async ({ request, url, locals }) => {
     if (e instanceof UserError) return Response.json({ error: e.message }, { status: 404 });
     throw e;
   }
-  const text = await comment({
-    expected: t.expected,
-    lang: t.lang,
-    heard: str(b.heard) || null,
-    correct: b.correct === true,
-    pronunciation: pronunciationOf(b.pronunciation),
-    weakWords: Array.isArray(b.weakWords) ? b.weakWords.slice(0, 10).map((w) => str(w, 60)) : [],
-  }).catch((e) => {
-    console.error('comment failed', e);
-    return null;
-  });
-  return Response.json({ comment: text });
+  try {
+    const text = await comment({
+      expected: t.expected,
+      lang: t.lang,
+      heard: str(b.heard) || null,
+      correct: b.correct === true,
+      pronunciation: pronunciationOf(b.pronunciation),
+      weakWords: Array.isArray(b.weakWords) ? b.weakWords.slice(0, 10).map((w) => str(w, 60)) : [],
+    });
+    return Response.json({ comment: text });
+  } catch (e) {
+    // Logged in claudeCommenter; no fallback text – the kid sees the error.
+    console.error('comment failed', b.vocabId, e);
+    return Response.json({ error: 'Der Tipp hat gerade nicht geklappt, bitte später noch mal.' }, { status: 503 });
+  }
 };

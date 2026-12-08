@@ -20,3 +20,6 @@
   ist das gewollt, was machen andere, was ist üblich), nicht als Abfrage-Fenster.
 - Vorlesen nur mit Azure-Clips (R2-Cache, Retry). Nie die Sprachausgabe des
   Browsers verwenden; schlägt Azure fehl, „Kein Ton verfügbar“ anzeigen.
+- Keine Fallbacks: Schlägt ein Dienst fehl, Fehler loggen und dem Nutzer
+  anzeigen; kein Ausweichen auf andere Modelle, Dienste oder stille Ersatzwege.
+  Haiku, wo es reicht.

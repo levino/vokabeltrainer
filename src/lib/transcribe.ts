@@ -57,7 +57,9 @@ Rules:
 - real_word: true if the text exactly as written is a correctly spelled, existing word or phrase of the expected language (e.g. "mouse" in English), false if it is misspelled or not a word ("hous"). This is only about spelling, not about whether it is the right answer.
 - Return exactly one entry per number from 1 to N, in order.`;
 
-/** The real transcriber: Claude with structured outputs. */
+/** The real transcriber: Claude Sonnet 5.5 (reading handwriting from a
+ * photo needs it) with structured outputs. No fallback to another model: if
+ * the call fails, the kid gets an error and tries again later. */
 export const claudeTranscriber =
   (apiKey: string, opts: { model?: string; client?: Anthropic } = {}): Transcriber =>
   async (image, items) => {
@@ -69,8 +71,6 @@ export const claudeTranscriber =
       res = await client.beta.messages.create({
         model: opts.model ?? MODEL,
         max_tokens: 4000,
-        betas: ['server-side-fallback-2026-07-01'],
-        fallbacks: 'default',
         system: SYSTEM,
         output_config: { effort: 'low', format },
         messages: [

@@ -142,10 +142,9 @@ describe('azureRecognizer', () => {
     expect(calls.every((c) => !header(c.init, 'Pronunciation-Assessment'))).toBe(true);
     expect(calls[1].url).toContain('language=tr-TR');
   });
-  it('still decides when only the assessment fails, and reports a failed recognition', async () => {
+  it('fails when the assessment fails (no silent answer without scores), and on a failed recognition', async () => {
     const { f } = fakeFetch((_u, init) => (header(init, 'Pronunciation-Assessment') ? new Response('boom', { status: 500 }) : Response.json(PLAIN)));
-    const heard = await azureRecognizer('KEY', 'r', f)(wav, 'en', { reference: 'the house', assess: true });
-    expect(heard).toMatchObject({ texts: ['the house', 'The house.'], pronunciation: null });
+    await expect(azureRecognizer('KEY', 'r', f)(wav, 'en', { reference: 'the house', assess: true })).rejects.toBeInstanceOf(SpeechError);
     const down = fakeFetch(() => new Response('unauthorized', { status: 401 }));
     await expect(azureRecognizer('KEY', 'r', down.f)(wav, 'en', { reference: 'x', assess: false })).rejects.toBeInstanceOf(SpeechError);
   });

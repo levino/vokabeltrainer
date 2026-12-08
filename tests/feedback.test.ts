@@ -58,11 +58,11 @@ describe('Claude comment after a spoken answer', () => {
     expect(prompt).toContain('Sprache der Lösung: Englisch');
   });
 
-  it('returns null on refusal, empty answers and API errors (the result still shows)', async () => {
-    expect(await claudeCommenter('k', { client: fakeClient({ stop_reason: 'refusal', stop_details: null, content: [] }).client })(WRONG)).toBeNull();
-    expect(await claudeCommenter('k', { client: fakeClient({ stop_reason: 'end_turn', content: [] }).client })(WRONG)).toBeNull();
+  it('throws on refusal, empty answers and API errors (no fallback; the route answers 503)', async () => {
+    await expect(claudeCommenter('k', { client: fakeClient({ stop_reason: 'refusal', stop_details: null, content: [] }).client })(WRONG)).rejects.toThrow();
+    await expect(claudeCommenter('k', { client: fakeClient({ stop_reason: 'end_turn', content: [] }).client })(WRONG)).rejects.toThrow();
     const err = new Anthropic.APIError(529, { type: 'error' }, 'overloaded', new Headers());
-    expect(await claudeCommenter('k', { client: fakeClient(err).client })(WRONG)).toBeNull();
+    await expect(claudeCommenter('k', { client: fakeClient(err).client })(WRONG)).rejects.toThrow();
   });
 
   it('shortens an overlong comment', async () => {

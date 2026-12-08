@@ -1,5 +1,5 @@
 import { newId } from './crypto';
-import { type DistractorGenerator, type DistractorSet, cleanDistractors, fallbackDistractors, MC_TO_GRADUATE, mcOptions } from './distractors';
+import { type DistractorGenerator, type DistractorSet, cleanDistractors, listDistractors, MC_TO_GRADUATE, mcOptions } from './distractors';
 import { berlinDate, daysBetween, examCoverage, examDueAt, type ExamItemState, examReadiness, isIsoDate, NO_NEW_BEFORE_EXAM_DAYS, type Readiness } from './exam';
 import { ASKED, mixDirections, withIntros } from './directions';
 import { languageName } from './langs';
@@ -1153,7 +1153,7 @@ const withMultipleChoice = async (db: D1Database, cards: SessionCard[], t: numbe
     const options = mcOptions(
       c.answer,
       (c.direction === 'to_foreign' ? valid?.toForeign : valid?.toNative) ?? [],
-      [...fallbackDistractors(word, sameList, side), ...fallbackDistractors(word, pool, side)],
+      [...listDistractors(word, sameList, side), ...listDistractors(word, pool, side)],
       seededRand(`${c.vocabId}|${c.direction}|${day}`),
     );
     return options ? { ...c, mc: options } : c;

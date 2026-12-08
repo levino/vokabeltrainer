@@ -15,7 +15,8 @@ export interface CommentInput {
   pronunciation: Pronunciation | null;
   weakWords: string[];
 }
-export type Commenter = (input: CommentInput) => Promise<string | null>;
+/** Throws when Claude fails (logged); the route answers 503 and the kid sees a short error. */
+export type Commenter = (input: CommentInput) => Promise<string>;
 
 export const MODEL = 'claude-haiku-5-5';
 const MAX_CHARS = 280;
@@ -54,7 +55,7 @@ export const commentPrompt = (input: CommentInput): string => {
 
 /** Claude Haiku 5.5, effort low and thinking disabled: a sentence or two
  * needs no reasoning, the kid is waiting, and it is called per spoken answer
- * (cheap model). Haiku 5.5 has no server-side fallback, so none is requested. */
+ * (cheap model). No fallback: a failure is logged and thrown. */
 export const claudeCommenter =
   (apiKey: string, opts: { model?: string; client?: Anthropic } = {}): Commenter =>
   async (input) => {
@@ -70,21 +71,22 @@ export const claudeCommenter =
         messages: [{ role: 'user', content: commentPrompt(input) }],
       });
     } catch (e) {
-      if (e instanceof Anthropic.APIError) {
-        console.error('comment: API error', e.status, e.message);
-        return null;
-      }
+      if (e instanceof Anthropic.APIError) console.error('comment: API error', e.status, e.message);
+      else console.error('comment: request failed', e);
       throw e;
     }
     if (res.stop_reason === 'refusal') {
       console.error('comment: refusal', res.stop_details);
-      return null;
+      throw new Error('comment: refusal');
     }
     const text = res.content
       .flatMap((b) => (b.type === 'text' ? [b.text] : []))
       .join('')
       .trim();
-    if (!text) return null;
+    if (!text) {
+      console.error('comment: empty answer', res.stop_reason);
+      throw new Error('comment: empty answer');
+    }
     return text.length > MAX_CHARS ? `${text.slice(0, MAX_CHARS - 1).trimEnd()}…` : text;
   };
 

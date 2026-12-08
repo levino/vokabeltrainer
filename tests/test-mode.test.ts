@@ -153,10 +153,10 @@ describe('claude transcriber', () => {
     const req = calls[0];
     expect(req).toMatchObject({
       model: 'claude-sonnet-5-5',
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
       output_config: { effort: 'low', format: { type: 'json_schema' } },
     });
+    expect(req).not.toHaveProperty('fallbacks');
+    expect(req).not.toHaveProperty('betas');
     expect(req.messages[0].content[0]).toEqual({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'AAAA' } });
     expect(req.messages[0].content[1].text).toContain('1: Deutsch (de)');
     expect(req.messages[0].content[1].text).toContain('2: Englisch (en)');

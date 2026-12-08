@@ -32,6 +32,8 @@ const CATEGORY_KEYS = Object.keys(REPORT_CATEGORIES) as [ReportCategory, ...Repo
 export const isReportCategory = (x: unknown): x is ReportCategory => typeof x === 'string' && x in REPORT_CATEGORIES;
 
 export const MAX_TEXT = 2000;
+/** Shown when a service (speech recognition, Claude, R2) fails. */
+export const LATER = 'Das hat gerade nicht geklappt, bitte später noch mal.';
 /** Azure's short-audio endpoint takes up to 60 s; the browser stops at 30 s. */
 export const MAX_VOICE_MS = 60_000;
 export const audioKeyOf = (id: string) => `reports/${id}.wav`;
@@ -144,9 +146,9 @@ export interface ReportSummary {
   category: ReportCategory;
   repro: string;
 }
-export type Summarizer = (input: SummaryInput) => Promise<ReportSummary | null>;
+export type Summarizer = (input: SummaryInput) => Promise<ReportSummary>;
 
-export const MODEL = 'claude-sonnet-5-5';
+export const MODEL = 'claude-haiku-5-5';
 
 const Summary = z.object({
   summary: z.string().describe('Eine Zeile (höchstens ~120 Zeichen): was das Problem ist'),
@@ -174,39 +176,42 @@ export const summaryPrompt = (input: SummaryInput): string =>
     '</meldung>',
   ].join('\n');
 
-/** Claude Sonnet 5.5 with structured outputs (like the test-sheet reader),
- * effort low: a one-line triage needs little reasoning. Never throws: a
- * failure only means the report is stored without a summary. */
+/** Claude Haiku 5.5 with structured outputs, thinking off and effort low:
+ * a one-line triage needs no reasoning. No fallback model: a failure
+ * (API error, refusal, unusable answer) is logged and thrown, and the report
+ * is refused with a "try again later" (the browser keeps it in its outbox). */
 export const claudeSummarizer =
   (apiKey: string, opts: { model?: string; client?: Anthropic } = {}): Summarizer =>
   async (input) => {
     const client = opts.client ?? new Anthropic({ apiKey, maxRetries: 1, timeout: 20_000 });
     const format = betaZodOutputFormat(Summary);
+    let res: Anthropic.Beta.BetaMessage;
     try {
-      const res = await client.beta.messages.create({
+      res = await client.beta.messages.create({
         model: opts.model ?? MODEL,
         max_tokens: 1000,
-        betas: ['server-side-fallback-2026-07-01'],
-        fallbacks: 'default',
+        thinking: { type: 'disabled' },
         system: SYSTEM,
         output_config: { effort: 'low', format },
         messages: [{ role: 'user', content: summaryPrompt(input) }],
       });
-      if (res.stop_reason === 'refusal') {
-        console.error('report summary: refusal', res.stop_details);
-        return null;
-      }
-      if (res.stop_reason === 'max_tokens') {
-        console.error('report summary: max_tokens');
-        return null;
-      }
-      const parsed = format.parse(res.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join(''));
-      return { summary: parsed.summary.trim().slice(0, 300), category: parsed.category, repro: parsed.repro.trim().slice(0, 1000) };
     } catch (e) {
       if (e instanceof Anthropic.APIError) console.error('report summary: API error', e.status, e.message);
-      else console.error('report summary failed', e);
-      return null;
+      else console.error('report summary: request failed', e);
+      throw e;
     }
+    if (res.stop_reason === 'refusal' || res.stop_reason === 'max_tokens') {
+      console.error('report summary:', res.stop_reason, res.stop_details);
+      throw new Error(`report summary: ${res.stop_reason}`);
+    }
+    let parsed: z.infer<typeof Summary>;
+    try {
+      parsed = format.parse(res.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join(''));
+    } catch (e) {
+      console.error('report summary: unparseable answer', e);
+      throw e;
+    }
+    return { summary: parsed.summary.trim().slice(0, 300), category: parsed.category, repro: parsed.repro.trim().slice(0, 1000) };
   };
 
 /** Local development and e2e (SPEECH_STUB=1 or TRANSCRIBE_STUB=1, localhost only). */
@@ -288,17 +293,33 @@ export const submitReport = async (
     if (ms > MAX_VOICE_MS) throw new ReportError('Die Sprachnachricht ist zu lang.', 413);
   } else audio = null;
 
+  // No silent degradation: if a service fails, the report is refused with
+  // 503 and the browser keeps it in its outbox and sends it again later.
+  const unavailable = (what: string, e: unknown) => {
+    console.error(`report ${input.id}: ${what} failed`, e);
+    return new ReportError(LATER, 503);
+  };
+
   let transcript: string | null = null;
   if (audio && deps.transcribe) {
-    transcript = await deps.transcribe(audio).catch((e) => {
-      console.error('report: transcription failed', e);
-      return null;
-    });
-    transcript = transcript?.slice(0, MAX_TEXT) ?? null;
+    try {
+      transcript = (await deps.transcribe(audio))?.slice(0, MAX_TEXT) ?? null;
+    } catch (e) {
+      throw unavailable('transcription', e);
+    }
   }
 
   const context = input.consent ? sanitizeContext(input.context) : null;
   const enriched = context ? await enrich(deps.db, who.familyId, context) : null;
+
+  let sum: ReportSummary | null = null;
+  if (deps.summarize) {
+    try {
+      sum = await deps.summarize({ category: input.category, text: input.text, transcript, context: enriched });
+    } catch (e) {
+      throw unavailable('summary', e);
+    }
+  }
 
   let audioKey: string | null = null;
   if (audio && input.consent && deps.store) {
@@ -306,16 +327,9 @@ export const submitReport = async (
       await deps.store.put(audioKeyOf(input.id), audio, { httpMetadata: { contentType: 'audio/wav' } });
       audioKey = audioKeyOf(input.id);
     } catch (e) {
-      console.error('report: storing the voice note failed', e);
+      throw unavailable('storing the voice note', e);
     }
   }
-
-  const sum = deps.summarize
-    ? await deps.summarize({ category: input.category, text: input.text, transcript, context: enriched }).catch((e) => {
-        console.error('report: summary failed', e);
-        return null;
-      })
-    : null;
 
   const createdAt = input.at && input.at <= now + 60_000 && input.at > now - 30 * 86_400_000 ? input.at : now;
   await deps.db

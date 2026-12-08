@@ -125,17 +125,19 @@ const toBase64 = async (blob: Blob) => {
 };
 const fromBase64 = (b64: string) => new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: 'audio/wav' });
 
-type SendResult = { ok: true } | { ok: false; retry: boolean; error: string };
+type SendResult = { ok: true } | { ok: false; retry: boolean; offline: boolean; error: string };
 
 const post = async (report: Record<string, unknown>, audio: Blob | null): Promise<SendResult> => {
   const form = new FormData();
   form.append('report', JSON.stringify(report));
   if (audio) form.append('audio', audio, 'voice.wav');
   const res = await fetch('/api/reports', { method: 'POST', body: form }).catch(() => null);
-  if (!res || res.status >= 500 || res.status === 401) return { ok: false, retry: true, error: 'Keine Verbindung.' };
+  if (!res || res.status === 401) return { ok: false, retry: true, offline: true, error: 'Keine Verbindung.' };
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
-    return { ok: false, retry: false, error: body.error ?? 'Das hat nicht geklappt.' };
+    // 5xx: a service failed (503 from src/lib/reports.ts) – kept and sent again later.
+    if (res.status >= 500) return { ok: false, retry: true, offline: false, error: body.error ?? 'Das hat gerade nicht geklappt, bitte später noch mal.' };
+    return { ok: false, retry: false, offline: false, error: body.error ?? 'Das hat nicht geklappt.' };
   }
   return { ok: true };
 };
@@ -338,10 +340,14 @@ export const setupReport = () => {
     const r = await post(report, voice);
     if (r.ok) return finish('Danke! Wir schauen uns das an. 💛');
     if (r.retry && (await enqueue(report, voice))) {
-      return finish('Danke! Gerade keine Verbindung – ich schicke es, sobald das Internet wieder da ist. 📶');
+      return finish(
+        r.offline
+          ? 'Danke! Gerade keine Verbindung – ich schicke es, sobald das Internet wieder da ist. 📶'
+          : 'Danke! Das Senden hat gerade nicht geklappt – ich probiere es später noch mal. 🔁',
+      );
     }
     sending = false;
-    errorBox.textContent = r.retry ? 'Gerade keine Verbindung – versuch es bitte gleich noch mal.' : r.error;
+    errorBox.textContent = r.retry ? (r.offline ? 'Gerade keine Verbindung – versuch es bitte gleich noch mal.' : r.error) : r.error;
     errorBox.hidden = false;
     update();
   };

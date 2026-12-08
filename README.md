@@ -23,10 +23,12 @@ Kartenstände mit Wiederholungen von vor Multiple Choice), gelten als **bekannt*
    Anfragen laufen parallel: eine reine Erkennung entscheidet, *was* gesagt wurde (dieselben Regeln wie
    beim Test, s. „Bewertung“), eine **Aussprachebewertung** (Pronunciation Assessment, Referenz =
    Lösung, Granularität Phonem) sagt, *wie gut*. Getrennt, weil die Referenz die Erkennung verbiegt.
+   Scheitert eine der beiden, sieht das Kind einen Fehler (kein Ergebnis ohne Aussprachewerte).
 3. **Richtig und gut ausgesprochen**: „✅ Richtig!“ für ≈ 1,5 s, dann kommt die nächste Karte von selbst.
 4. **Sonst** wartet die App: ✅ Richtig / 🤏 Fast richtig (mit Hinweis) / ❌ Nicht ganz, was verstanden
    wurde, die Lösung und das **Aussprache-Feld** (Ampel, Wörter farbig nach `AccuracyScore`) plus ein
-   **Tipp von Claude**. „War doch richtig“ / „War doch falsch“ korrigiert einen Hörfehler, **Weiter**.
+   **Tipp von Claude** (Haiku 5.5; klappt der Aufruf nicht, steht dort „Der Tipp hat gerade nicht
+   geklappt, bitte später noch mal.“). „War doch richtig“ / „War doch falsch“ korrigiert einen Hörfehler, **Weiter**.
 5. 🗣️ **Nochmal sprechen** bewertet nur die Aussprache (kein Einfluss auf den Lernplan). 🤷 **Weiß ich
    nicht** zeigt die Lösung (zählt als falsch).
 6. **Kein Selbstprüfen mehr:** nichts verstanden → noch mal sagen oder **Überspringen** (das Wort zählt
@@ -134,8 +136,8 @@ wird entfernt, vergangene Tage bleiben unverändert. Alle Tagesgrenzen sind deut
 ein angefangener Test der letzten Stunden wird fortgesetzt) und zeigt sie nummeriert auf **einem Bildschirm**. Das Kind schreibt „1. …, 2. …“ auf
 Papier und macht **ein Foto**. Ohne Kamera (verweigert oder kein Gerät) ist der Test mit einer
 Anleitung zum Erlauben gesperrt; die Aufgabe bleibt offen. Das Foto wird im Browser auf max. 1600 px
-verkleinert, an den Server geschickt und **nicht gespeichert**: Claude (`claude-sonnet-5-5`,
-Structured Outputs) schreibt nur ab, was dasteht – inkl. Rechtschreibfehlern – und sagt, ob es ein
+verkleinert, an den Server geschickt und **nicht gespeichert**: Claude (`claude-sonnet-5-5`, ohne
+Ausweichmodell; klappt das Lesen nicht, sieht das Kind einen Fehler, Structured Outputs) schreibt nur ab, was dasteht – inkl. Rechtschreibfehlern – und sagt, ob es ein
 echtes Wort ist; das Modell bekommt je Nummer nur die erwartete *Sprache*, nie die Lösung. Die App
 bewertet nach den Regeln oben: **richtig**, **fast richtig** (Korrektur und Grund werden gezeigt, FSRS
 „Hard“) oder **falsch** (FSRS „Again“). **Keine Selbstkorrektur** – ist etwas falsch gelesen, macht das
@@ -237,8 +239,11 @@ Bewertung, Seiten-URL, Build-ID, User-Agent) und die Audiodatei (R2 `reports/<id
 sonst nur Kategorie, Beschreibung, Zeit, Kind und Familie.
 
 - `POST /api/reports` (Login, Kind muss zur Familie gehören): Sprachnachricht → Azure-Erkennung (de-DE),
-  danach ein kurzer Claude-Aufruf (Sonnet 5.5, strukturierte Ausgabe) für Ein-Zeilen-Zusammenfassung,
-  Kategorievorschlag und Hinweis zum Nachstellen. Fällt eins davon aus, wird trotzdem gespeichert.
+  danach ein kurzer Claude-Aufruf (Haiku 5.5, strukturierte Ausgabe) für Ein-Zeilen-Zusammenfassung,
+  Kategorievorschlag und Hinweis zum Nachstellen. Fällt Erkennung, Claude oder R2 aus, wird nichts
+  gespeichert: Antwort 503 („Das hat gerade nicht geklappt, bitte später noch mal.“), der Browser legt
+  die Meldung in die Outbox und schickt sie später erneut. Ohne eingerichtete Dienste (Previews) entfällt
+  der jeweilige Schritt.
   Tabelle `problem_reports` (`migrations/0011_problem_reports.sql`).
 - Offline wartet die Meldung in einem eigenen Outbox-Eintrag (`localStorage` `vt-report-outbox`) und
   geht beim nächsten Online-Sein (auf dem Lernbildschirm) raus.
@@ -273,14 +278,15 @@ plausiblen Ablenkern ist schon Abrufübung (Little, Bjork et al. 2012), das frei
 „wünschenswerte Erschwernis“ (Bjork 1994). Für FSRS: richtig im MC = „hard“, falsch = „again“
 (`style = 'mc'`); MC auf schon bekannte Wörter (Auffüllen, Übung nach dem Test) ändert nichts.
 
-- **Ablenker:** Claude (gleiches Modell wie sonst, `MODEL` in `src/lib/transcribe.ts`) schreibt beim
+- **Ablenker:** Claude Haiku 5.5 (`MODEL` in `src/lib/distractors.ts`, Thinking aus, Effort low) schreibt beim
   Anlegen/Ändern eines Worts 3–5 falsche Antworten je Richtung – gleiche Wortart, ähnlich geschrieben
   oder klingend bzw. aus demselben Thema, nie ein Synonym. Das läuft in derselben Queue wie die
   Vorlese-Clips (`DistractorJob` in `src/lib/tts-queue.ts`) und wird in `vocab_distractors` gespeichert
   (Migration 0017; veraltet, sobald sich der Worttext ändert). Bestehende Wörter werden beim Üben
   nachgezogen (je Aufruf bis zu 100). Eltern können über MCP (`add_vocab`/`update_vocab`,
-  `distractors`) eigene angeben. Solange keine da sind, dienen andere Wörter der Liste als Ablenker
-  (gleicher Artikel, ähnliche Länge zuerst, nie ein Wort mit derselben Bedeutung).
+  `distractors`) eigene angeben. Solange keine da sind (Job noch in der Queue, oder ein fehlgeschlagener
+  Claude-Aufruf wird von der Queue geloggt und wiederholt), dienen andere Wörter der Liste als Ablenker
+  (`listDistractors`: gleicher Artikel, ähnliche Länge zuerst, nie ein Wort mit derselben Bedeutung).
 
 ## Vokabeltests 📅
 
@@ -467,6 +473,12 @@ Klasse zu“ (optional mit „alle Listen der Klasse zuweisen“); es macht dass
 `add_kid_to_class`. Kinder anlegen und alles Weitere: `/eltern/verwalten`.
 
 ## KI / MCP
+
+**Modelle und Fehler:** Handschrift vom Foto lesen: `claude-sonnet-5-5`. Alles andere (Tipp nach
+mündlicher Antwort, Ablenker, Zusammenfassung von Problemmeldungen): `claude-haiku-5-5` mit
+`thinking: disabled` und Effort low. **Keine Fallbacks:** kein Ausweichmodell, kein
+`server-side-fallback`, kein stiller Ersatzweg. Schlägt ein Dienst fehl, wird geloggt und dem Nutzer
+ein Fehler gezeigt (Hintergrundjobs: die Queue wiederholt). SDK `maxRetries: 1`.
 
 `https://vokabeltrainer.fws-maschsee-test.de/mcp` ist ein MCP-Server (Streamable HTTP, offizielles
 `@modelcontextprotocol/sdk`, zustandslos). Davor sitzt Cloudflares

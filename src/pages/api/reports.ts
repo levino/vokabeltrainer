@@ -11,7 +11,8 @@ const MAX_BYTES = 2_500_000;
  *  - audio:  optional voice note, 16 kHz mono WAV (src/scripts/recorder.ts)
  * Behind the login like every /api route; the kid must belong to the
  * logged-in family. The voice note is transcribed and the report summarised
- * by Claude; failures of either never block saving. */
+ * by Claude; if either fails, the answer is 503 ("später noch mal") and the
+ * browser keeps the report in its outbox and sends it again later. */
 export const POST: APIRoute = async ({ request, url, locals }) => {
   const length = Number(request.headers.get('content-length') ?? 0);
   if (length > MAX_BYTES) return Response.json({ error: 'Die Meldung ist zu groß.' }, { status: 413 });

@@ -289,22 +289,14 @@ export const azureRecognizer =
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
       if (!res.ok) {
-        console.error('stt: azure', res.status, await res.text().catch(() => ''));
+        console.error('stt: azure', res.status, extra['Pronunciation-Assessment'] ? 'assessment' : 'recognition', lang, await res.text().catch(() => ''));
         throw new SpeechError('Die Spracherkennung klappt gerade nicht.', 'unavailable');
       }
       return res.json();
     };
     const assess = opts.assess && hasPronunciation(lang) && opts.reference.trim().length > 0;
-    const [plain, scored] = await Promise.all([
-      call({}),
-      assess
-        ? call({ 'Pronunciation-Assessment': pronunciationHeader(opts.reference) }).catch((e) => {
-            // Recognition alone still decides right/wrong.
-            console.error('stt: pronunciation assessment failed', e);
-            return null;
-          })
-        : null,
-    ]);
+    // Both must work: a failed assessment is an error (502), not an answer without scores.
+    const [plain, scored] = await Promise.all([call({}), assess ? call({ 'Pronunciation-Assessment': pronunciationHeader(opts.reference) }) : null]);
     const { texts, display } = parseRecognition(plain);
     return { texts, display, pronunciation: texts.length ? parsePronunciation(scored) : null };
   };

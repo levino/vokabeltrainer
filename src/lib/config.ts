@@ -83,7 +83,7 @@ export interface SpeechVars {
   ANTHROPIC_API_KEY?: string;
 }
 export interface SpeechServices {
-  /** Text to speech (null: not set up → the browser's own voice as fallback). */
+  /** Text to speech (null: not set up → „Kein Ton verfügbar“; the browser never reads with its own voice). */
   synth: Synthesizer | null;
   /** Speech recognition with pronunciation assessment (null: oral mode unavailable). */
   recognize: Recognizer | null;
