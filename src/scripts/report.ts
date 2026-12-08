@@ -142,14 +142,16 @@ const post = async (report: Record<string, unknown>, audio: Blob | null): Promis
   return { ok: true };
 };
 
-const enqueue = async (report: Record<string, unknown>, audio: Blob | null) => {
+/** Too big for localStorage (a long voice note): the sheet stays open, nothing is dropped. */
+export const TOO_BIG = 'Die Meldung ist zu groß. Bitte kürzer sprechen.';
+
+/** Keeps the report for later. 'too-big': it does not fit into localStorage;
+ *  it is never stored without its voice note. */
+const enqueue = async (report: Record<string, unknown>, audio: Blob | null): Promise<'saved' | 'too-big' | 'failed'> => {
   const item: QueuedReport = { report };
   if (audio) item.audio = await toBase64(audio);
-  if (saveOutbox([...loadOutbox(), item])) return true;
-  // Too big for localStorage: keep the report without the voice note.
-  if (!audio) return false;
-  const text = [report.text, '(Sprachnachricht konnte offline nicht gespeichert werden)'].filter(Boolean).join(' ');
-  return saveOutbox([...loadOutbox(), { report: { ...report, text } }]);
+  if (saveOutbox([...loadOutbox(), item])) return 'saved';
+  return audio ? 'too-big' : 'failed';
 };
 
 let flushing = false;
@@ -339,7 +341,8 @@ export const setupReport = () => {
     });
     const r = await post(report, voice);
     if (r.ok) return finish('Danke! Wir schauen uns das an. 💛');
-    if (r.retry && (await enqueue(report, voice))) {
+    const kept = r.retry ? await enqueue(report, voice) : 'failed';
+    if (kept === 'saved') {
       return finish(
         r.offline
           ? 'Danke! Gerade keine Verbindung – ich schicke es, sobald das Internet wieder da ist. 📶'
@@ -347,7 +350,7 @@ export const setupReport = () => {
       );
     }
     sending = false;
-    errorBox.textContent = r.retry ? (r.offline ? 'Gerade keine Verbindung – versuch es bitte gleich noch mal.' : r.error) : r.error;
+    errorBox.textContent = kept === 'too-big' ? TOO_BIG : r.retry ? (r.offline ? 'Gerade keine Verbindung – versuch es bitte gleich noch mal.' : r.error) : r.error;
     errorBox.hidden = false;
     update();
   };

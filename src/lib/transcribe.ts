@@ -21,6 +21,9 @@ export interface SheetItem {
 
 /** Reading failed in a way the kid should hear about (photo unreadable,
  * service unavailable). `message` is kid-friendly German. */
+/** Reading the sheet failed on our side (Claude down, unusable reply); the photo does not count. */
+export const READ_FAILED = 'Das hat gerade nicht geklappt, bitte später noch mal.';
+
 export class TranscribeError extends Error {
   constructor(
     message: string,
@@ -91,7 +94,7 @@ export const claudeTranscriber =
         console.error('transcribe: API error', e.status, e.message);
         if (e.status === 400)
           throw new TranscribeError('Mit diesem Foto komme ich nicht klar. Mach bitte noch eins.', 'unreadable');
-        throw new TranscribeError('Das Lesen klappt gerade nicht. Versuch es gleich noch mal.', 'unavailable');
+        throw new TranscribeError(READ_FAILED, 'unavailable');
       }
       throw e;
     }
@@ -106,7 +109,7 @@ export const claudeTranscriber =
       parsed = format.parse(text);
     } catch (e) {
       console.error('transcribe: unparseable answer', res.stop_reason, e);
-      throw new TranscribeError('Das Lesen klappt gerade nicht. Versuch es gleich noch mal.', 'unavailable');
+      throw new TranscribeError(READ_FAILED, 'unavailable');
     }
     console.log('transcribe: ok', res.model, `in ${res.usage.input_tokens} / out ${res.usage.output_tokens} tokens`);
     const answers: ReadAnswer[] = items.map((it) => {

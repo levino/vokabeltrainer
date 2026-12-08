@@ -132,7 +132,7 @@ export const start = () => {
         $('retake-review').hidden = true;
         return;
       }
-      return fail(body.error ?? 'Das Lesen hat nicht geklappt. Versuch es noch mal.', !body.final);
+      return fail(body.error ?? 'Das hat gerade nicht geklappt, bitte später noch mal.', !body.final);
     }
     read = body.results;
     grades = items.map((it) => read.find((r) => r.n === it.n)?.auto ?? 'again');

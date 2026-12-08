@@ -1591,14 +1591,36 @@ export const gradeAnswers = (items: TestItem[], answers: ReadAnswer[], otherWord
 
 export const MAX_TEST_READS = 5;
 
-/** Counts a photo before it is sent to be read; false once the test has used
- * up its attempts (every read is a paid API call) or is finished. */
+/** Reserves a photo before it is sent to be read; false once the test has used
+ * up its attempts or is finished. Reserving first keeps parallel uploads
+ * within the limit; a read that fails gives its photo back (releaseTestRead). */
 export const claimTestRead = async (db: D1Database, test: Test) => {
   const r = await db
     .prepare('UPDATE tests SET reads = reads + 1 WHERE id = ? AND finished_at IS NULL AND reads < ?')
     .bind(test.id, MAX_TEST_READS)
     .run();
   return r.meta.changes > 0;
+};
+
+/** Gives back a photo reserved by claimTestRead whose read produced no grading. */
+export const releaseTestRead = async (db: D1Database, test: Test) => {
+  await db.prepare('UPDATE tests SET reads = reads - 1 WHERE id = ? AND reads > 0').bind(test.id).run();
+};
+
+/** Reads one photo of the sheet: null when the test has no photos left.
+ * Only a photo that ends in a grading counts against MAX_TEST_READS; when
+ * reading fails (service error, unreadable photo) the photo is given back
+ * and the error is passed on. */
+export const readTestSheet = async (db: D1Database, test: Test, read: () => Promise<ReadAnswer[]>) => {
+  if (!(await claimTestRead(db, test))) return null;
+  try {
+    const results = gradeAnswers(test.items, await read());
+    await saveTestReading(db, test, results);
+    return results;
+  } catch (e) {
+    await releaseTestRead(db, test);
+    throw e;
+  }
 };
 
 /** Keeps what was read from the photo until the kid presses "Fertig". */

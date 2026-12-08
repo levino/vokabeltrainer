@@ -124,6 +124,20 @@ describe('grading a test', () => {
     for (let i = 0; i < data.MAX_TEST_READS; i++) expect(await data.claimTestRead(db, test)).toBe(true);
     expect(await data.claimTestRead(db, test)).toBe(false);
   });
+
+  it('counts only photos that were graded; a failed read gives its photo back', async () => {
+    const { kid, family, added } = await setup(WORDS);
+    await know(kid, added.map((v) => v.id));
+    const test = await data.createTest(db, kid, { lang: 'en' }, T);
+    const down = new TranscribeError('Das hat gerade nicht geklappt, bitte später noch mal.', 'unavailable');
+    for (let i = 0; i < data.MAX_TEST_READS + 2; i++)
+      await expect(data.readTestSheet(db, test, async () => Promise.reject(down))).rejects.toBe(down);
+    expect((await data.getTest(db, family.id, test.id)).reads).toBe(0);
+    const good = async () => read(test, test.items.map((it) => it.expected));
+    for (let i = 0; i < data.MAX_TEST_READS; i++) expect(await data.readTestSheet(db, test, good)).toHaveLength(test.items.length);
+    expect(await data.readTestSheet(db, test, good)).toBeNull();
+    expect((await data.getTest(db, family.id, test.id)).reads).toBe(data.MAX_TEST_READS);
+  });
 });
 
 describe('claude transcriber', () => {
