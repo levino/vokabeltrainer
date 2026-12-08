@@ -30,18 +30,17 @@ const WEAK: CommentInput = {
 };
 
 describe('Claude comment after a spoken answer', () => {
-  it('asks Sonnet 5.5 with low effort, no thinking, server fallback and a German system prompt', async () => {
+  it('asks Haiku 5.5 with low effort, no thinking and a German system prompt', async () => {
     const { calls, client } = fakeClient({ stop_reason: 'end_turn', content: [{ type: 'text', text: ' Fast! Richtig ist „the house“. ' }] });
     expect(await claudeCommenter('k', { client })(WRONG)).toBe('Fast! Richtig ist „the house“.');
     const p = calls[0];
     expect(p).toMatchObject({
       model: MODEL,
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
-      thinking: { type: 'between_tools' },
+      thinking: { type: 'disabled' },
       output_config: { effort: 'low' },
     });
-    expect(MODEL).toBe('claude-sonnet-5-5');
+    expect(MODEL).toBe('claude-haiku-5-5');
+    expect(p).not.toHaveProperty('fallbacks');
     expect(p.max_tokens).toBeLessThanOrEqual(500);
     expect(p.system).toContain('Deutsch');
     const msg = (p.messages as { role: string; content: string }[])[0];

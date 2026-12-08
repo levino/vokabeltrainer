@@ -17,7 +17,7 @@ export interface CommentInput {
 }
 export type Commenter = (input: CommentInput) => Promise<string | null>;
 
-export const MODEL = 'claude-sonnet-5-5';
+export const MODEL = 'claude-haiku-5-5';
 const MAX_CHARS = 280;
 
 const SYSTEM = `Du bist ein freundlicher Sprachlehrer für Schulkinder (8 bis 14 Jahre), die Vokabeln üben.
@@ -52,8 +52,9 @@ export const commentPrompt = (input: CommentInput): string => {
     .join('\n');
 };
 
-/** Claude Sonnet 5.5, effort low and no thinking (between_tools): a sentence
- * or two needs no reasoning, and the kid is waiting. */
+/** Claude Haiku 5.5, effort low and thinking disabled: a sentence or two
+ * needs no reasoning, the kid is waiting, and it is called per spoken answer
+ * (cheap model). Haiku 5.5 has no server-side fallback, so none is requested. */
 export const claudeCommenter =
   (apiKey: string, opts: { model?: string; client?: Anthropic } = {}): Commenter =>
   async (input) => {
@@ -63,9 +64,7 @@ export const claudeCommenter =
       res = await client.beta.messages.create({
         model: opts.model ?? MODEL,
         max_tokens: 300,
-        betas: ['server-side-fallback-2026-07-01'],
-        fallbacks: 'default',
-        thinking: { type: 'between_tools' },
+        thinking: { type: 'disabled' },
         output_config: { effort: 'low' },
         system: SYSTEM,
         messages: [{ role: 'user', content: commentPrompt(input) }],
