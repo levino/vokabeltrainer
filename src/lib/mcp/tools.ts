@@ -84,7 +84,7 @@ const required = (desc: string) => z.string().refine((s) => s.trim() !== '', 'da
 const optStr = (desc?: string) => (desc ? z.string().describe(desc) : z.string()).optional();
 const optInt = (desc?: string) => (desc ? z.number().int().describe(desc) : z.number().int()).optional();
 const kidSettingsSchema = {
-  daily_new_limit: optInt('Neue Wörter pro Tag und Sprache (Standard 10; 0 = keine neuen; Wörter anstehender Vokabeltests werden trotzdem eingeführt). Pro Multiple-Choice-Runde höchstens 5.'),
+  daily_new_limit: optInt('Neue Wörter pro Tag und Sprache (Standard 10; Wörter anstehender Vokabeltests werden trotzdem eingeführt). Pro Multiple-Choice-Runde höchstens 5. Eine Runde ist aber immer voll: hat das Kind sonst keine Wörter zum Auffüllen, kommen auch über das Limit hinaus neue.'),
   session_size: optInt('Aufgaben pro Lernrunde (Standard 10, höchstens 20; jede Antwort zählt, richtig oder falsch)'),
   languages: z.array(z.string()).optional().describe('Sprachen für „Heute zu tun“ als ISO-Codes, z. B. ["en"]; [] = alle Sprachen der aktiven Listen (Standard)'),
   task_types: z

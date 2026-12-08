@@ -218,8 +218,9 @@ export interface McPick<C> {
  * vocabulary (in the given order, up to `newBudget`), then words still in the
  * MC phase (test words first), then more new words (test words first; normal
  * ones only with `overflowNew`), then known words as practice, then – if the
- * round is still not full – more new words. `maxNew` caps the new words of the
- * normal vocabulary in all (what is left of the kid's new words per day).
+ * round is still not full – more new words. `maxNew` (what is left of the
+ * kid's new words per day) caps the new words of the normal vocabulary, but
+ * never the last step: a round is always full (Levin's rule).
  */
 export const pickMcRound = <C>(
   cands: WordCandidate<C>[],
@@ -229,12 +230,12 @@ export const pickMcRound = <C>(
   const out: McPick<C>[] = [];
   const used = new Set<string>();
   let newNormal = 0;
-  const add = (cs: WordCandidate<C>[], max: number, practice = false) => {
+  const add = (cs: WordCandidate<C>[], max: number, practice = false, fill = false) => {
     for (const c of cs) {
       if (out.length >= n || max <= 0) break;
       if (used.has(c.vocabId)) continue;
       const normalNew = c.isNew && c.examDays == null;
-      if (normalNew && newNormal >= (o.maxNew ?? Infinity)) continue;
+      if (normalNew && !fill && newNormal >= (o.maxNew ?? Infinity)) continue;
       if (normalNew) newNormal++;
       used.add(c.vocabId);
       out.push({ cand: c, practice });
@@ -252,7 +253,7 @@ export const pickMcRound = <C>(
   if (o.overflowNew) add(fresh, n);
   add(byPriority(cands.filter((c) => c.known), o), n, true);
   // Levin's decision: a round always has its full number of tasks while the
-  // language has words – still free places take more new words.
-  add(fresh, n);
+  // language has words – still free places take more new words (also beyond the day's limit).
+  add(fresh, n, false, true);
   return out;
 };

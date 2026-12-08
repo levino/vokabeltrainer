@@ -158,12 +158,14 @@ describe('day record (stored)', () => {
     expect(next).toMatchObject({ plan_langs: '["fr"]', plan_styles: '["mc","written"]', daily_new_limit: 3 });
     expect((await data.kidTodos(db, next, T)).items.map((i) => i.key)).toEqual(['fr:written', 'fr:mc']);
     await expect(data.updateKid(db, next, { plan_styles: ['singen'] })).rejects.toThrow(/Aufgabenart/);
-    // At most 3 new words today (and language), whatever the round size.
+    // The round is always full, also beyond the 3 new words a day (a new kid has only new words).
     const round = await data.buildPackage(db, next, { mode: 'mc', lang: 'fr' }, T);
-    expect(round.cards.filter((c) => c.isNew && !c.intro).length).toBeLessThanOrEqual(3);
+    expect(round.tasks).toBe(10);
     for (const c of round.cards.filter((c) => !c.intro)) await data.recordReview(db, next, { vocabId: c.vocabId, direction: c.direction, grade: 'good', mode: 'learn', style: 'mc' }, T + 1000);
-    expect(await data.newWordsOnDay(db, kid.id, 'fr', T + 2000)).toBe(3);
+    expect(await data.newWordsOnDay(db, kid.id, 'fr', T + 2000)).toBe(10);
+    // The limit is used up: another round brings no new words while it can be filled with others.
     const second = await data.buildPackage(db, next, { mode: 'mc', lang: 'fr' }, T + 3000);
+    expect(second.tasks).toBe(10);
     expect(second.cards.filter((c) => c.isNew).length).toBe(0);
     // Back to the defaults.
     const back = await data.updateKid(db, next, { plan_langs: [], plan_styles: [] });

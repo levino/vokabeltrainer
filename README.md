@@ -92,8 +92,8 @@ Jede Sprache mit zugewiesenen Listen bekommt **jeden Tag alle drei** – nie aus
 wenigen bekannten Wörtern. Jede Runde hat die **volle Wortzahl** (Rundengröße, Test 10 Wörter): fehlen
 bekannte Wörter für Test/mündlich, wird mit zuletzt geübten, dann mit neuen Wörtern der Listen aufgefüllt
 (neue Wörter werden mündlich zuerst „kennengelernt“); fehlen neue Wörter für Multiple Choice, mit schon
-geübten (als Übung), dann mit weiteren neuen. Weniger nur, wenn die Sprache insgesamt weniger Wörter hat
-(oder die neuen Wörter des Tages schon verbraucht sind). Es gibt kein „fertig für heute“. Nichts türmt sich auf: nach einem ausgelassenen Tag stehen einfach wieder die heutigen
+geübten (als Übung), dann mit weiteren neuen. Weniger nur, wenn die Sprache insgesamt weniger Wörter hat – das Tageslimit für neue Wörter macht eine Runde nie kürzer.
+Es gibt kein „fertig für heute“. Nichts türmt sich auf: nach einem ausgelassenen Tag stehen einfach wieder die heutigen
 Aufgaben da. Am **Testtag** einer Sprache sind ihre Aufgaben freiwillig. Abgehakt wird eine Aufgabe,
 sobald heute eine zählende Runde in dieser Sprache und Art fertig wurde (`POST /api/rounds`, Tabelle
 `rounds`; der Test bucht sich selbst beim „Fertig“).
@@ -114,7 +114,8 @@ Runden (`src/lib/packages.ts`, `buildPackage` in `src/lib/db.ts`) haben immer **
 - **Multiple Choice:** die jetzt fälligen Testwörter (über die Tage bis 3 Tage vor dem Test verteilt,
   `examIntros` in `src/lib/day-record.ts`), dann neue Wörter (höchstens `NEW_WORDS_PER_ROUND` = 5 je
   Runde und `daily_new_limit` = 10 je Tag und Sprache, reihum aus den Listen, die zuletzt zugewiesene
-  zuerst), Wörter in der MC-Phase, aufgefüllt mit bekannten Wörtern (als Übung, ohne Wirkung auf FSRS).
+  zuerst), Wörter in der MC-Phase, aufgefüllt mit bekannten Wörtern (als Übung, ohne Wirkung auf FSRS),
+  zuletzt mit weiteren neuen Wörtern – auch über das Tageslimit hinaus, die Runde ist immer voll.
 - **Mündlich / Test:** bekannte Wörter – fällige zuerst, dann eine gewichtete Zufallsauswahl (wacklige
   und lange nicht gesehene öfter, Wörter von heute zuletzt); zu wenige: aufgefüllt mit zuletzt geübten,
   dann neuen Wörtern; jedes Wort höchstens einmal.
