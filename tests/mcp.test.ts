@@ -69,6 +69,9 @@ describe('mcp protocol', () => {
 
   it('runs the typical parent workflow', async () => {
     expect((await call('create_kid', { name: 'Mia', emoji: '🐱' })).text).toContain('Mia');
+    // Settings of "Heute zu tun" (defaults: all languages, all task types).
+    expect((await call('update_kid', { kid: 'Mia', languages: ['en'], task_types: ['mc', 'oral'], daily_new_limit: 6 })).text).toContain('Sprachen: Englisch · Aufgaben: neue Wörter, mündlich');
+    expect((await call('update_kid', { kid: 'Mia', languages: [], task_types: [] })).text).toContain('6 pro Tag und Sprache · Sprachen: alle · Aufgaben: alle');
     expect((await call('create_list', { name: 'English Unit 3', foreign_lang: 'en' })).text).toContain('angelegt');
     const add = await call('add_vocab', {
       list: 'english unit 3',

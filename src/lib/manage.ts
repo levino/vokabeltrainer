@@ -270,7 +270,7 @@ export const updateKidLogged = async (ctx: ManageCtx, kid: Kid, patch: data.KidI
   if (goals.daily !== undefined) await setDailyGoal(db, kid, goals.daily);
   if (goals.weekly !== undefined) await setWeeklyGoal(db, kid, goals.weekly);
   const newGoals = await getGoals(db, kid);
-  const diff = { ...changes(kid, next, ['name', 'emoji', 'color', 'daily_new_limit', 'session_size']), ...changes(oldGoals, newGoals, ['daily', 'weekly']) };
+  const diff = { ...changes(kid, next, ['name', 'emoji', 'color', 'daily_new_limit', 'session_size', 'plan_langs', 'plan_styles']), ...changes(oldGoals, newGoals, ['daily', 'weekly']) };
   if (Object.keys(diff).length) await audit(ctx, { action: 'update_kid', target: { type: 'kid', id: kid.id, label: next.name }, kidId: kid.id, summary: diff });
   return { kid: next, goals: newGoals };
 };

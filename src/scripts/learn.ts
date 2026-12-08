@@ -35,9 +35,23 @@ interface Payload {
   explicit: boolean;
   /** Exam round: readiness feedback after the round. */
   exam: { id: string; name: string; date: string; daysLeft: number; items: ExamItemState[] } | null;
+  /** A round of "Heute zu tun" started earlier today: where the kid left off. */
+  resume: RoundProgress | null;
+  /** Store the progress with every answer (rounds of "Heute zu tun", db.ts#saveRoundProgress). */
+  saveProgress: boolean;
+}
+/** Same shape as db.ts RoundProgress. */
+interface RoundProgress {
+  pos: number;
+  attempts: number;
+  firstTryGood: number;
+  missed: number[];
+  elapsedMs: number;
 }
 interface QueueItem {
   card: SessionCard;
+  /** Position in data.cards. */
+  index: number;
   /** First showing counts for the schedule; the end repeat ("Zum Schluss nochmal") is practice. */
   repeat: boolean;
 }
@@ -49,6 +63,8 @@ interface Answer {
   mode: 'learn' | 'practice';
   style: Style;
   at: number;
+  /** The round's progress after this answer (to-do rounds). */
+  round?: { id: string; progress: RoundProgress };
 }
 type SpokenResult = SpokenVerdict & { expected: string; lang: string };
 
@@ -170,9 +186,10 @@ export const start = (): (() => void) | void => {
   void flush();
   if (!data.style || !data.cards.length) return; // the mode chooser is plain links; nothing to learn: the empty screen
   configureSpeech({ serverVoices: data.serverVoices, kidId: data.kidId });
-  const queue: QueueItem[] = data.cards.map((card) => ({ card, repeat: false }));
+  const resume = data.resume;
+  const queue: QueueItem[] = data.cards.map((card, index) => ({ card, index, repeat: false })).slice(resume?.pos ?? 0);
   /** Time the page was visible since "Los geht's" (the time cap counts only that, audit §1.6). */
-  let visibleMs = 0;
+  let visibleMs = resume?.elapsedMs ?? 0;
   let visibleSince: number | null = null;
   const elapsed = () => visibleMs + (visibleSince != null ? Date.now() - visibleSince : 0);
   const trackVisibility = () => {
@@ -183,18 +200,20 @@ export const start = (): (() => void) | void => {
     }
   };
   /** Cards answered wrong in the regular part, in answer order (for "Zum Schluss nochmal"). */
-  const missed: SessionCard[] = [];
+  const missed: SessionCard[] = (resume?.missed ?? []).map((i) => data.cards[i]).filter((c): c is SessionCard => !!c);
   /** First answer per card in this round (for the exam feedback). */
   const firstGrade = new Map<string, Grade>();
   /** The round is limited by effort, not by outcome: `total` different cards
    * (right or wrong, at most roundSize) or ROUND_TIME_MS. Then the words
    * answered wrong come back once more at the end ("Zum Schluss nochmal",
    * see endRepeatCount); the rest is FSRS's job (src/lib/packages.ts). */
-  const total = Math.max(0, Math.min(data.roundSize || 10, queue.filter((q) => !q.card.intro).length));
+  const total = Math.max(0, Math.min(data.roundSize || 10, data.cards.filter((c) => !c.intro).length));
   let startedAt = Date.now();
   /** Answers in the regular part. */
-  let attempts = 0;
-  let firstTryGood = 0;
+  let attempts = resume?.attempts ?? 0;
+  let firstTryGood = resume?.firstTryGood ?? 0;
+  /** Cards of data.cards through (the regular part). */
+  let pos = resume?.pos ?? 0;
   /** End repeat: null = still in the regular part. */
   let repeatPhase: { total: number; done: number; fixed: number } | null = null;
   /** The current card was already praised (oral verdict or auto-next). */
@@ -296,7 +315,7 @@ export const start = (): (() => void) | void => {
     queue.length = 0;
     if (!n) return false;
     const picked = missed.slice(-n);
-    queue.push(...picked.map((card) => ({ card, repeat: true })));
+    queue.push(...picked.map((card) => ({ card, index: data.cards.indexOf(card), repeat: true })));
     current = null;
     cardEvent('shown');
     cancelRecording();
@@ -485,7 +504,7 @@ export const start = (): (() => void) | void => {
     if (!current) return;
     stopSpeaking();
     const c = current.card;
-    send({
+    const answer: Answer = {
       kidId: data.kidId,
       vocabId: c.vocabId,
       direction: c.direction,
@@ -495,10 +514,18 @@ export const start = (): (() => void) | void => {
       mode: current.repeat || c.intro || c.practice ? 'practice' : 'learn',
       style: styleNow(),
       at: Date.now(),
-    });
+    };
+    /** Sent with where the round is now (after this answer). */
+    const sendAnswer = () =>
+      send(
+        data.saveProgress
+          ? { ...answer, round: { id: data.round.id, progress: { pos, attempts, firstTryGood, missed: missed.map((m) => data.cards.indexOf(m)), elapsedMs: elapsed() } } }
+          : answer,
+      );
     cardEvent('answered', g);
     const key = `${c.vocabId}|${c.direction}`;
     if (repeatPhase) {
+      sendAnswer();
       // End repeat: each word exactly once, right or wrong (no loop).
       repeatPhase.done++;
       if (g !== 'again') {
@@ -509,6 +536,7 @@ export const start = (): (() => void) | void => {
     }
     if (!c.intro && !firstGrade.has(key)) firstGrade.set(key, g);
     attempts++;
+    pos = Math.max(pos, current.index + 1);
     // Not known: FSRS brings it back soon (the first answer was "again"); it
     // also comes back once at the end of this round, logged as practice.
     // Receptive introductions are followed by the real question anyway.
@@ -517,6 +545,9 @@ export const start = (): (() => void) | void => {
     } else firstTryGood++;
     // Soft time cap (visible time): the card just answered was the last regular one.
     const timeUp = elapsed() > ROUND_TIME_MS;
+    // The regular part is over: a resumed round goes straight to the end.
+    if (timeUp || !queue.length) pos = data.cards.length;
+    sendAnswer();
     if (timeUp || !queue.length) {
       if (startRepeat(timeUp)) return;
     }

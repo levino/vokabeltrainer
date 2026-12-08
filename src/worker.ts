@@ -4,7 +4,8 @@ import { backgroundSynthesizer, type SpeechVars } from './lib/config';
 import { mcpHandler } from './lib/mcp/handler';
 import { providerOptions } from './lib/mcp/provider';
 import { claudeDistractors } from './lib/distractors';
-import { makeDistractors, planAllKids } from './lib/db';
+import { closeDays, makeDistractors } from './lib/db';
+import { localHour } from './lib/gamification/store';
 import { consumeDistractors, consumeSpeech, isDistractorJob, type JobQueue } from './lib/tts-queue';
 import { failureDetail, logTtsFailure, resolveTtsFailure } from './lib/tts-failures';
 
@@ -38,9 +39,11 @@ export default {
     const dStats = await consumeDistractors(distractors, generate ? (id) => makeDistractors(env.DB, generate, id, undefined, ttsQueue) : null);
     console.log('tts queue', batch.queue, JSON.stringify(stats), 'distractors', JSON.stringify(dStats));
   },
-  /** Cron trigger (wrangler.jsonc, 03:00 UTC = 04:00/05:00 in Germany): plans
-   * every kid's day (src/lib/daily-plan.ts) for the German calendar date. */
+  /** Cron triggers (wrangler.jsonc, 01:00 and 02:00 UTC): the one that is
+   * 03:00 in Germany (CET or CEST) closes the previous day of every kid – its
+   * record of required and done to-dos is fixed from then on (db.ts#closeDays). */
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(planAllKids(env.DB, controller.scheduledTime).then((n) => console.log('daily plans', n)));
+    if (localHour(controller.scheduledTime) !== 3) return;
+    ctx.waitUntil(closeDays(env.DB, controller.scheduledTime).then((n) => console.log('days closed', n)));
   },
 } satisfies ExportedHandler<Env>;

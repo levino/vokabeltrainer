@@ -3,7 +3,7 @@ import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
 import KidStatus from '../../../components/KidStatus.astro';
 import { db, speechFor } from '../../../lib/config';
-import { findKid, kidExams, kidProgress, kidTests, kidTodos, newWordsPace, UserError } from '../../../lib/db';
+import { findKid, kidExams, kidProgress, kidTests, kidTodos, newWordsPace, newWordsPerDay, UserError } from '../../../lib/db';
 import { kidOverview } from '../../../lib/gamification';
 import { classLabel, myClasses } from '../../../lib/classes';
 import { countdown, shortDate, weekdayOf } from '../../../lib/exam';
@@ -30,7 +30,7 @@ const [overview, progress, tests, exams, todos, classes] = await Promise.all([
   kidTodos(db(), kid, undefined, { oral }),
   myClasses(db(), family.id),
 ]);
-const pace = newWordsPace(progress.lists);
+const pace = newWordsPace(progress.lists, newWordsPerDay(kid));
 const kidClasses = classes.filter((c) => c.my_kids.some((k) => k.id === kid.id));
 const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Berlin' });
 const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd34d', new: '#efe9de' };
@@ -56,7 +56,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
       <h3>Heute zu tun</h3>
       {todos.items.length === 0 ? <p class="muted">Keine aktiven Listen.</p> : (
         <ul class="plain">
-          {todos.items.map((it) => <li>{it.done ? '✅' : '⬜'} {STYLE_ICON[it.style]} {it.title}{it.optional && <span class="muted"> (freiwillig)</span>}{it.tag && <span class="pill" style="margin-left:.4rem">{it.tag}</span>}</li>)}
+          {todos.items.map((it) => <li>{it.done ? '✅' : '⬜'} {STYLE_ICON[it.style]} {it.title}{it.optional && <span class="muted"> (freiwillig)</span>}{it.started && <span class="muted"> (angefangen)</span>}{it.tag && <span class="pill" style="margin-left:.4rem">{it.tag}</span>}</li>)}
         </ul>
       )}
 
@@ -78,7 +78,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
             ))}
           </ul>
           {pace.newWords > 0 && (
-            <p class="small muted">Noch nicht dran: {pace.newWords} {pace.newWords === 1 ? 'Wort' : 'Wörter'}. Mit den täglichen Aufgaben kommen etwa {pace.wordsPerDay} neue Wörter pro Tag dazu (höchstens {NEW_WORDS_PER_ROUND} pro Multiple-Choice-Runde; wer zusätzlich übt, bekommt mehr; in den 3 Tagen vor einem Test nur Testwörter) – alle in etwa {pace.days} {pace.days === 1 ? 'Tag' : 'Tagen'} dran, wenn täglich geübt wird.</p>
+            <p class="small muted">Noch nicht dran: {pace.newWords} {pace.newWords === 1 ? 'Wort' : 'Wörter'}. Mit den täglichen Aufgaben kommen etwa {pace.wordsPerDay} neue Wörter pro Tag dazu (höchstens {NEW_WORDS_PER_ROUND} pro Multiple-Choice-Runde und {newWordsPerDay(kid)} pro Tag und Sprache; wer zusätzlich übt, bekommt bis dahin mehr; in den 3 Tagen vor einem Test nur Testwörter) – alle in etwa {pace.days} {pace.days === 1 ? 'Tag' : 'Tagen'} dran, wenn täglich geübt wird.</p>
           )}
         </>
       )}

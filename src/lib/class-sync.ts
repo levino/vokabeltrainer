@@ -1,5 +1,4 @@
 import { newId } from './crypto';
-import { kidsWhere, pruneTodaysPlan } from './db';
 
 /**
  * Classes managed in Zitadel (the school login). Each school class is a
@@ -199,9 +198,6 @@ export const reconcileFamilies = async (db: D1Database, userId: string, t = Date
       left.push(c.name);
     }
     if (stmts.length) await db.batch(stmts);
-    // Kids who stopped learning class lists: today's plan loses their open to-dos.
-    if (current.some((c) => !desired.some((d) => d.class_id === c.class_id)))
-      for (const kid of await kidsWhere(db, 'family_id = ?1', fid)) await pruneTodaysPlan(db, kid, t);
   }
   return { joined, left };
 };

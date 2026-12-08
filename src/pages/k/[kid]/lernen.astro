@@ -3,7 +3,9 @@ import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
 import ReportProblem from '../../../components/ReportProblem.astro';
 import { db, speechFor, speechQueue } from '../../../lib/config';
-import { buildPackage, examItemStates, findKid, findList, kidWordsWithoutDistractors, languageName, markDistractorsNeeded, oralLang, testWrongWords, UserError } from '../../../lib/db';
+import { buildPackage, examItemStates, findKid, findList, getExamOfKid, kidWordsWithoutDistractors, languageName, markDistractorsNeeded, openTaskRound, oralLang, startTaskRound, type TaskRound, testWrongWords, UserError } from '../../../lib/db';
+import { recordRound } from '../../../lib/gamification';
+import { doneKey } from '../../../lib/plan';
 import { cardJobs, enqueueDistractors, enqueueSpeech } from '../../../lib/tts-queue';
 import { berlinDate, daysBetween } from '../../../lib/exam';
 import { PACKAGE_SIZES, parsePackageSize, ROUND_TIME_MS } from '../../../lib/packages';
@@ -19,6 +21,8 @@ try {
 // A round (see src/lib/packages.ts): ?modus=mc|muendlich, ?n=10|15|20, optionally ?list=…, ?lang=… or ?tag=….
 // Always Deutsch → Fremdsprache. The written test has its own page (?modus=schriftlich leads there).
 // ?test=<id>: multiple choice of the words answered wrong in that test (practice, not a to-do round).
+// A to-do of "Heute zu tun" (?lang=…&modus=… without n, list, tag or test): its round is made on the
+// first tap and stored (task_rounds); a reload or a later tap the same day goes on where the kid left off.
 const q = Astro.url.searchParams;
 const modus = q.get('modus');
 if (modus === 'schriftlich') return Astro.redirect(`/k/${kid.id}/test${q.get('lang') ? `?${new URLSearchParams({ lang: q.get('lang')! })}` : ''}`);
@@ -33,8 +37,30 @@ const listId = q.get('list') ? (await findList(db(), family.id, q.get('list')!).
 const lang = listId ? undefined : q.get('lang') || practice?.test.items[0]?.lang || undefined;
 // Oral needs the recogniser for the language: otherwise a hint, the to-do stays open (never booked as anything else).
 const oralBlocked = style === 'oral' && (!oralReady || (!!lang && !oralLang(lang)));
-const pkg =
-  style === null || oralBlocked
+const isTask = style !== null && !oralBlocked && !practice && !listId && !q.get('tag') && q.get('n') == null && !!lang;
+let taskRound: TaskRound | null = null;
+let taskMissing: string[] = [];
+if (isTask) {
+  taskRound = await openTaskRound(db(), kid, doneKey(lang!, style!));
+  // All cards through but never reported (left during "Zum Schluss nochmal"): booked from what was answered, then a new round.
+  if (taskRound && taskRound.progress.pos >= taskRound.cards.length) {
+    const p = taskRound.progress;
+    await recordRound(db(), kid, { id: taskRound.id, mode: 'learn', cards: p.attempts, firstTryGood: p.firstTryGood, startedAt: taskRound.createdAt, durationMs: p.elapsedMs, tasks: taskRound.tasks, examId: taskRound.examId, lang: taskRound.lang, style: taskRound.style });
+    taskRound = null;
+  }
+  if (!taskRound) {
+    const made = await startTaskRound(db(), kid, { lang: lang!, style: style! }).catch((e) => {
+      if (e instanceof UserError) return null;
+      throw e;
+    });
+    taskRound = made?.round ?? null;
+    taskMissing = made?.mcMissing ?? [];
+  }
+}
+const taskExam = taskRound?.examId ? await getExamOfKid(db(), kid, taskRound.examId).catch(() => null) : null;
+const pkg = taskRound
+  ? { cards: taskRound.cards, tasks: taskRound.tasks, lang: taskRound.lang, exam: taskExam, examWords: taskExam ? taskRound.examWords : 0, mcMissing: taskMissing }
+  : style === null || oralBlocked || isTask
     ? null
     : await buildPackage(db(), kid, {
         mode: style,
@@ -103,13 +129,17 @@ const payload = {
   practiceOnly: !!practice,
   // Reported to /api/rounds when the round is finished; the id makes retries harmless.
   round: {
-    id: crypto.randomUUID(),
+    id: taskRound?.id ?? crypto.randomUUID(),
     mode: 'learn',
     listId: listId ?? null,
     examId: pkg?.exam?.id ?? null,
     lang: pkg?.lang ?? null,
   },
   roundSize: tasks,
+  // A to-do round started earlier today: go on from there.
+  resume: taskRound && taskRound.progress.pos > 0 ? taskRound.progress : null,
+  // Progress is stored with every answer only for to-do rounds.
+  saveProgress: !!taskRound,
   explicit: size != null,
   exam,
 };
@@ -161,11 +191,12 @@ const payload = {
           <h1>{title}</h1>
           <p class="big">{tasks} {tasks === 1 ? 'Aufgabe' : 'Aufgaben'} · höchstens {ROUND_MINUTES} Minuten · {style === 'oral' ? 'mündlich' : 'aus vier wählen'}</p>
           {practice && <p class="small muted">Die Wörter aus deinem Test, die noch nicht saßen – nur zum Üben.</p>}
+          {payload.resume && <p class="big">Angefangen: {payload.resume.attempts} von {tasks} geschafft – es geht da weiter, wo du aufgehört hast.</p>}
           {examMix && <p class="small muted">{examMix}.</p>}
           {style === 'oral' && <p class="small muted">Das Mikrofon hört bei jedem Wort gleich zu. Sag die Lösung und tippe auf „Prüfen“.</p>}
         </div>
         <div class="actions">
-          <button type="button" id="start" class="btn-big go" disabled>Los geht's ▶</button>
+          <button type="button" id="start" class="btn-big go" disabled>{payload.resume ? 'Weiter ▶' : "Los geht's ▶"}</button>
         </div>
       </section>
     )}

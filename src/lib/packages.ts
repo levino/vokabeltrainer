@@ -22,7 +22,7 @@ import type { Grade } from './srs/types';
  *  - Multiple choice (pickMcRound): new words (met once, "Kennenlernen", then
  *    picked from four) and words still in the multiple-choice phase (fewer
  *    than MC_TO_GRADUATE right MC answers, distractors.ts). Planned new test
- *    words first (front-loading, daily-plan.ts), then up to
+ *    words first (front-loading, day-record.ts), then up to
  *    NEW_WORDS_PER_ROUND new words of the normal vocabulary (round-robin over
  *    the lists, newest assignment first), then the words still in the MC
  *    phase. Free places: known words as practice (weak and long unseen
@@ -218,19 +218,24 @@ export interface McPick<C> {
  * vocabulary (in the given order, up to `newBudget`), then words still in the
  * MC phase (test words first), then more new words (test words first; normal
  * ones only with `overflowNew`), then known words as practice, then – if the
- * round is still not full – more new words.
+ * round is still not full – more new words. `maxNew` caps the new words of the
+ * normal vocabulary in all (what is left of the kid's new words per day).
  */
 export const pickMcRound = <C>(
   cands: WordCandidate<C>[],
   n: number,
-  o: PickOptions & { introduce?: readonly string[]; newBudget: number; overflowNew?: boolean } = { newBudget: NEW_WORDS_PER_ROUND },
+  o: PickOptions & { introduce?: readonly string[]; newBudget: number; overflowNew?: boolean; maxNew?: number } = { newBudget: NEW_WORDS_PER_ROUND },
 ): McPick<C>[] => {
   const out: McPick<C>[] = [];
   const used = new Set<string>();
+  let newNormal = 0;
   const add = (cs: WordCandidate<C>[], max: number, practice = false) => {
     for (const c of cs) {
       if (out.length >= n || max <= 0) break;
       if (used.has(c.vocabId)) continue;
+      const normalNew = c.isNew && c.examDays == null;
+      if (normalNew && newNormal >= (o.maxNew ?? Infinity)) continue;
+      if (normalNew) newNormal++;
       used.add(c.vocabId);
       out.push({ cand: c, practice });
       max--;

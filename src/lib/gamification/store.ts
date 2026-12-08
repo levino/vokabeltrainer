@@ -1,5 +1,6 @@
 import { berlinDate, berlinDayStart } from '../exam';
-import { ensureDailyPlan, examForKidSql, type Kid, kidExamDays, kidExams, markRoundInPlan, roundDoneKeys, roundsToday, UserError, visibleToFamilySql } from '../db';
+import { endTaskRound, examForKidSql, type Kid, kidById, kidExamDays, kidExams, markRoundDone, roundDoneKeys, todayRecord, UserError, visibleToFamilySql } from '../db';
+import { parseKeys } from '../day-record';
 import { roundCounts } from '../packages';
 import { doneKey } from '../plan';
 import { DAY, masteryOf } from '../srs';
@@ -92,17 +93,16 @@ export const kidDailyGoal = async (db: D1Database, kid: KidRef, t = now(), oral 
   (await todoGoal(db, kid, t, oral)) ?? dailyGoal(await cardsOnDay(db, kid, t), await getDailyGoal(db, kid));
 
 /**
- * The daily goal is "Heute zu tun": the required to-dos of today's plan
- * (daily-plan.ts; oral only where speech recognition is set up). Null when
- * the plan has none (no lists) – then the card goal (daily_goal) counts.
+ * The daily goal is "Heute zu tun": today's required to-dos, computed live
+ * (plan.ts; oral only where speech recognition is set up). Null when there
+ * are none (no lists) – then the card goal (daily_goal) counts.
  * `excludeRound` leaves one round out (the state before it).
  */
 export const todoGoal = async (db: D1Database, kid: KidRef, t = now(), oral = true, excludeRound?: string): Promise<DailyGoal | null> => {
-  const [{ plan, done: planDone }, { rounds }] = await Promise.all([ensureDailyPlan(db, kid as Kid, t), roundsToday(db, kid.id, t)]);
-  const required = plan.todos.filter((i) => !i.optional && (oral || i.style !== 'oral')).map((i) => i.key);
+  const { todos, done: recorded, today } = await todayRecord(db, await kidById(db, kid.id), t);
+  const required = todos.filter((i) => !i.optional && (oral || i.style !== 'oral')).map((i) => i.key);
   if (!required.length) return null;
-  const done = roundDoneKeys(rounds.filter((r) => r.id !== excludeRound));
-  if (!excludeRound) for (const k of planDone) done.add(k);
+  const done = excludeRound ? roundDoneKeys(today.rounds.filter((r) => r.id !== excludeRound)) : recorded;
   return dailyGoal(required.filter((k) => done.has(k)).length, required.length, 'Aufgaben');
 };
 
@@ -158,9 +158,11 @@ export const roundFinishedAt = (startedAt: number, durationMs: number | null | u
   return Math.min(t, startedAt + Math.max(0, Math.min(MAX_ROUND_DURATION, durationMs!)));
 };
 
-/** Books a finished learning round and its bonus points, and records it in the day's plan. */
+/** Books a finished learning round and its bonus points, and records it in the record of its day. */
 export const recordRound = async (db: D1Database, kid: KidRef, r: RoundInput, t = now()) => {
   if (!/^[\w-]{8,64}$/.test(r.id)) throw new UserError('Ungültige Runde.');
+  // A round of "Heute zu tun" is over (counted or not): the next tap makes a new one.
+  await endTaskRound(db, kid.id, r.id, t);
   const cards = Math.max(0, Math.min(MAX_ROUND_CARDS, Math.floor(r.cards)));
   const firstTryGood = Math.max(0, Math.min(cards, Math.floor(r.firstTryGood)));
   const startedAt = Number.isFinite(r.startedAt) && r.startedAt <= t && r.startedAt > t - MAX_ROUND_AGE ? r.startedAt : t;
@@ -193,9 +195,9 @@ export const recordRound = async (db: D1Database, kid: KidRef, r: RoundInput, t 
   if (lang && style)
     for (const l of lang.split(','))
       try {
-        await markRoundInPlan(db, kid as Kid, doneKey(l, style), finishedAt);
+        await markRoundDone(db, await kidById(db, kid.id), doneKey(l, style), finishedAt);
       } catch (e) {
-        console.error('recording the round in the day plan failed', kid.id, e);
+        console.error('recording the round in the day record failed', kid.id, e);
       }
   return { counted: true, startedAt };
 };
@@ -210,8 +212,9 @@ export const resetSchemaCache = () => {};
 
 /** Everything the achievement rules need, in a handful of aggregate queries.
  * Days are German calendar days (dayIndex). Whether a day was "geschafft"
- * comes from the fixed day records (daily_plans: required to-dos and the
- * rounds done that day); days before those records existed use the old rule. */
+ * comes from the day records (day_records: required to-dos and the to-dos
+ * done; past days closed at night, today computed live); days before those
+ * records existed use the old rule. */
 export const loadStats = async (
   db: D1Database,
   kid: KidRef,
@@ -219,7 +222,8 @@ export const loadStats = async (
   weeklyGoal = DEFAULT_WEEKLY_GOAL,
   opts: { oral?: boolean; t?: number } = {},
 ): Promise<KidStats> => {
-  const [cards, hours, langs, modes, rounds, tests, roundRows, kidLangs, exams, plans] = await Promise.all([
+  const t = opts.t ?? now();
+  const [cards, hours, langs, modes, rounds, tests, roundRows, kidLangs, exams, records, today] = await Promise.all([
     db.prepare("SELECT algorithm, state FROM card_state WHERE kid_id = ? AND direction NOT LIKE 'conj:%'").bind(kid.id).all<{ algorithm: string; state: string }>(),
     // Per hour: whole hours map to one German day in every offset of Germany.
     db
@@ -276,11 +280,9 @@ export const loadStats = async (
       .bind(kid.id)
       .all<{ id: string; date: string; total: number; good: number }>()
       .catch(() => ({ results: [] as { id: string; date: string; total: number; good: number }[] })),
-    db
-      .prepare('SELECT date, required, done FROM daily_plans WHERE kid_id = ?')
-      .bind(kid.id)
-      .all<{ date: string; required: string | null; done: string | null }>()
-      .catch(() => ({ results: [] as { date: string; required: string | null; done: string | null }[] })),
+    db.prepare('SELECT date, required, done FROM day_records WHERE kid_id = ?').bind(kid.id).all<{ date: string; required: string; done: string }>(),
+    // Today: live (and written into today's record).
+    kidById(db, kid.id).then((k) => todayRecord(db, k, t)),
   ]);
 
   const perDay = new Map<number, number>();
@@ -303,28 +305,22 @@ export const loadStats = async (
     if (row.grade === 'good' && row.style === 'oral' && row.direction === 'to_foreign') pronunciationGood += Number(row.n);
   }
   const oral = opts.oral !== false;
-  const parse = (s: string | null): string[] => {
-    try {
-      const v = JSON.parse(s ?? '[]');
-      return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
-    } catch {
-      return [];
-    }
-  };
   // Rounds per German day.
   const roundsByDay = new Map<number, { lang: string | null; style: string | null }[]>();
   for (const r of roundRows.results) {
     const d = dayIndex(r.finished_at);
     roundsByDay.set(d, [...(roundsByDay.get(d) ?? []), r]);
   }
-  const todayIdx = dayIndex(opts.t ?? now());
-  // Fixed day records: required to-dos and what was done that day.
+  const todayIdx = dayIndex(t);
+  // Day records: required to-dos and what was done that day (today live).
   const recorded = new Map<number, { required: string[]; done: Set<string> }>();
-  for (const p of plans.results) {
+  for (const p of records.results) {
     const d = dateIndex(p.date);
-    const done = new Set([...parse(p.done), ...roundDoneKeys(roundsByDay.get(d) ?? [])]);
-    recorded.set(d, { required: parse(p.required).filter((k) => oral || !k.endsWith(':oral')), done });
+    if (d === todayIdx) continue;
+    const done = new Set([...parseKeys(p.done), ...roundDoneKeys(roundsByDay.get(d) ?? [])]);
+    recorded.set(d, { required: parseKeys(p.required).filter((k) => oral || !k.endsWith(':oral')), done });
   }
+  recorded.set(todayIdx, { required: today.required.filter((k) => oral || !k.endsWith(':oral')), done: today.done });
   // Days without a record (before the records existed): today's languages, test days count as done.
   const styles = oral ? ['written', 'oral'] : ['written'];
   const legacyRequired = kidLangs.results.flatMap((l) => styles.map((st) => doneKey(l.lang, st)));
@@ -351,7 +347,7 @@ export const loadStats = async (
     } else if (goalDays.includes(d)) practised.add(d);
   }
   const practisedDays = [...practised].sort((a, b) => a - b);
-  const today = berlinDate(opts.t ?? now());
+  const todayDate = berlinDate(t);
   return {
     cardsSeen: cards.results.length,
     cardsMastered: cards.results.filter((c) => masteryOf(c) >= 0.5).length,
@@ -371,7 +367,7 @@ export const loadStats = async (
     streakDays: [...new Set([...practisedDays, ...streak])].sort((a, b) => a - b),
     weeklyGoal,
     // Exams that are over (or today) with every word known at the end.
-    examsPrepared: exams.results.filter((e) => e.date <= today && e.total > 0 && e.good >= e.total).length,
+    examsPrepared: exams.results.filter((e) => e.date <= todayDate && e.total > 0 && e.good >= e.total).length,
   };
 };
 

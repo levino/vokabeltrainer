@@ -153,13 +153,12 @@ describe('class lists: ownership and visibility', () => {
     await cls.addKidToClass(db, mia, c, { assignLists: true });
     await cls.addKidToClass(db, ben, await cls.findClass(db, b.family.id, c.id), { assignLists: true });
 
-    for (const k of [mia, ben]) await data.ensureDailyPlan(db, k, Date.UTC(2026, 11, 6, 8));
     await expect(data.createExam(db, a.family.id, null, { name: 'Falsch', date: '2026-12-11', classId: c.id, list: own.id })).rejects.toThrow(/Klassenliste/);
     const { exam } = await data.createExam(db, a.family.id, null, { name: 'Unit 4 Test', date: '2026-12-11', classId: c.id, list: list.id }, Date.UTC(2026, 11, 6, 9));
     expect(exam).toMatchObject({ class_id: c.id, kid_id: null });
-    // Appended to today's plan of the kids it concerns (plans written earlier in the day).
+    // Its test words come into the kids' multiple-choice rounds (the kids it concerns).
     const planExams = async (kid: data.Kid) =>
-      (await data.ensureDailyPlan(db, kid, Date.UTC(2026, 11, 6, 9, 30))).plan.langs.flatMap((l) => l.exams.map((e) => e.id));
+      (await data.kidExamIntros(db, kid, Date.UTC(2026, 11, 6, 9, 30))).flatMap((l) => l.exams.map((e) => e.id));
     expect(await planExams(mia)).toEqual([exam.id]);
     expect(await planExams(eva)).toEqual([]);
 

@@ -6,7 +6,9 @@ import * as data from '../db';
 import { type Family, type Kid, languageName, type User, UserError } from '../db';
 import { berlinDate, countdown, shortDate, weekdayOf } from '../exam';
 import { gamificationLines, kidOverview, statusLines } from '../gamification';
+import { planSettings } from '../day-record';
 import { NEW_WORDS_PER_ROUND } from '../packages';
+import { STYLE_LABEL } from '../plan';
 import { levelSummary } from '../srs';
 import { enqueueSpeech, type JobQueue } from '../tts-queue';
 import { formatTtsFailure, listTtsFailures, markTtsFailuresResolved } from '../tts-failures';
@@ -56,14 +58,17 @@ export interface ToolContext {
 }
 
 export const INSTRUCTIONS = `Vokabeltrainer für Kinder. Eltern pflegen hier Vokabellisten und weisen sie ihren Kindern zu; die Kinder lernen am Tablet, immer Deutsch → Fremdsprache: neue Wörter kennenlernen und im Multiple Choice wählen, mündlich (Lösung sagen, die App prüft Antwort und Aussprache) und im schriftlichen Test (10 Wörter auf Papier, ein Foto, die App prüft). Jeden Tag steht pro Sprache ein schriftlicher Test, eine mündliche Runde und – wenn es neue Wörter gibt – eine Multiple-Choice-Runde auf „Heute zu tun“.
+Welche Sprachen und Aufgabenarten ein Kind auf „Heute zu tun“ bekommt, wie viele neue Wörter pro Tag und Aufgaben pro Runde, stellt update_kid ein (Standard: alle Sprachen, alle Aufgaben, 10 neue Wörter pro Tag und Sprache, 10 Aufgaben pro Runde).
 Typischer Ablauf: overview → create_list → add_vocab (z. B. aus einem Foto der Schulbuchseite) → assign_list. Steht ein Vokabeltest an: create_exam (Datum, Liste, ggf. Wortbereich).
 Klassen: Familien einer Schulklasse teilen sich Listen (list_classes, share_list). Klassen aus dem Schul-Login (Zitadel) kommen automatisch, sync_classes holt sie sofort; mit add_kid_to_class wählen die Eltern, welches Kind in welcher Klasse ist. Ist die Familie in einer Klasse, landen neue Listen und Vokabeltests standardmäßig dort; Lernstand und Testergebnisse bleiben immer pro Kind privat.
 Klassenlisten und Klassentests dürfen alle Familien der Klasse anlegen, ändern und löschen; Klassentests gibt es nur hier (create_exam). Ein Klassentest gilt nur für Kinder, die seine Liste zugewiesen haben; mit hide_exam blenden Eltern einen Test für ein Kind aus. Jede Änderung durch Eltern (hier oder im Elternbereich) wird protokolliert; einsehen können das Protokoll nur App-Admins.
 Nichts erfinden: Wörter nur aus Unterlagen des Menschen übernehmen; bei Unklarheit nachfragen. Löschen nur nach ausdrücklicher Zustimmung (erst Vorschau, dann confirm=true).
 ${CONJ_INSTRUCTIONS}`;
 
-const kidLine = (k: Kid) =>
-  `${k.emoji} ${k.name} (id ${k.id}) · bis ${NEW_WORDS_PER_ROUND} neue Wörter/Runde · ${k.session_size} Aufgaben/Runde`;
+const kidLine = (k: Kid) => {
+  const s = planSettings(k);
+  return `${k.emoji} ${k.name} (id ${k.id}) · ${k.session_size} Aufgaben/Runde · bis ${NEW_WORDS_PER_ROUND} neue Wörter/Runde, ${data.newWordsPerDay(k)} pro Tag und Sprache · Sprachen: ${s.langs ? s.langs.map(languageName).join(', ') : 'alle'} · Aufgaben: ${s.styles.length === 3 ? 'alle' : s.styles.map((x) => STYLE_LABEL[x]).join(', ')}`;
+};
 
 const berlinToday = () => berlinDate(Date.now());
 const dateLabel = (date: string) => `${weekdayOf(date)}, ${shortDate(date)}${date.slice(0, 4)}`;
@@ -78,6 +83,15 @@ const examLine = (e: data.ExamInfo) => {
 const required = (desc: string) => z.string().refine((s) => s.trim() !== '', 'darf nicht leer sein').describe(desc);
 const optStr = (desc?: string) => (desc ? z.string().describe(desc) : z.string()).optional();
 const optInt = (desc?: string) => (desc ? z.number().int().describe(desc) : z.number().int()).optional();
+const kidSettingsSchema = {
+  daily_new_limit: optInt('Neue Wörter pro Tag und Sprache (Standard 10; 0 = keine neuen; Wörter anstehender Vokabeltests werden trotzdem eingeführt). Pro Multiple-Choice-Runde höchstens 5.'),
+  session_size: optInt('Aufgaben pro Lernrunde (Standard 10, höchstens 20; jede Antwort zählt, richtig oder falsch)'),
+  languages: z.array(z.string()).optional().describe('Sprachen für „Heute zu tun“ als ISO-Codes, z. B. ["en"]; [] = alle Sprachen der aktiven Listen (Standard)'),
+  task_types: z
+    .array(z.enum(['mc', 'written', 'oral']))
+    .optional()
+    .describe('Aufgaben von „Heute zu tun“ je Sprache: mc (neue Wörter, Multiple Choice), written (schriftlicher Test), oral (mündlich); [] = alle (Standard)'),
+};
 
 const kidRef = required('Name oder ID des Kindes');
 const listRef = required('Name oder ID der Vokabelliste');
@@ -183,8 +197,8 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       inputSchema: {
         name: required('Vorname des Kindes'),
         emoji: optStr('Optional: Emoji als Avatar, z. B. 🦊'),
-        daily_new_limit: optInt('Veraltet, wird nicht mehr verwendet: neue Wörter kommen pro Runde (höchstens 3, auf Wunsch mehr), ohne Tageslimit'),
-        session_size: optInt('Aufgaben pro Lernrunde (Standard 10, höchstens 20; jede Antwort zählt, richtig oder falsch)'),
+        daily_new_limit: kidSettingsSchema.daily_new_limit,
+        session_size: kidSettingsSchema.session_size,
       },
     },
     async (a) => `Angelegt: ${kidLine(await createKidLogged(mctx, a))}`,
@@ -194,21 +208,21 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     'update_kid',
     {
       title: 'Kind ändern',
-      description: 'Ändert Name, Avatar, Limits, Tages- oder Wochenziel eines Kindes. (Gelernt wird immer mit FSRS.)',
+      description:
+        'Ändert Name, Avatar, Tages- oder Wochenziel eines Kindes und seine Lern-Einstellungen: welche Sprachen und welche Aufgaben auf „Heute zu tun“ stehen, neue Wörter pro Tag, Aufgaben pro Runde. Nicht angegebene Felder bleiben, wie sie sind. (Gelernt wird immer mit FSRS.)',
       inputSchema: {
         kid: kidRef,
         name: optStr('Neuer Name'),
         emoji: optStr('Neues Emoji'),
-        daily_new_limit: optInt(),
-        session_size: optInt(),
+        ...kidSettingsSchema,
         daily_goal: optInt('Kartenziel pro Tag (Standard 20); zählt nur, solange das Kind keine Listen hat – sonst ist das Tagesziel „Heute zu tun“'),
         weekly_goal: optInt('Wochenziel: an wie vielen Tagen pro Woche (Mo–So) geübt werden soll, 1–7 (Standard 5)'),
       },
       annotations: { idempotentHint: true },
     },
-    async ({ kid: ref, daily_goal, weekly_goal, ...patch }) => {
+    async ({ kid: ref, daily_goal, weekly_goal, languages, task_types, ...patch }) => {
       const kid = await data.findKid(db, family.id, ref);
-      const { kid: next, goals } = await updateKidLogged(mctx, kid, patch, { daily: daily_goal, weekly: weekly_goal });
+      const { kid: next, goals } = await updateKidLogged(mctx, kid, { ...patch, plan_langs: languages, plan_styles: task_types }, { daily: daily_goal, weekly: weekly_goal });
       return `Gespeichert: ${kidLine(next)} · Tagesziel ${goals.daily} Karten · Wochenziel ${goals.weekly} Tage`;
     },
   );
@@ -482,22 +496,26 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     },
     async (a) => {
       const kid = await data.findKid(db, family.id, a.kid);
-      const [p, todos, days, exams, overview] = await Promise.all([
+      const [p, todos, days, exams, overview, intros] = await Promise.all([
         data.kidProgress(db, kid),
         data.kidTodos(db, kid),
         data.kidRecentDays(db, kid.id),
         data.kidExams(db, kid, { includePast: true }),
         kidOverview(db, kid),
+        data.kidExamIntros(db, kid),
       ]);
-      const pace = data.newWordsPace(p.lists);
+      const pace = data.newWordsPace(p.lists, data.newWordsPerDay(kid));
       const lines = [
         `${kid.emoji} ${kid.name}`,
         ...statusLines(overview),
         '',
         'Details:',
         `Heute: ${p.reviewsToday} Abfragen, davon ${p.correctToday} gewusst`,
-        `Heute zu tun: ${todos.items.filter((i) => i.done).length} von ${todos.items.length} erledigt${todos.items.length ? ` (${todos.items.map((i) => `${i.done ? '✅' : '⬜'} ${i.title}${i.tag ? ` – ${i.tag}` : ''}${i.optional ? ' (freiwillig, Testtag)' : ''}`).join('; ')})` : ''}`,
-        `Tagesplan: ${todos.plan.langs.map((l) => `${languageName(l.lang)}: ${l.newWords.length} neue Wörter${l.exams.map((e) => `, Test am ${dateLabel(e.date)}: heute ${e.introduce.length} Testwörter einführen (noch ${e.stillNew} nie geübt; alle spätestens 3 Tage vorher)${e.fits ? '' : ' – WARNUNG: bei höchstens 10 neuen Wörtern pro Tag nicht rechtzeitig zu schaffen'}`).join('')}`).join(' · ') || '–'}`,
+        `Heute zu tun: ${todos.items.filter((i) => i.done).length} von ${todos.items.length} erledigt${todos.items.length ? ` (${todos.items.map((i) => `${i.done ? '✅' : i.started ? '⏸️' : '⬜'} ${i.title}${i.started ? ` (angefangen${i.style !== 'written' ? `, ${i.started.answered} von ${i.started.tasks}` : ''})` : ''}${i.tag ? ` – ${i.tag}` : ''}${i.optional ? ' (freiwillig, Testtag)' : ''}`).join('; ')})` : ''}`,
+        `Einstellungen: ${kidLine(kid)}`,
+        ...intros
+          .filter((l) => l.exams.length)
+          .map((l) => `Testwörter ${languageName(l.lang)}: ${l.exams.map((e) => `Test am ${dateLabel(e.date)}: die nächste Multiple-Choice-Runde führt ${e.introduce.length} Testwörter ein (noch ${e.stillNew} nie geübt; alle spätestens 3 Tage vorher)${e.fits ? '' : ' – WARNUNG: bei höchstens 10 neuen Wörtern pro Tag nicht rechtzeitig zu schaffen'}`).join('; ')}`),
         'So wird geübt (immer Deutsch → Fremdsprache): ein neues Wort wird erst gezeigt und vorgelesen, dann im Multiple Choice aus vier Antworten gewählt; nach zwei richtigen Multiple-Choice-Antworten wird es frei abgefragt – mündlich (Spracherkennung prüft) und im schriftlichen Test (alle Wörter auf Papier, ein Foto, die App prüft). Jeden Tag je Sprache: ein schriftlicher Test, eine mündliche Runde und, wenn es neue Wörter gibt, eine Multiple-Choice-Runde.',
         `Letzte 7 Tage: ${days.map((d) => `${weekdayOf(d.date).slice(0, 2)} ${shortDate(d.date)} ${d.rounds} Runden/${d.answers} Antworten`).join(' · ')}`,
         ...(await gamificationLines(db, kid)),
@@ -508,7 +526,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
             `- „${l.name}“${l.active ? '' : ' (pausiert)'}: ${l.words} Wörter: ${levelSummary(l.levels, ', ')} · ${l.due} jetzt fällig`,
         ),
         ...(pace.newWords
-          ? [`Noch nicht dran: ${pace.newWords} Wörter – mit den täglichen Aufgaben etwa ${pace.wordsPerDay} neue pro Tag (höchstens ${NEW_WORDS_PER_ROUND} pro Runde, kein Tageslimit – wer mehr übt, bekommt mehr; in den 3 Tagen vor einem Test keine neuen außer Testwörtern), alle in etwa ${pace.days} ${pace.days === 1 ? 'Tag' : 'Tagen'} dran, wenn täglich geübt wird.`]
+          ? [`Noch nicht dran: ${pace.newWords} Wörter – mit den täglichen Aufgaben etwa ${pace.wordsPerDay} neue pro Tag (höchstens ${NEW_WORDS_PER_ROUND} pro Runde und ${data.newWordsPerDay(kid)} pro Tag und Sprache – wer mehr übt, bekommt bis dahin mehr; in den 3 Tagen vor einem Test keine neuen außer Testwörtern), alle in etwa ${pace.days} ${pace.days === 1 ? 'Tag' : 'Tagen'} dran, wenn täglich geübt wird.`]
           : []),
       ];
       if (exams.length) lines.push('', 'Vokabeltests:', ...exams.map((e) => `- ${examLine(e)}`));
@@ -690,7 +708,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     {
       title: 'Vokabeltest für ein Kind ausblenden',
       description:
-        'Blendet einen (Klassen-)Vokabeltest für ein Kind aus (hidden=true) oder wieder ein (hidden=false), z. B. wenn das Kind ihn nicht mitschreibt. Ein ausgeblendeter Test zählt für das Kind nicht mehr für Runden, Tagesplan, „Heute zu tun“ und die Startseite; für andere Kinder ändert sich nichts.',
+        'Blendet einen (Klassen-)Vokabeltest für ein Kind aus (hidden=true) oder wieder ein (hidden=false), z. B. wenn das Kind ihn nicht mitschreibt. Ein ausgeblendeter Test zählt für das Kind nicht mehr für Runden, „Heute zu tun“ und die Startseite; für andere Kinder ändert sich nichts.',
       inputSchema: {
         kid: kidRef,
         exam: required('Name oder ID des Tests (siehe list_exams)'),

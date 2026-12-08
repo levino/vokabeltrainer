@@ -3,8 +3,6 @@ import {
   assertCanModifyList,
   assertListNameFree,
   assignList,
-  kidsWhere,
-  pruneTodaysPlan,
   createList,
   type Family,
   type Kid,
@@ -235,7 +233,6 @@ export const leaveClass = async (db: D1Database, familyId: string, c: MyClass) =
       .bind(familyId, c.id),
     db.prepare('DELETE FROM class_members WHERE class_id = ? AND family_id = ?').bind(c.id, familyId),
   ]);
-  for (const kid of await kidsWhere(db, 'family_id = ?1', familyId)) await pruneTodaysPlan(db, kid);
   const left = await db.prepare('SELECT COUNT(*) AS n FROM class_members WHERE class_id = ?').bind(c.id).first<{ n: number }>();
   if (!left?.n) {
     await db.prepare('DELETE FROM classes WHERE id = ?').bind(c.id).run();

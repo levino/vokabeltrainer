@@ -63,10 +63,11 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
                     <strong>{it.title}</strong>
                     {it.tag && <span class="pill tag">{it.tag}</span>}
                     {it.optional && !it.done && <span class="pill">freiwillig</span>}
+                    {it.started && <span class="pill started">angefangen{it.style !== 'written' && ` · ${it.started.answered} von ${it.started.tasks}`}</span>}
                     {it.hint && !it.done && <span class="small hint">{it.hint}</span>}
                     <span class="small blocked" hidden></span>
                   </span>
-                  <span class="go">{it.done ? 'Noch mal' : 'Los ▶'}</span>
+                  <span class="go">{it.done ? 'Noch mal' : it.started ? 'Weiter ▶' : 'Los ▶'}</span>
                 </a>
               </li>
             ))}
@@ -196,6 +197,7 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
   .todo-btn.off { opacity: 0.6; filter: grayscale(0.6); cursor: not-allowed; }
   .blocked { flex-basis: 100%; font-weight: 600; }
   .optional .todo-btn { opacity: 0.85; }
+  .started { background: #fef3c7; color: #78350f; }
   .chip.off { opacity: 0.45; cursor: not-allowed; }
   .todo { border: 3px solid var(--c); margin-bottom: 1rem; }
   .todo h2 { margin: 0 0 0.6rem; }

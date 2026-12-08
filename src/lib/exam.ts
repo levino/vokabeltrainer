@@ -68,7 +68,7 @@ export const examDueAt = (dueAt: number, lastReviewedAt: number | null, examDate
  * piles up. Earlier, a small share keeps them spaced (Cepeda et al. 2008:
  * gaps of 20–40 % of the time to the test; Kornell 2009: spacing beats
  * cramming). New test words are introduced in the multiple-choice rounds
- * (examIntroToday in daily-plan.ts). After the test the words simply follow
+ * (examIntroToday in day-record.ts). After the test the words simply follow
  * the normal schedule.
  */
 export const EXAM_FOCUS_DAYS = 7;

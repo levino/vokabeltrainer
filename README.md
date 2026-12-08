@@ -77,10 +77,11 @@ Duolingo und Quizlet):
 - Trennzeichen in der Lösung: `;` und `/` trennen **Alternativen** (eine genügt), `,` trennt **Teile, die
   alle verlangt sind** („to go, went, gone“ – in beliebiger Reihenfolge).
 
-## Heute zu tun, Runden und Tagesplan
+## Heute zu tun, Runden und Tagesbilanz
 
 Die Startseite des Kindes zeigt oben groß **„Heute zu tun“**, je Sprache **immer dieselben Aufgaben**
-(`src/lib/plan.ts`):
+(`src/lib/plan.ts`). Sie werden **live berechnet**, wenn die Seite aufgeht (`kidTodos` in
+`src/lib/db.ts`) – nachts wird nichts vorgeplant:
 
 - 🧩 **neue Wörter** (Multiple Choice); gibt es nichts Neues oder Unsicheres, werden bekannte Wörter
   geübt,
@@ -91,18 +92,29 @@ Jede Sprache mit zugewiesenen Listen bekommt **jeden Tag alle drei** – nie aus
 wenigen bekannten Wörtern. Jede Runde hat die **volle Wortzahl** (Rundengröße, Test 10 Wörter): fehlen
 bekannte Wörter für Test/mündlich, wird mit zuletzt geübten, dann mit neuen Wörtern der Listen aufgefüllt
 (neue Wörter werden mündlich zuerst „kennengelernt“); fehlen neue Wörter für Multiple Choice, mit schon
-geübten (als Übung), dann mit weiteren neuen. Weniger nur, wenn die Sprache insgesamt weniger Wörter hat.
-Ein heute schon gespeicherter Plan nach älteren Regeln (`PLAN_RULES`) bekommt beim nächsten Laden die
-fehlenden Aufgaben dazu (nichts wird entfernt). Es gibt kein „fertig für heute“. Nichts türmt sich auf: nach einem ausgelassenen Tag stehen einfach wieder die heutigen
+geübten (als Übung), dann mit weiteren neuen. Weniger nur, wenn die Sprache insgesamt weniger Wörter hat
+(oder die neuen Wörter des Tages schon verbraucht sind). Es gibt kein „fertig für heute“. Nichts türmt sich auf: nach einem ausgelassenen Tag stehen einfach wieder die heutigen
 Aufgaben da. Am **Testtag** einer Sprache sind ihre Aufgaben freiwillig. Abgehakt wird eine Aufgabe,
 sobald heute eine zählende Runde in dieser Sprache und Art fertig wurde (`POST /api/rounds`, Tabelle
 `rounds`; der Test bucht sich selbst beim „Fertig“).
 
+**Runden entstehen erst beim Antippen** (Tabelle `task_rounds`, Migration `0023`): Erst dann werden die
+Wörter gewählt und die Runde mit ihren Karten (Inhalte kopiert) gespeichert. Jede Antwort zählt sofort
+einzeln (wie bisher) und schickt den Stand der Runde mit (`saveRoundProgress`); die Aufgabe zeigt dann
+„angefangen · 3 von 10“ und „Weiter ▶“, und ein Neuladen oder späteres Antippen **am selben Tag** macht
+genau dort weiter. Eine nicht beendete Runde verfällt am Tagesende (wie bei Duolingo/Anki: die Antworten
+zählen, die angebrochene Lektion wird nicht fortgesetzt). Sind alle Karten durch, aber die Runde wurde nie
+gemeldet (z. B. Abbruch bei „Zum Schluss nochmal“), wird sie beim nächsten Antippen aus dem gespeicherten
+Stand gebucht. Der schriftliche Test ist schon eine gespeicherte Runde (Tabelle `tests`): ein offener
+Test des Tages wird fortgesetzt (`todaysTest`). Nur Aufgaben-Runden werden gespeichert; freie Runden
+(„Weiter üben“, mit `n=`, Liste oder Tag) entstehen wie bisher bei jedem Aufruf neu.
+
 Runden (`src/lib/packages.ts`, `buildPackage` in `src/lib/db.ts`) haben immer **eine Sprache**:
 
-- **Multiple Choice:** die heute geplanten Testwörter, dann neue Wörter (höchstens
-  `NEW_WORDS_PER_ROUND` = 5 je Runde, reihum aus den Listen, die zuletzt zugewiesene zuerst), Wörter in
-  der MC-Phase, aufgefüllt mit bekannten Wörtern (als Übung, ohne Wirkung auf FSRS).
+- **Multiple Choice:** die jetzt fälligen Testwörter (über die Tage bis 3 Tage vor dem Test verteilt,
+  `examIntros` in `src/lib/day-record.ts`), dann neue Wörter (höchstens `NEW_WORDS_PER_ROUND` = 5 je
+  Runde und `daily_new_limit` = 10 je Tag und Sprache, reihum aus den Listen, die zuletzt zugewiesene
+  zuerst), Wörter in der MC-Phase, aufgefüllt mit bekannten Wörtern (als Übung, ohne Wirkung auf FSRS).
 - **Mündlich / Test:** bekannte Wörter – fällige zuerst, dann eine gewichtete Zufallsauswahl (wacklige
   und lange nicht gesehene öfter, Wörter von heute zuletzt); zu wenige: aufgefüllt mit zuletzt geübten,
   dann neuen Wörtern; jedes Wort höchstens einmal.
@@ -119,21 +131,30 @@ MC-Antworten auf schon bekannte Wörter und „Zum Schluss nochmal“ sind Übun
 
 **Englisch und Französisch sind getrennte Welten:** alles wird je Sprache berechnet.
 
-**Tagessnapshot** (`src/lib/daily-plan.ts`, Tabelle `daily_plans`, Migrationen `0016` und `0021`): Für
-jedes Kind und jeden deutschen Kalendertag wird der Tag einmal festgehalten – nachts vom Cron-Trigger
-(`0 3 * * *` UTC, `scheduled()` in `src/worker.ts`), sonst beim ersten Aufruf. Er enthält die
-Pflicht-Aufgaben (`required`), die Testbezüge und die für den Tag geplanten Wörter (Inhalte kopiert –
-später gelöschte Listen ändern die Geschichte nicht). Fertige Runden werden eingetragen (`done`).
-**Woche, Tagesziel und Serie lesen nur diese festen Einträge.** Wird im Lauf des Tages eine Liste,
-Sprache oder ein Test hinzugefügt, hängt ein Hook die neuen Aufgaben an (`extendTodaysPlan`); nichts
-wird entfernt, vergangene Tage bleiben unverändert. Alle Tagesgrenzen sind deutsche Kalendertage
+**Tagesbilanz** (`src/lib/day-record.ts`, Tabelle `day_records`, Migration `0023`): Für jedes Kind und
+jeden deutschen Kalendertag steht fest, was **Pflicht** war (`required`, Schlüssel wie `en:written`) und
+was **erledigt** wurde (`done`). Während des Tages wird der Eintrag bei jeder Berechnung von „Heute zu
+tun“ nachgeführt (neue Aufgaben kommen dazu, offene Aufgaben einer gelöschten/pausierten Liste fallen
+weg, erledigte bleiben) und jede fertige Runde eingetragen. **Nachts um 03:00 deutscher Zeit**
+(Cron `0 1 * * *` und `0 2 * * *` UTC, es arbeitet nur der Lauf, der in Deutschland 3 Uhr ist;
+`closeDays` in `src/lib/db.ts`) wird der Vortag abgeschlossen: Hat das Kind die App nicht geöffnet,
+bekommt der Tag die Aufgaben, die er gehabt hätte; danach ändert sich der Eintrag nie mehr. Dabei werden
+nicht beendete Runden des Vortags gelöscht. **Woche, Serie und Eltern-Ampel lesen für vergangene Tage nur
+diese Einträge, für heute den Live-Stand.** Die alten Tagespläne (`daily_plans`, Migrationen `0016`/`0021`)
+wurden übernommen und werden nicht mehr gelesen. Alle Tagesgrenzen sind deutsche Kalendertage
 (`berlinDate`), auch in `kidProgress`, Statistik und Lernplan.
+
+**Einstellungen je Kind** (nur per MCP `update_kid`, kein UI; Spalten `kids.plan_langs`,
+`kids.plan_styles`, Migration `0023`): `languages` (welche Sprachen auf „Heute zu tun“ stehen; Standard:
+alle Sprachen der aktiven Listen), `task_types` (`mc`, `written`, `oral`; Standard: alle),
+`daily_new_limit` (neue Wörter pro Tag und Sprache, Standard 10; Testwörter werden trotzdem eingeführt) und
+`session_size` (Aufgaben pro Runde, Standard 10). `list_kids`/`kid_progress` zeigen sie an.
 
 ## Schriftlicher Test ✏️
 
 „Heute zu tun“ → **schriftlicher Test** (`/k/<kind>/test?lang=…`) wählt **10 Wörter** der Sprache
 (bekannte zuerst, aufgefüllt mit zuletzt geübten, dann neuen; weniger nur, wenn die Sprache weniger hat;
-ein angefangener Test der letzten Stunden wird fortgesetzt) und zeigt sie nummeriert auf **einem Bildschirm**. Das Kind schreibt „1. …, 2. …“ auf
+ein angefangener Test desselben Tages wird fortgesetzt) und zeigt sie nummeriert auf **einem Bildschirm**. Das Kind schreibt „1. …, 2. …“ auf
 Papier und macht **ein Foto**. Ohne Kamera (verweigert oder kein Gerät) ist der Test mit einer
 Anleitung zum Erlauben gesperrt; die Aufgabe bleibt offen. Das Foto wird im Browser auf max. 1600 px
 verkleinert, an den Server geschickt und **nicht gespeichert**: Claude (`claude-sonnet-5-5`, ohne
@@ -299,7 +320,7 @@ Klasse), die **seine Liste zugewiesen** haben (auch pausiert; `examForKidSql` in
 mit seinem eigenen Stand; ändern/löschen darf ihn jede Familie der Klasse. Eltern können einen Test für
 ein einzelnes Kind **ausblenden** (`hide_exam` bzw. Schalter auf der Kind-Seite unter
 `/eltern/verwalten/kind/<id>`, Tabelle `exam_hidden`, `migrations/0020_exam_hidden.sql`): dann zählt er für
-dieses Kind nicht für Runden, Tagesplan, „Heute zu tun“ und Startseite. Mit
+dieses Kind nicht für Runden, „Heute zu tun“ und Startseite. Mit
 `family_only=true` (und `kid`) gilt er nur für ein Kind. Ist der Test vorbei und saß jedes Wort zuletzt,
 gibt es das Abzeichen **Testheld**. Bis zum Testtag steht der Test oben auf der Startseite: Countdown, Wörter, wie viele sicher sitzen,
 Balken und ein Satz zur Bereitschaft. Abgefragt wird immer **Deutsch → Fremdsprache**; eigene

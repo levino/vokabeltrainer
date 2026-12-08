@@ -1,9 +1,9 @@
 ---
 import { db } from '../../../../lib/config';
-import { createTest, findKid, openTest, UserError } from '../../../../lib/db';
+import { findKid, todaysTest, UserError } from '../../../../lib/db';
 
 // The written test of a language (?lang=…, from "Heute zu tun"): goes back to
-// a test of that language started in the last hours, else starts a new one
+// today's unfinished test of that language ("angefangen"), else makes one now
 // (10 words: known ones first, filled with practised, then new words).
 const family = Astro.locals.family!;
 let kidId: string | null = null;
@@ -12,8 +12,7 @@ try {
   kidId = kid.id;
   const form = Astro.request.method === 'POST' ? await Astro.request.formData().catch(() => null) : null;
   const lang = Astro.url.searchParams.get('lang') || (typeof form?.get('lang') === 'string' ? (form.get('lang') as string) : '') || undefined;
-  const open = await openTest(db(), kid, undefined, lang);
-  const test = open ?? (await createTest(db(), kid, { lang }));
+  const test = await todaysTest(db(), kid, lang);
   return Astro.redirect(`/k/${kid.id}/test/${test.id}`, 303);
 } catch (e) {
   if (e instanceof UserError) return Astro.redirect(kidId ? `/k/${kidId}` : '/');

@@ -1,4 +1,5 @@
 import { berlinDate, dayName, daysBetween, EXAM_FOCUS_DAYS } from './exam';
+import type { PlanSettings } from './day-record';
 import { languageName } from './langs';
 
 /**
@@ -19,6 +20,9 @@ import { languageName } from './langs';
  * items again (FSRS keeps track of what is due). On the day of a test of a
  * language its items are optional (the test at school is the practice of
  * that day).
+ * Computed live whenever the to-dos are shown (no plan made ahead; the
+ * record of each day: day-record.ts). The kid's settings narrow them down:
+ * which languages and which task types (PlanSettings, MCP update_kid).
  * Pure; db.ts collects the numbers.
  */
 
@@ -74,6 +78,8 @@ export interface TodoItem {
   done: boolean;
   /** Path of the round (relative to /k/<kid>/). */
   path: string;
+  /** Started today and not finished yet ("angefangen"): tasks answered of all. */
+  started?: { answered: number; tasks: number } | null;
 }
 
 /** A language not practised for this many days gets the "heute wieder dran?" nudge. */
@@ -112,13 +118,16 @@ export const buildTodos = (o: {
   done?: ReadonlySet<string>;
   t: number;
   oralLang?: (lang: string) => boolean;
+  /** The kid's settings (default: all languages, all task types). */
+  settings?: PlanSettings;
 }): TodoItem[] => {
+  const wanted = (lang: string) => !o.settings?.langs || o.settings.langs.includes(lang);
   const upcoming = o.exams.filter((e) => e.daysLeft >= 0).sort((a, b) => a.date.localeCompare(b.date));
   // Languages with words, plus languages that only an upcoming exam brings in.
-  const langs = o.langs.filter((l) => l.words > 0 || l.mcOpen > 0);
+  const langs = o.langs.filter((l) => (l.words > 0 || l.mcOpen > 0) && wanted(l.lang));
   for (const e of upcoming)
     for (const lang of e.langs)
-      if (!langs.some((l) => l.lang === lang))
+      if (wanted(lang) && !langs.some((l) => l.lang === lang))
         langs.push({ lang, name: languageName(lang), words: 0, known: 0, due: 0, mcOpen: 0, lastPracticedAt: null, ...o.langs.find((x) => x.lang === lang) });
   const examOf = (lang: string) => upcoming.find((e) => e.langs.includes(lang)) ?? null;
   // Languages with a test soon first, otherwise in the given order.
@@ -129,9 +138,8 @@ export const buildTodos = (o: {
   for (const { l, exam } of ordered) {
     // Every language with words: all three, every day (oral only with a voice).
     if (l.known + l.mcOpen <= 0) continue;
-    const styles: TodoStyle[] = ['written'];
-    if (o.oralLang?.(l.lang) ?? true) styles.push('oral');
-    styles.push('mc');
+    const enabled = o.settings?.styles ?? TODO_STYLES;
+    const styles = (['written', 'oral', 'mc'] as const).filter((st) => enabled.includes(st) && (st !== 'oral' || (o.oralLang?.(l.lang) ?? true)));
     const testDay = upcoming.some((e) => e.daysLeft === 0 && e.langs.includes(l.lang));
     for (const style of styles)
       items.push({

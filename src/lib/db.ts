@@ -5,8 +5,8 @@ import { ASKED, mixDirections, withIntros } from './directions';
 import { languageName } from './langs';
 import { judgeAnswer, type Verdict } from './match';
 import { DEFAULT_ROUND_SIZE, MAX_ROUND_SIZE, newWordBudget, NEW_WORDS_PER_ROUND, type PackageSize, TODO_ROUNDS_PER_DAY, pickKnownRound, pickMcRound, roundCap, roundCounts, roundRobin, seededRand, type WordCandidate } from './packages';
-import { buildDayPlan, type DayPlan, extendPlan, PLAN_RULES, PLAN_VERSION, prunePlan, type PlanExamInput, type PlanLangInput, type PlanWord, requiredKeys } from './daily-plan';
-import { doneKey, sortTodos, TEST_WORDS, type TodoItem, type TodoLangInput } from './plan';
+import { type ExamIntroInput, examIntros, finalRequired, parseKeys, planSettings, updateRequired } from './day-record';
+import { buildTodos, doneKey, sortTodos, TEST_WORDS, TODO_STYLES, type TodoExamInput, type TodoItem, type TodoLangInput } from './plan';
 import { voiceFor } from './voices';
 import { distractorJobs, enqueueSpeech, type JobQueue } from './tts-queue';
 import {
@@ -53,6 +53,9 @@ export interface Kid {
   session_size: number;
   /** Unused (there is no direction choice any more); kept for older data. */
   practice_direction?: string | null;
+  /** Settings of "Heute zu tun" (day-record.ts#planSettings): JSON arrays, NULL = all. */
+  plan_langs?: string | null;
+  plan_styles?: string | null;
 }
 export interface List {
   id: string;
@@ -259,7 +262,7 @@ export class UserError extends Error {}
 
 // ─────────────────────────────────── kids ───────────────────────────────────
 
-const KID_COLS = 'id, family_id, name, emoji, color, daily_new_limit, session_size, practice_direction';
+const KID_COLS = 'id, family_id, name, emoji, color, daily_new_limit, session_size, practice_direction, plan_langs, plan_styles';
 
 export const listKids = async (db: D1Database, familyId: string) =>
   (
@@ -268,6 +271,13 @@ export const listKids = async (db: D1Database, familyId: string) =>
       .bind(familyId)
       .all<Kid>()
   ).results;
+
+/** A kid by id (no family check: for internal use with a known kid). */
+export const kidById = async (db: D1Database, id: string) => {
+  const kid = await db.prepare(`SELECT ${KID_COLS} FROM kids WHERE id = ?`).bind(id).first<Kid>();
+  if (!kid) throw new UserError('Dieses Kind gibt es nicht.');
+  return kid;
+};
 
 /** Look a kid up by id or (case-insensitive) name, scoped to the family. */
 export const findKid = async (db: D1Database, familyId: string, ref: string): Promise<Kid> => {
@@ -289,7 +299,14 @@ export interface KidInput {
   color?: string;
   daily_new_limit?: number;
   session_size?: number;
+  /** Languages of "Heute zu tun" (codes); [] or null = all languages of the active lists. */
+  plan_langs?: string[] | null;
+  /** Task types of "Heute zu tun" (mc, written, oral); [] or null = all. */
+  plan_styles?: string[] | null;
 }
+
+/** A settings list as stored on the kid: JSON array, or NULL for the default (all). */
+const settingsJson = (v: string[] | null | undefined) => (v === undefined ? undefined : v && v.length ? JSON.stringify([...new Set(v)]) : null);
 
 const validateKid = (k: KidInput) => {
   if (k.name !== undefined && !k.name.trim()) throw new UserError('Der Name darf nicht leer sein.');
@@ -300,6 +317,9 @@ const validateKid = (k: KidInput) => {
     if (v !== undefined && (!Number.isInteger(v) || v < 0 || v > 200))
       throw new UserError(`${key} muss eine ganze Zahl zwischen 0 und 200 sein.`);
   }
+  for (const s of k.plan_styles ?? [])
+    if (!(TODO_STYLES as readonly string[]).includes(s)) throw new UserError(`„${s}“ ist keine Aufgabenart (mc, written, oral).`);
+  for (const l of k.plan_langs ?? []) normLang(l);
 };
 /** Answers per round: 1..MAX_ROUND_SIZE (bigger wishes are clamped, 0 = default). */
 const clampRound = (n: number | undefined) => (n === undefined ? undefined : n < 1 ? DEFAULT_ROUND_SIZE : Math.min(n, MAX_ROUND_SIZE));
@@ -317,6 +337,8 @@ export const createKid = async (db: D1Database, familyId: string, input: KidInpu
     color: input.color ?? KID_COLORS[existing.length % KID_COLORS.length],
     daily_new_limit: input.daily_new_limit ?? 10,
     session_size: clampRound(input.session_size) ?? DEFAULT_ROUND_SIZE,
+    plan_langs: null,
+    plan_styles: null,
   };
   await db
     .prepare(
@@ -330,18 +352,22 @@ export const createKid = async (db: D1Database, familyId: string, input: KidInpu
 
 export const updateKid = async (db: D1Database, kid: Kid, patch: KidInput) => {
   validateKid(patch);
-  patch = { ...patch, session_size: clampRound(patch.session_size) };
+  const { plan_langs, plan_styles, ...rest } = { ...patch, session_size: clampRound(patch.session_size) };
   const next: Kid = {
     ...kid,
-    ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)),
+    ...Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)),
   } as Kid;
+  const langs = settingsJson(plan_langs?.map((l) => normLang(l)));
+  const styles = settingsJson(plan_styles);
+  if (langs !== undefined) next.plan_langs = langs;
+  if (styles !== undefined) next.plan_styles = styles;
   next.name = next.name.trim();
   await db
     .prepare(
-      `UPDATE kids SET name = ?, emoji = ?, color = ?, daily_new_limit = ?, session_size = ?
+      `UPDATE kids SET name = ?, emoji = ?, color = ?, daily_new_limit = ?, session_size = ?, plan_langs = ?, plan_styles = ?
        WHERE id = ?`,
     )
-    .bind(next.name, next.emoji, next.color, next.daily_new_limit, next.session_size, kid.id)
+    .bind(next.name, next.emoji, next.color, next.daily_new_limit, next.session_size, next.plan_langs ?? null, next.plan_styles ?? null, kid.id)
     .run();
   return next;
 };
@@ -475,13 +501,8 @@ export const updateList = async (
   return next;
 };
 
-/** Deletes a list; today's plan of the kids who learnt it loses its open to-dos (pruneTodaysPlan). */
-export const deleteList = async (db: D1Database, list: List, t = now()) => {
-  const kids = await kidsWhere(db, 'id IN (SELECT kid_id FROM kid_lists WHERE list_id = ?1)', list.id);
-  const r = await db.prepare('DELETE FROM lists WHERE id = ?').bind(list.id).run();
-  for (const kid of kids) await pruneTodaysPlan(db, kid, t);
-  return r;
-};
+/** Deletes a list ("Heute zu tun" is computed live, so today's to-dos follow by themselves). */
+export const deleteList = async (db: D1Database, list: List, _t = now()) => db.prepare('DELETE FROM lists WHERE id = ?').bind(list.id).run();
 
 // ─────────────────────────────────── vocab ──────────────────────────────────
 
@@ -690,34 +711,24 @@ export const deleteVocab = async (db: D1Database, familyId: string, ids: string[
 
 /** Assigns a list to a kid (or re-activates it). There is no direction any
  * more (only native → foreign); the parameter is accepted and ignored for
- * older callers. Extends today's plan (a new language or new words). */
-export const assignList = async (db: D1Database, kid: Kid, list: List, _direction?: ListDirection, t = now()) => {
-  const r = await db
+ * older callers. */
+export const assignList = async (db: D1Database, kid: Kid, list: List, _direction?: ListDirection, t = now()) =>
+  db
     .prepare(
       `INSERT INTO kid_lists (kid_id, list_id, direction, active, created_at) VALUES (?, ?, 'to_foreign', 1, ?)
        ON CONFLICT(kid_id, list_id) DO UPDATE SET active = 1`,
     )
     .bind(kid.id, list.id, t)
     .run();
-  await extendTodaysPlan(db, kid, t);
-  return r;
-};
 
-export const unassignList = async (db: D1Database, kid: Kid, list: List, t = now()) => {
-  const r = await db.prepare('DELETE FROM kid_lists WHERE kid_id = ? AND list_id = ?').bind(kid.id, list.id).run();
-  await pruneTodaysPlan(db, kid, t);
-  return r;
-};
+export const unassignList = async (db: D1Database, kid: Kid, list: List, _t = now()) =>
+  db.prepare('DELETE FROM kid_lists WHERE kid_id = ? AND list_id = ?').bind(kid.id, list.id).run();
 
-export const setAssignmentActive = async (db: D1Database, kid: Kid, list: List, active: boolean, t = now()) => {
-  const r = await db
+export const setAssignmentActive = async (db: D1Database, kid: Kid, list: List, active: boolean, _t = now()) =>
+  db
     .prepare('UPDATE kid_lists SET active = ? WHERE kid_id = ? AND list_id = ?')
     .bind(active ? 1 : 0, kid.id, list.id)
     .run();
-  if (active) await extendTodaysPlan(db, kid, t);
-  else await pruneTodaysPlan(db, kid, t);
-  return r;
-};
 
 export const kidAssignments = async (db: D1Database, kidId: string) =>
   (
@@ -1042,6 +1053,27 @@ export const loadWordCandidates = async (
   return { lang, langs, cands, byWord, pool, exams: exams.filter((e) => e.rows.some((r) => r.foreign_lang === lang)), seen };
 };
 
+/** New words a day and language (kids.daily_new_limit, default DEFAULT_NEW_PER_DAY). */
+export const DEFAULT_NEW_PER_DAY = 10;
+export const newWordsPerDay = (kid: Pick<Kid, 'daily_new_limit'>) => (Number.isInteger(kid.daily_new_limit) ? kid.daily_new_limit : DEFAULT_NEW_PER_DAY);
+
+/** Words of a language the kid met for the first time on t's German day (first answer today). */
+export const newWordsOnDay = async (db: D1Database, kidId: string, lang: string, t = now()) => {
+  const start = berlinDayStart(t);
+  return (
+    (
+      await db
+        .prepare(
+          `SELECT COUNT(DISTINCT r.vocab_id) AS n FROM reviews r JOIN vocab v ON v.id = r.vocab_id JOIN lists l ON l.id = v.list_id
+           WHERE r.kid_id = ?1 AND l.foreign_lang = ?2 AND r.reviewed_at >= ?3
+             AND NOT EXISTS (SELECT 1 FROM reviews p WHERE p.kid_id = ?1 AND p.vocab_id = r.vocab_id AND p.reviewed_at < ?3)`,
+        )
+        .bind(kidId, lang, start)
+        .first<{ n: number }>()
+    )?.n ?? 0
+  );
+};
+
 /**
  * Builds a round (rules in packages.ts): multiple choice (new words and words
  * still in the MC phase, with a "Kennenlernen" card for new words) or oral
@@ -1060,10 +1092,23 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
       const want = new Set(opts.words);
       picks = ctx.cands.filter((c) => want.has(c.vocabId)).map((cand) => ({ cand, practice: true }));
     } else {
-      const plan = ctx.lang ? (await ensureDailyPlan(db, kid, t)).plan : null;
-      const introduce = plan?.langs.find((l) => l.lang === ctx.lang)?.exams.flatMap((e) => e.introduce.map((w) => w.id)) ?? [];
+      // Test words due to be introduced now (spread over the days before the test, day-record.ts).
+      const introduce = ctx.lang
+        ? examIntros(
+            ctx.lang,
+            ctx.exams.map((e) => ({
+              id: e.exam.id,
+              name: e.exam.name,
+              date: e.exam.date,
+              daysLeft: e.daysLeft,
+              unintroduced: e.rows.filter((r) => !ctx.seen(r.vocab_id)).map((r) => ({ lang: r.foreign_lang, id: r.vocab_id })),
+            })),
+          ).flatMap((e) => e.introduce)
+        : [];
       const examSoon = ctx.exams.some((e) => e.daysLeft <= NO_NEW_BEFORE_EXAM_DAYS);
-      picks = pickMcRound(ctx.cands, n, { ...pick, introduce, newBudget: newWordBudget({ examSoon }) });
+      // New words of the normal vocabulary: per round, and per day and language (kids.daily_new_limit).
+      const left = ctx.lang ? Math.max(0, newWordsPerDay(kid) - (await newWordsOnDay(db, kid.id, ctx.lang, t))) : 0;
+      picks = pickMcRound(ctx.cands, n, { ...pick, introduce, newBudget: Math.min(left, newWordBudget({ examSoon })), maxNew: left });
     }
     const chosen = picks.map((p) => (p.practice ? { ...p.cand.card, practice: true } : p.cand.card));
     const withIntro = withIntros(chosen, ctx.seen, (c) => toCard(ctx.byWord.get(c.vocabId)!, 'to_native', true));
@@ -1374,12 +1419,12 @@ export const wordLevel = (dirs: Level[]): Level => {
  * words per round, TODO_ROUNDS_PER_DAY rounds per language and day (no daily
  * limit; extra rounds bring more). Counted in words. Assumes the kid does the
  * to-dos every day (and no test pauses new words). */
-export const newWordsPace = (lists: ListProgress[]) => {
+export const newWordsPace = (lists: ListProgress[], perDayLimit = DEFAULT_NEW_PER_DAY) => {
   const active = lists.filter((l) => l.active);
   const newWords = active.reduce((n, l) => n + l.levels.new, 0);
   const langs = Math.max(1, new Set(active.filter((l) => l.levels.new > 0).map((l) => l.foreignLang)).size);
-  const perDay = NEW_WORDS_PER_ROUND * TODO_ROUNDS_PER_DAY;
-  if (!newWords) return { newWords, wordsPerDay: 0, days: 0 };
+  const perDay = Math.min(perDayLimit, NEW_WORDS_PER_ROUND * TODO_ROUNDS_PER_DAY);
+  if (!newWords || perDay <= 0) return { newWords, wordsPerDay: 0, days: 0 };
   return {
     newWords,
     /** New words per day with the daily to-dos (all languages together). */
@@ -1553,17 +1598,31 @@ export const getTest = async (db: D1Database, familyId: string, id: string) => {
   return toTest(row);
 };
 
-/** The kid's latest unfinished test from the last few hours (optionally in
- * one language), so a reload or a second tap does not throw away the sheet
- * already written. */
+/** The kid's latest unfinished test of today (optionally in one language),
+ * so a reload or a second tap the same day goes on with the sheet already
+ * written ("angefangen"); a test of an earlier day is not resumed. */
 export const openTest = async (db: D1Database, kid: Kid, t = now(), lang?: string) => {
   const rows = (
     await db
-      .prepare('SELECT * FROM tests WHERE kid_id = ? AND finished_at IS NULL AND created_at > ? ORDER BY created_at DESC LIMIT 5')
-      .bind(kid.id, t - 3 * 60 * 60 * 1000)
+      .prepare('SELECT * FROM tests WHERE kid_id = ? AND finished_at IS NULL AND created_at >= ? ORDER BY created_at DESC, id DESC LIMIT 20')
+      .bind(kid.id, berlinDayStart(t))
       .all<TestRow>()
   ).results.map(toTest);
   return rows.find((r) => !lang || r.items[0]?.lang === lang) ?? null;
+};
+
+/** The written test of a to-do: today's open one of the language, else a new
+ * one (two taps at once: both end up with the same one, the other is removed). */
+export const todaysTest = async (db: D1Database, kid: Kid, lang?: string, t = now()) => {
+  const open = await openTest(db, kid, t, lang);
+  if (open) return open;
+  const made = await createTest(db, kid, { lang }, t);
+  const first = await openTest(db, kid, t, made.items[0]?.lang);
+  if (first && first.id !== made.id) {
+    await db.prepare('DELETE FROM tests WHERE id = ? AND finished_at IS NULL').bind(made.id).run();
+    return first;
+  }
+  return made;
 };
 
 const VERDICT_GRADE: Record<Verdict, Grade> = { exact: 'good', close: 'hard', wrong: 'again' };
@@ -1676,7 +1735,7 @@ export const finishTest = async (db: D1Database, kid: Kid, test: Test, _input: {
       )
       .bind(`test-${test.id}`, kid.id, test.items.length, score, test.created_at, t, lang)
       .run();
-    await markRoundInPlan(db, kid, doneKey(lang!, 'written'), t);
+    await markRoundDone(db, kid, doneKey(lang!, 'written'), t);
   }
   return { score, total: test.total, alreadyFinished: false, counted, wrong: test.items.filter((_, i) => grades[i] === 'again').map((it) => it.vocab_id) };
 };
@@ -1878,12 +1937,6 @@ export const createExam = async (
     .bind(exam.id, exam.family_id, exam.class_id, exam.kid_id, exam.name, exam.date, exam.created_at)
     .run();
   await batchChunks(db, examVocabStmts(db, exam.id, sel));
-  // Today's plan gets the test (and its language, if new) – nothing is removed.
-  // A class test: every kid it concerns (list assigned, not hidden).
-  if (!classId) await extendTodaysPlan(db, kid!, t);
-  else
-    for (const k of await kidsWhere(db, `id IN (SELECT k.id FROM kids k, exams e WHERE e.id = ?1 AND ${examForKidSql('e', 'k.id')})`, exam.id))
-      await extendTodaysPlan(db, k, t);
   return { exam, ...sel };
 };
 
@@ -2032,7 +2085,7 @@ export const examWords = async (db: D1Database, examId: string) =>
 // ─────────────────────────── rounds and today's to-dos ───────────────────────────
 // Rounds are stored by the gamification store (recordRound, POST /api/rounds)
 // and by finishTest, one table for points and for "Heute zu tun"; each
-// finished round is also recorded into the day's plan (daily_plans.done).
+// finished round is also recorded into the record of its day (day_records.done).
 
 export interface RoundRow {
   id: string;
@@ -2068,7 +2121,7 @@ export const roundsToday = async (db: D1Database, kidId: string, t = now()) => {
 export const oralLang = (lang: string) => !!voiceFor(lang);
 
 /** The languages the kid learns (active lists with words), newest assignment first, with their numbers. */
-export const kidLanguages = async (db: D1Database, kid: Kid, t = now()): Promise<(TodoLangInput & { fresh: PlanWord[] })[]> => {
+export const kidLanguages = async (db: D1Database, kid: Kid, t = now()): Promise<TodoLangInput[]> => {
   const [{ rows, stateOf }, last, exams] = await Promise.all([
     loadKidCards(db, kid, { activeOnly: true, t }),
     db
@@ -2081,13 +2134,11 @@ export const kidLanguages = async (db: D1Database, kid: Kid, t = now()): Promise
     upcomingExams(db, kid, t),
   ]);
   const lastAt = new Map(last.results.map((r) => [r.lang, r.at]));
-  const examWordIds = new Set(exams.flatMap((e) => e.rows.map((r) => r.vocab_id)));
   const allRows = [...rows, ...exams.flatMap((e) => e.rows)];
   const known = await knownWords(db, kid.id, allRows.map((r) => r.vocab_id));
-  const seen = (id: string) => !!(stateOf(id, 'to_foreign') || stateOf(id, 'to_native'));
-  const byLang = new Map<string, TodoLangInput & { fresh: PlanWord[]; ids: Set<string> }>();
+  const byLang = new Map<string, TodoLangInput & { ids: Set<string> }>();
   for (const r of roundRobin(rows, (x) => x.list_id)) {
-    const l = byLang.get(r.foreign_lang) ?? { lang: r.foreign_lang, name: languageName(r.foreign_lang), words: 0, known: 0, due: 0, mcOpen: 0, lastPracticedAt: lastAt.get(r.foreign_lang) ?? null, fresh: [], ids: new Set<string>() };
+    const l = byLang.get(r.foreign_lang) ?? { lang: r.foreign_lang, name: languageName(r.foreign_lang), words: 0, known: 0, due: 0, mcOpen: 0, lastPracticedAt: lastAt.get(r.foreign_lang) ?? null, ids: new Set<string>() };
     byLang.set(r.foreign_lang, l);
     if (l.ids.has(r.vocab_id)) continue;
     l.ids.add(r.vocab_id);
@@ -2097,7 +2148,6 @@ export const kidLanguages = async (db: D1Database, kid: Kid, t = now()): Promise
       l.known++;
       if (s && s.due_at <= t) l.due++;
     } else l.mcOpen++;
-    if (!seen(r.vocab_id) && !examWordIds.has(r.vocab_id)) l.fresh.push({ id: r.vocab_id, foreign: r.foreign_text, native: r.native_text });
   }
   // Words of upcoming tests count too (also when their list is not assigned).
   for (const e of exams)
@@ -2111,17 +2161,16 @@ export const kidLanguages = async (db: D1Database, kid: Kid, t = now()): Promise
   return [...byLang.values()].map(({ ids: _ids, ...l }) => l);
 };
 
-/** Inputs of the day plan: languages with their new words, upcoming tests with their words not introduced yet. */
-const planInputs = async (db: D1Database, kid: Kid, t: number) => {
-  const [langs, exams, states] = await Promise.all([kidLanguages(db, kid, t), upcomingExams(db, kid, t), loadStates(db, kid, t)]);
-  const seen = (id: string) => !!(states(id, 'to_foreign') || states(id, 'to_native'));
-  const examInputs: PlanExamInput[] = exams.map((e) => ({
+/** The day's to-dos as they are now (plan.ts#buildTodos, without done state):
+ * the kid's languages and upcoming tests, narrowed by the kid's settings. */
+export const liveTodos = async (db: D1Database, kid: Kid, t = now()) => {
+  const [langs, exams] = await Promise.all([kidLanguages(db, kid, t), upcomingExams(db, kid, t)]);
+  const examInputs: TodoExamInput[] = exams.map((e) => ({
     id: e.exam.id,
     name: e.exam.name,
     date: e.exam.date,
     daysLeft: e.daysLeft,
     langs: [...new Set(e.rows.map((r) => r.foreign_lang))],
-    unintroduced: e.rows.filter((r) => !seen(r.vocab_id)).map((r) => ({ lang: r.foreign_lang, word: { id: r.vocab_id, foreign: r.foreign_text, native: r.native_text } })),
   }));
   // A language only a test brings in (its list is not assigned): its test words.
   for (const e of examInputs)
@@ -2129,140 +2178,280 @@ const planInputs = async (db: D1Database, kid: Kid, t: number) => {
       if (!langs.some((l) => l.lang === lang)) {
         const ids = [...new Set(exams.flatMap((x) => x.rows).filter((r) => r.foreign_lang === lang).map((r) => r.vocab_id))];
         const known = await knownWords(db, kid.id, ids);
-        langs.push({ lang, name: languageName(lang), words: 0, known: known.size, due: 0, mcOpen: ids.length - known.size, lastPracticedAt: null, fresh: [] });
+        langs.push({ lang, name: languageName(lang), words: 0, known: known.size, due: 0, mcOpen: ids.length - known.size, lastPracticedAt: null });
       }
-  const planLangs: PlanLangInput[] = langs.map(({ fresh, ...l }) => ({ ...l, freshWords: fresh }));
-  return { planLangs, examInputs };
+  return buildTodos({ langs, exams: examInputs, t, oralLang, settings: planSettings(kid) });
 };
 
-type PlanRow = { plan: string; done: string | null };
-const parsePlan = (row: PlanRow | null): DayPlan | null => {
-  try {
-    const p = row ? (JSON.parse(row.plan) as DayPlan) : null;
-    return p && p.version === PLAN_VERSION ? p : null;
-  } catch {
-    return null;
-  }
+/** Per language: the upcoming tests and the test words a multiple-choice round introduces now (MCP). */
+export const kidExamIntros = async (db: D1Database, kid: Kid, t = now()) => {
+  const [exams, states] = await Promise.all([upcomingExams(db, kid, t), loadStates(db, kid, t)]);
+  const seen = (id: string) => !!(states(id, 'to_foreign') || states(id, 'to_native'));
+  const inputs: ExamIntroInput[] = exams.map((e) => ({
+    id: e.exam.id,
+    name: e.exam.name,
+    date: e.exam.date,
+    daysLeft: e.daysLeft,
+    unintroduced: e.rows.filter((r) => !seen(r.vocab_id)).map((r) => ({ lang: r.foreign_lang, id: r.vocab_id })),
+  }));
+  const langs = [...new Set(exams.flatMap((e) => e.rows.map((r) => r.foreign_lang)))];
+  return langs.map((lang) => ({ lang, exams: examIntros(lang, inputs) }));
 };
 
-const storePlan = (db: D1Database, kid: Kid, plan: DayPlan, t: number) =>
+// ─────────────────────────────── day records ───────────────────────────────
+// The record of each day (day-record.ts, table day_records): required to-dos
+// and to-dos done, closed by the night run (closeDays) and then fixed.
+
+type DayRow = { required: string; done: string; closed_at: number | null };
+const dayRow = (db: D1Database, kidId: string, date: string) =>
+  db.prepare('SELECT required, done, closed_at FROM day_records WHERE kid_id = ? AND date = ?').bind(kidId, date).first<DayRow>();
+
+const writeDay = (db: D1Database, kidId: string, date: string, required: string[], done: Iterable<string>, t: number, closedAt: number | null = null) =>
   db
     .prepare(
-      `INSERT INTO daily_plans (kid_id, date, plan, created_at, required, done) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE((SELECT done FROM daily_plans WHERE kid_id = ?1 AND date = ?2), '[]'))
-       ON CONFLICT(kid_id, date) DO UPDATE SET plan = excluded.plan, required = excluded.required`,
+      `INSERT INTO day_records (kid_id, date, required, done, updated_at, closed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+       ON CONFLICT(kid_id, date) DO UPDATE SET required = excluded.required, done = excluded.done, updated_at = excluded.updated_at, closed_at = excluded.closed_at
+       WHERE day_records.closed_at IS NULL`,
     )
-    .bind(kid.id, plan.date, JSON.stringify(plan), t, JSON.stringify(requiredKeys(plan)))
+    .bind(kidId, date, JSON.stringify(required), JSON.stringify([...new Set(done)]), t, closedAt)
     .run();
 
-/**
- * The kid's plan of the German day of t (daily-plan.ts): read from
- * daily_plans; if there is none (cron missed the kid, new kid) or only an
- * older version, it is built now and stored. Once stored it stays: lists or
- * tests changed during the day only extend it (extendTodaysPlan), and so
- * does a plan built with older to-do rules (PLAN_RULES), once.
- */
-export const ensureDailyPlan = async (db: D1Database, kid: Kid, t = now(), opts: { upgrade?: boolean } = {}) => {
+/** Today's to-dos computed now and written into today's record (required:
+ * new ones added, open ones that are gone dropped; done from today's rounds). */
+export const todayRecord = async (db: D1Database, kid: Kid, t = now()) => {
   const date = berlinDate(t);
-  const row = await db.prepare('SELECT plan, done FROM daily_plans WHERE kid_id = ? AND date = ?').bind(kid.id, date).first<PlanRow>();
-  let plan = parsePlan(row);
-  // Older rules: extended (not for a past day, see markRoundInPlan).
-  if (!plan || ((plan.rules ?? 1) < PLAN_RULES && opts.upgrade !== false)) {
-    const inputs = await planInputs(db, kid, t);
-    const fresh = buildDayPlan({ date, t, langs: inputs.planLangs, exams: inputs.examInputs, oralLang });
-    // Built with older to-do rules: gains the to-dos the new rules require (nothing removed).
-    plan = plan ? extendPlan(plan, fresh) : fresh;
-    await storePlan(db, kid, plan, t);
-  }
-  let done: string[] = [];
-  try {
-    done = JSON.parse(row?.done ?? '[]');
-  } catch {
-    done = [];
-  }
-  return { plan, done: new Set(done) };
+  const [todos, today, row] = await Promise.all([liveTodos(db, kid, t), roundsToday(db, kid.id, t), dayRow(db, kid.id, date)]);
+  const done = new Set([...parseKeys(row?.done), ...today.done]);
+  const required = updateRequired(parseKeys(row?.required), todos.filter((i) => !i.optional).map((i) => i.key), done);
+  if (!row?.closed_at) await writeDay(db, kid.id, date, required, done, t);
+  return { todos, required, done, today };
 };
 
-/** Hook: a list, a language or a test was added during the day – today's
- * plan gets the new to-dos (nothing is removed; other days stay untouched). */
-export const extendTodaysPlan = async (db: D1Database, kid: Kid, t = now()) => {
-  try {
-    const date = berlinDate(t);
-    const row = await db.prepare('SELECT plan, done FROM daily_plans WHERE kid_id = ? AND date = ?').bind(kid.id, date).first<PlanRow>();
-    const inputs = await planInputs(db, kid, t);
-    const fresh = buildDayPlan({ date, t, langs: inputs.planLangs, exams: inputs.examInputs, oralLang });
-    const stored = parsePlan(row);
-    await storePlan(db, kid, stored ? extendPlan(stored, fresh) : fresh, t);
-  } catch (e) {
-    // The assignment itself must not fail because of the plan.
-    console.error('extending the day plan failed', kid.id, e);
+/** A finished round is recorded into the record of its day – unless that day is closed. */
+export const markRoundDone = async (db: D1Database, kid: Kid, key: string, at: number) => {
+  const date = berlinDate(at);
+  const row = await dayRow(db, kid.id, date);
+  if (row?.closed_at) return;
+  // Today without a record yet: computed now (the round is already stored).
+  if (!row && date === berlinDate(now())) {
+    await todayRecord(db, kid, now());
+    return;
   }
-};
-
-/** Hook: a list was deleted, unassigned or paused during the day – today's
- * plan loses the open required to-dos it no longer has (daily-plan.ts#prunePlan),
- * so the day can still be finished; done ones and other days stay. */
-export const pruneTodaysPlan = async (db: D1Database, kid: Kid, t = now()) => {
-  try {
-    const date = berlinDate(t);
-    const row = await db.prepare('SELECT plan, done FROM daily_plans WHERE kid_id = ? AND date = ?').bind(kid.id, date).first<PlanRow>();
-    const stored = parsePlan(row);
-    if (!stored) return;
-    const [inputs, today] = await Promise.all([planInputs(db, kid, t), roundsToday(db, kid.id, t)]);
-    const fresh = buildDayPlan({ date, t, langs: inputs.planLangs, exams: inputs.examInputs, oralLang });
-    let done: string[] = [];
-    try {
-      done = JSON.parse(row?.done ?? '[]');
-    } catch {
-      done = [];
-    }
-    const pruned = prunePlan(stored, fresh, new Set([...done, ...today.done]));
-    if (pruned.todos.length !== stored.todos.length || pruned.langs.length !== stored.langs.length) await storePlan(db, kid, pruned, t);
-  } catch (e) {
-    // The deletion itself must not fail because of the plan.
-    console.error('pruning the day plan failed', kid.id, e);
-  }
-};
-
-/** Kids matching a SQL condition on the kids table (?1 bound to `arg`). */
-export const kidsWhere = async (db: D1Database, where: string, arg: string) =>
-  (await db.prepare(`SELECT ${KID_COLS} FROM kids WHERE ${where}`).bind(arg).all<Kid>()).results;
-
-/** A finished round is recorded into the plan of its day (created if missing). */
-export const markRoundInPlan = async (db: D1Database, kid: Kid, key: string, at: number) => {
-  // A round reported late (offline) leaves a past day's plan as it was.
-  await ensureDailyPlan(db, kid, at, { upgrade: berlinDate(at) >= berlinDate(now()) });
   await db
     .prepare(
-      `UPDATE daily_plans SET done = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(COALESCE(done, '[]')) UNION SELECT ?3))
-       WHERE kid_id = ?1 AND date = ?2`,
+      `INSERT INTO day_records (kid_id, date, required, done, updated_at) VALUES (?1, ?2, '[]', json_array(?3), ?4)
+       ON CONFLICT(kid_id, date) DO UPDATE SET done = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(day_records.done) UNION SELECT ?3)), updated_at = ?4
+       WHERE day_records.closed_at IS NULL`,
     )
-    .bind(kid.id, berlinDate(at), key)
+    .bind(kid.id, date, key, now())
     .run();
 };
 
-/** Cron trigger (src/worker.ts): plans the day of every kid. Returns how many. */
-export const planAllKids = async (db: D1Database, t = now()) => {
-  const kids = (await db.prepare(`SELECT ${KID_COLS} FROM kids`).all<Kid>()).results;
+/**
+ * Night run (src/worker.ts, 03:00 in Germany): closes the previous day of
+ * every kid. A kid who opened the app keeps the to-dos recorded that day
+ * (open ones gone by the end of the day are dropped); a kid who did not gets
+ * the to-dos the day would have had. Done = the rounds finished that day.
+ * Older days still open are closed as they are; rounds of past days that
+ * were not finished are dropped. Returns how many kids' days were closed.
+ */
+export const closeDays = async (db: D1Database, t = now()) => {
+  const end = berlinDayStart(t) - 1;
+  const date = berlinDate(end);
+  const kids = (await db.prepare(`SELECT ${KID_COLS} FROM kids WHERE created_at <= ?`).bind(end).all<Kid>()).results;
   let n = 0;
   for (const kid of kids)
     try {
-      await ensureDailyPlan(db, kid, t);
+      const row = await dayRow(db, kid.id, date);
+      if (row?.closed_at) continue;
+      const [todos, rounds] = await Promise.all([liveTodos(db, kid, end), roundsToday(db, kid.id, end)]);
+      const done = new Set([...parseKeys(row?.done), ...rounds.done]);
+      const live = todos.filter((i) => !i.optional).map((i) => i.key);
+      const stored = parseKeys(row?.required);
+      await writeDay(db, kid.id, date, stored.length ? finalRequired(stored, live, done) : live, done, t, t);
       n++;
     } catch (e) {
-      console.error('daily plan failed', kid.id, e);
+      console.error('closing the day failed', kid.id, e);
     }
+  await db.batch([
+    db.prepare('UPDATE day_records SET closed_at = ?1 WHERE closed_at IS NULL AND date < ?2').bind(t, date),
+    db.prepare('DELETE FROM task_rounds WHERE date < ?').bind(berlinDate(t)),
+  ]);
   return n;
 };
 
-/** "Heute zu tun" from today's plan, plus the upcoming exams. `oral`: speech recognition is available. */
+// ─────────────────────────────── task rounds ───────────────────────────────
+// A round of "Heute zu tun" (multiple choice or oral) is made when the kid
+// taps it and stored with its cards (contents copied); a reload or a second
+// tap the same day goes on where the kid left off. Finished: status 'done'
+// (its id is the id of the round in `rounds`). Dropped at night if unfinished.
+
+/** Where the kid is in a round (sent with every answer, src/scripts/learn.ts). */
+export interface RoundProgress {
+  /** Cards of the round already through (the next one is cards[pos]). */
+  pos: number;
+  /** Tasks answered and right the first time. */
+  attempts: number;
+  firstTryGood: number;
+  /** Cards answered wrong (indexes), for "Zum Schluss nochmal". */
+  missed: number[];
+  /** Visible time so far (the round's time cap). */
+  elapsedMs: number;
+}
+export const NO_ROUND_PROGRESS: RoundProgress = { pos: 0, attempts: 0, firstTryGood: 0, missed: [], elapsedMs: 0 };
+
+/** A sent progress, checked (null if it is none). */
+export const parseRoundProgress = (v: unknown): RoundProgress | null => {
+  if (!v || typeof v !== 'object') return null;
+  const o = v as Record<string, unknown>;
+  const int = (x: unknown, max: number) => (typeof x === 'number' && Number.isFinite(x) ? Math.max(0, Math.min(max, Math.floor(x))) : 0);
+  if (typeof o.pos !== 'number') return null;
+  return {
+    pos: int(o.pos, MAX_ROUND_CARDS),
+    attempts: int(o.attempts, MAX_ROUND_CARDS),
+    firstTryGood: int(o.firstTryGood, MAX_ROUND_CARDS),
+    missed: Array.isArray(o.missed) ? o.missed.slice(0, MAX_ROUND_CARDS).map((x) => int(x, MAX_ROUND_CARDS)) : [],
+    elapsedMs: int(o.elapsedMs, DAY),
+  };
+};
+const MAX_ROUND_CARDS = 200;
+
+export interface TaskRound {
+  id: string;
+  kidId: string;
+  date: string;
+  /** To-do key ("en:mc"). */
+  task: string;
+  lang: string;
+  style: 'mc' | 'oral';
+  cards: SessionCard[];
+  tasks: number;
+  examId: string | null;
+  examWords: number;
+  progress: RoundProgress;
+  status: 'open' | 'done';
+  createdAt: number;
+}
+type TaskRoundRow = {
+  id: string;
+  kid_id: string;
+  date: string;
+  task: string;
+  lang: string;
+  style: 'mc' | 'oral';
+  cards: string;
+  tasks: number;
+  exam_id: string | null;
+  exam_words: number;
+  progress: string;
+  status: 'open' | 'done';
+  created_at: number;
+};
+const toTaskRound = (r: TaskRoundRow): TaskRound => {
+  let progress = NO_ROUND_PROGRESS;
+  try {
+    progress = parseRoundProgress(JSON.parse(r.progress)) ?? NO_ROUND_PROGRESS;
+  } catch {
+    progress = NO_ROUND_PROGRESS;
+  }
+  return {
+    id: r.id,
+    kidId: r.kid_id,
+    date: r.date,
+    task: r.task,
+    lang: r.lang,
+    style: r.style,
+    cards: JSON.parse(r.cards) as SessionCard[],
+    tasks: r.tasks,
+    examId: r.exam_id,
+    examWords: r.exam_words,
+    progress,
+    status: r.status,
+    createdAt: r.created_at,
+  };
+};
+
+/** Today's unfinished round of a to-do, if the kid started one. */
+export const openTaskRound = async (db: D1Database, kid: Kid, task: string, t = now()) => {
+  const row = await db
+    .prepare("SELECT * FROM task_rounds WHERE kid_id = ? AND date = ? AND task = ? AND status = 'open'")
+    .bind(kid.id, berlinDate(t), task)
+    .first<TaskRoundRow>();
+  return row ? toTaskRound(row) : null;
+};
+
+/** Makes the round of a to-do (words chosen now, buildPackage) and stores it;
+ * two taps at once make one round. Null when the language has no words.
+ * mcMissing: words of the round without stored distractors yet. */
+export const startTaskRound = async (db: D1Database, kid: Kid, o: { lang: string; style: 'mc' | 'oral' }, t = now()) => {
+  const pkg = await buildPackage(db, kid, { mode: o.style, lang: o.lang }, t);
+  if (!pkg.lang || !pkg.cards.length) return null;
+  const id = newId();
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO task_rounds (id, kid_id, date, task, lang, style, cards, tasks, exam_id, exam_words, progress, status, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'open', ?12, ?12)`,
+    )
+    .bind(id, kid.id, berlinDate(t), doneKey(pkg.lang, o.style), pkg.lang, o.style, JSON.stringify(pkg.cards), pkg.tasks, pkg.exam?.id ?? null, pkg.examWords, JSON.stringify(NO_ROUND_PROGRESS), t)
+    .run();
+  return { round: await openTaskRound(db, kid, doneKey(pkg.lang, o.style), t), mcMissing: pkg.mcMissing };
+};
+
+/** Stores where the kid is in a round (never backwards: answers may arrive out of order). */
+export const saveRoundProgress = (db: D1Database, kid: Kid, roundId: string, p: RoundProgress, t = now()) =>
+  db
+    .prepare(
+      `UPDATE task_rounds SET progress = ?1, updated_at = ?2
+       WHERE id = ?3 AND kid_id = ?4 AND status = 'open' AND COALESCE(json_extract(progress, '$.pos'), 0) <= ?5`,
+    )
+    .bind(JSON.stringify(p), t, roundId, kid.id, p.pos)
+    .run();
+
+/** A to-do round is over (reported finished, or all its cards were through). */
+export const endTaskRound = (db: D1Database, kidId: string, roundId: string, t = now()) =>
+  db.prepare("UPDATE task_rounds SET status = 'done', updated_at = ? WHERE id = ? AND kid_id = ? AND status = 'open'").bind(t, roundId, kidId).run();
+
+/** Today's started, unfinished to-dos: tasks answered of all (task key →).
+ * Written tests count as started once made (tests table). */
+const startedTasks = async (db: D1Database, kid: Kid, t: number) => {
+  const [rounds, tests] = await Promise.all([
+    db
+      .prepare("SELECT task, tasks, progress FROM task_rounds WHERE kid_id = ? AND date = ? AND status = 'open'")
+      .bind(kid.id, berlinDate(t))
+      .all<{ task: string; tasks: number; progress: string }>(),
+    db
+      .prepare('SELECT items, total FROM tests WHERE kid_id = ? AND finished_at IS NULL AND created_at >= ?')
+      .bind(kid.id, berlinDayStart(t))
+      .all<{ items: string; total: number }>(),
+  ]);
+  const out = new Map<string, { answered: number; tasks: number }>();
+  for (const r of rounds.results) {
+    let p: RoundProgress | null = null;
+    try {
+      p = parseRoundProgress(JSON.parse(r.progress));
+    } catch {
+      p = null;
+    }
+    out.set(r.task, { answered: p?.attempts ?? 0, tasks: r.tasks });
+  }
+  for (const x of tests.results) {
+    const lang = (JSON.parse(x.items) as TestItem[])[0]?.lang;
+    if (lang) out.set(doneKey(lang, 'written'), { answered: 0, tasks: x.total });
+  }
+  return out;
+};
+
+/** "Heute zu tun", computed now (and written into today's record), plus the
+ * upcoming exams. `oral`: speech recognition is available. */
 export const kidTodos = async (db: D1Database, kid: Kid, t = now(), opts: { oral?: boolean } = {}) => {
-  const [{ plan, done: planDone }, today, exams] = await Promise.all([ensureDailyPlan(db, kid, t), roundsToday(db, kid.id, t), kidExams(db, kid, { t })]);
-  const done = new Set([...planDone, ...today.done]);
+  const [{ todos, done, today }, exams, started] = await Promise.all([todayRecord(db, kid, t), kidExams(db, kid, { t }), startedTasks(db, kid, t)]);
   const items: TodoItem[] = sortTodos(
-    plan.todos.filter((i) => opts.oral !== false || i.style !== 'oral').map((i) => ({ ...i, done: done.has(i.key) })),
+    todos
+      .filter((i) => opts.oral !== false || i.style !== 'oral')
+      .map((i) => ({ ...i, done: done.has(i.key), started: done.has(i.key) ? null : (started.get(i.key) ?? null) })),
   );
   const required = items.filter((i) => !i.optional);
-  return { items, allDone: required.length > 0 && required.every((i) => i.done), exams, plan, roundsToday: today.total };
+  return { items, allDone: required.length > 0 && required.every((i) => i.done), exams, roundsToday: today.total };
 };
 
 /** The last `days` German calendar days (today first): rounds and answers per day, for parents and MCP. */
