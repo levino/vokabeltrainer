@@ -14,8 +14,8 @@ beforeAll(async () => {
 afterAll(() => dispose());
 
 /** Records what the MCP tools enqueue for read-aloud pre-generation. */
-const enqueued: { text: string; lang: string }[] = [];
-const speechQueue = { sendBatch: async (m: Iterable<{ body: { text: string; lang: string } }>) => void enqueued.push(...[...m].map((x) => x.body)) };
+const enqueued: { kind: string; vocabId: string }[] = [];
+const speechQueue = { sendBatch: async (m: Iterable<{ body: { kind: string; vocabId: string } }>) => void enqueued.push(...[...m].map((x) => x.body)) };
 
 let id = 0;
 const post = (method: string, params: Record<string, unknown> = {}, asUser = userId) =>
@@ -172,35 +172,48 @@ describe('mcp protocol', () => {
 });
 
 describe('read-aloud pre-generation', () => {
-  it('add_vocab, update_vocab and a language change enqueue the texts (and the MC distractors)', async () => {
+  const speech = (vid: string) =>
+    db.prepare('SELECT foreign_speech, native_speech FROM vocab WHERE id = ?').bind(vid).first<{ foreign_speech: string; native_speech: string }>();
+  it('add_vocab, update_vocab and a language change store the spoken texts and enqueue the word (and the MC distractors)', async () => {
     await call('create_list', { name: 'Queue-Liste', foreign_lang: 'fr' });
     enqueued.length = 0;
-    await call('add_vocab', { list: 'Queue-Liste', items: [{ foreign: 'le chien', native: 'der Hund' }] });
+    await call('add_vocab', { list: 'Queue-Liste', items: [{ foreign: 'le chien (m)', native: 'der Hund' }] });
     const listed = (await call('list_vocab', { list: 'Queue-Liste' })).text;
     const vid = /\[id ([^\]]+)\]/.exec(listed)![1];
     expect(enqueued).toEqual([
-      { text: 'le chien', lang: 'fr' },
-      { text: 'der Hund', lang: 'de' },
+      { kind: 'clips', vocabId: vid },
       { kind: 'distractors', vocabId: vid },
     ]);
+    expect(await speech(vid)).toEqual({ foreign_speech: 'le chien', native_speech: 'der Hund' });
     enqueued.length = 0;
-    await call('update_vocab', { id: vid, foreign: 'le chat' });
+    await call('update_vocab', { id: vid, foreign: 'le chat / la chatte' });
     expect(enqueued).toEqual([
-      { text: 'le chat', lang: 'fr' },
-      { text: 'der Hund', lang: 'de' },
       { kind: 'distractors', vocabId: vid },
+      { kind: 'clips', vocabId: vid },
     ]);
-    // Distractors given by the parents are stored, nothing is enqueued for them.
+    expect((await speech(vid))!.foreign_speech).toBe('le chat ou la chatte');
+    // Distractors given by the parents are stored with their spoken texts; no distractor job.
     enqueued.length = 0;
     await call('update_vocab', { id: vid, foreign: 'le loup', distractors: { to_foreign: ['le loup-garou', 'la louve', 'le lourd'], to_native: ['der Fuchs', 'der Hund', 'der Bär'] } });
     expect(enqueued).not.toContainEqual({ kind: 'distractors', vocabId: vid });
-    const stored = await db.prepare('SELECT source, to_foreign FROM vocab_distractors WHERE vocab_id = ?').bind(vid).first<{ source: string; to_foreign: string }>();
+    expect(enqueued).toContainEqual({ kind: 'clips', vocabId: vid });
+    const stored = await db
+      .prepare('SELECT source, to_foreign, to_foreign_speech, to_native_speech FROM vocab_distractors WHERE vocab_id = ?')
+      .bind(vid)
+      .first<{ source: string; to_foreign: string; to_foreign_speech: string; to_native_speech: string }>();
     expect(stored?.source).toBe('parent');
     expect(JSON.parse(stored!.to_foreign)).toEqual(['le loup-garou', 'la louve', 'le lourd']);
+    expect(JSON.parse(stored!.to_foreign_speech)).toEqual(['le loup-garou', 'la louve', 'le lourd']);
+    expect(JSON.parse(stored!.to_native_speech)).toEqual(['der Fuchs', 'der Bär']);
     enqueued.length = 0;
     await call('update_vocab', { id: vid, notes: 'nur Notiz' });
     expect(enqueued).toEqual([]);
+    // Normalising depends on the language: a language change recomputes the spoken texts.
+    await call('update_vocab', { id: vid, foreign: 'algo / alg.' });
+    expect((await speech(vid))!.foreign_speech).toBe('algo ou alg.');
+    enqueued.length = 0;
     await call('update_list', { list: 'Queue-Liste', foreign_lang: 'es' });
-    expect(enqueued).toContainEqual({ text: 'le loup', lang: 'es' });
+    expect(enqueued).toContainEqual({ kind: 'clips', vocabId: vid });
+    expect((await speech(vid))!.foreign_speech).toBe('algo o alguien');
   });
 });

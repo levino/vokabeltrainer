@@ -32,8 +32,9 @@ const sw = self as unknown as SWScope;
 const VERSION = __SW_VERSION__;
 const STATIC = `vt-static-${VERSION}`;
 const PAGES = `vt-pages-${VERSION}`;
-// Audio doesn't depend on the app version: keep it across updates.
-const AUDIO = 'vt-audio-v1';
+// Audio doesn't depend on the app version: keep it across updates. v2: clip
+// URLs are /api/audio/<vocabId>/<side>?v=<hash> (the old text URLs are dropped).
+const AUDIO = 'vt-audio-v2';
 const KEEP = new Set([STATIC, PAGES, AUDIO]);
 const ORIGIN = sw.location.origin;
 

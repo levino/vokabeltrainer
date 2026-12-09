@@ -1,12 +1,14 @@
-// One-off: enqueue every existing word and stored multiple-choice distractor
-// for read-aloud pre-generation (run it again after SSML_VERSION changed in
-// src/lib/speech.ts: every clip then has a new key).
+// One-off: enqueue every word for read-aloud pre-generation – run it once
+// after deploying migration 0026 (it also fills the spoken texts of older
+// words: vocab.foreign_speech / native_speech, distractor speech), and again
+// after SSML_VERSION changed in src/lib/speech.ts (every clip then has a new key).
 //   NODE_USE_ENV_PROXY=1 node scripts/backfill-tts.mjs [--dry-run]
-// Reads all vocab from the production D1 (wrangler d1 execute --remote) and
-// sends {text, lang} messages to the queue vokabeltrainer-tts via the
-// Cloudflare API, using wrangler's login (wrangler auth token). The Worker's
-// queue consumer skips clips that already exist and languages without a
-// voice, so running it twice is harmless.
+// Reads all word ids from the production D1 (wrangler d1 execute --remote) and
+// sends {kind: 'clips', vocabId} messages to the queue vokabeltrainer-tts via
+// the Cloudflare API, using wrangler's login (wrangler auth token). The
+// Worker's queue consumer fills missing spoken texts (src/lib/speech-texts.ts),
+// skips clips that already exist and languages without a voice, so running
+// it twice is harmless. No text is sent: the consumer reads it from D1.
 import { execFileSync } from 'node:child_process';
 
 const QUEUE = 'vokabeltrainer-tts';
@@ -16,54 +18,9 @@ const dry = process.argv.includes('--dry-run');
 const wrangler = (...args) =>
   execFileSync('npx', ['wrangler', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], env: process.env });
 
-const rows = JSON.parse(
-  wrangler(
-    'd1', 'execute', 'DB', '--remote', '--json', '--command',
-    'SELECT v.foreign_text, v.native_text, l.foreign_lang, l.native_lang FROM vocab v JOIN lists l ON l.id = v.list_id',
-  ),
-)[0].results;
-
-// Multiple-choice options (src/lib/distractors.ts) are read aloud too.
-const distractors = JSON.parse(
-  wrangler(
-    'd1', 'execute', 'DB', '--remote', '--json', '--command',
-    "SELECT d.to_foreign, d.to_native, l.foreign_lang, l.native_lang FROM vocab_distractors d JOIN vocab v ON v.id = d.vocab_id JOIN lists l ON l.id = v.list_id WHERE d.source != 'pending'",
-  ),
-)[0].results;
-const parse = (s) => {
-  try {
-    const a = JSON.parse(s ?? '[]');
-    return Array.isArray(a) ? a.filter((x) => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
-};
-
-const seen = new Set();
-const jobs = [];
-for (const r of rows)
-  for (const job of [
-    { text: r.foreign_text, lang: r.foreign_lang },
-    { text: r.native_text, lang: r.native_lang },
-  ]) {
-    const text = job.text.normalize('NFC').replace(/\s+/g, ' ').trim();
-    const key = `${job.lang}\n${text}`;
-    if (!text || seen.has(key)) continue;
-    seen.add(key);
-    jobs.push({ text, lang: job.lang });
-  }
-for (const d of distractors)
-  for (const job of [
-    ...parse(d.to_foreign).map((text) => ({ text, lang: d.foreign_lang })),
-    ...parse(d.to_native).map((text) => ({ text, lang: d.native_lang })),
-  ]) {
-    const text = job.text.normalize('NFC').replace(/\s+/g, ' ').trim();
-    const key = `${job.lang}\n${text}`;
-    if (!text || seen.has(key)) continue;
-    seen.add(key);
-    jobs.push({ text, lang: job.lang });
-  }
-console.log(`${rows.length} words + ${distractors.length} distractor sets → ${jobs.length} texts`);
+const rows = JSON.parse(wrangler('d1', 'execute', 'DB', '--remote', '--json', '--command', 'SELECT id FROM vocab'))[0].results;
+const jobs = [...new Set(rows.map((r) => r.id))].map((vocabId) => ({ kind: 'clips', vocabId }));
+console.log(`${jobs.length} words`);
 if (dry) process.exit(0);
 
 const queueId = /Queue ID:\s*(\S+)/.exec(wrangler('queues', 'info', QUEUE))[1];

@@ -6,7 +6,8 @@ import { db, speechFor, speechQueue } from '../../../lib/config';
 import { buildPackage, examItemStates, findKid, findList, getExamOfKid, kidWordsWithoutDistractors, languageName, markDistractorsNeeded, openTaskRound, oralLang, startTaskRound, type TaskRound, testWrongWords, UserError } from '../../../lib/db';
 import { recordRound } from '../../../lib/gamification';
 import { doneKey } from '../../../lib/plan';
-import { cardJobs, enqueueDistractors, enqueueSpeech } from '../../../lib/tts-queue';
+import { enqueueClips, enqueueDistractors } from '../../../lib/tts-queue';
+import { withAudio } from '../../../lib/speech-texts';
 import { berlinDate, daysBetween } from '../../../lib/exam';
 import { PACKAGE_SIZES, parsePackageSize, ROUND_TIME_MS } from '../../../lib/packages';
 import { examForPractice, examPractices, nextPracticeWords, practiceChunks } from '../../../lib/exam-practice';
@@ -105,10 +106,12 @@ if (pkg && speechQueue()) {
     console.error('distractors: enqueue failed', e);
   }
 }
-const cards = pkg?.cards ?? [];
-// Read-aloud clips of everything this round may say (prompts, answers, MC options): the queue makes
-// the missing ones in the background (existing clips are skipped), so taps normally hit R2.
-await enqueueSpeech(speechQueue(), cardJobs(cards));
+// Clip URLs of the round (/api/audio/<vocabId>/<side>?v=…) from the spoken texts stored in D1
+// (speech-texts.ts); words whose spoken text is not filled yet have none (an error, logged) and are
+// queued, which fills it. The queue also makes the clips of every word of the round in the background
+// (existing clips are skipped), so taps normally hit R2.
+const { cards, missing: speechMissing } = await withAudio(db(), pkg?.cards ?? []);
+await enqueueClips(speechQueue(), [...new Set([...cards.flatMap((c) => [c.vocabId, ...(c.mcRefs ?? []).flatMap((r) => (r ? [r.vocabId] : []))]), ...speechMissing])]);
 const foreignName = pkg?.lang ? languageName(pkg.lang) : lang ? languageName(lang) : 'Fremdsprache';
 const title = training ? `Für den Test üben: ${training.examName}` : practice ? `Nochmal üben: ${foreignName}` : style === 'mc' ? `${foreignName}: neue Wörter` : style === 'oral' ? `${foreignName} mündlich` : foreignName;
 // "4 Testwörter in dieser Runde"

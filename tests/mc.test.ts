@@ -105,10 +105,15 @@ describe('multiple choice for new words', () => {
     // Missing distractors are reported (to be made in the queue).
     expect(first.mcMissing.length).toBeGreaterThan(0);
     const v = added.find((a) => a.id === asked[0].vocabId)!;
-    await data.saveDistractors(db, { id: v.id, foreign_text: 'the word' + (added.indexOf(v) + 1), native_text: 'das Wort' + (added.indexOf(v) + 1) }, { toForeign: ['the bird', 'the beard', 'the world'], toNative: ['der Vogel'] }, 'parent', T);
+    await data.saveDistractors(db, { id: v.id, foreign_text: 'the word' + (added.indexOf(v) + 1), native_text: 'das Wort' + (added.indexOf(v) + 1) }, { foreign_lang: 'en', native_lang: 'de' }, { toForeign: ['the bird', 'the beard', 'the world'], toNative: ['der Vogel'] }, 'parent', T);
     const again = await data.buildPackage(db, kid, { mode: 'mc' }, T + 1);
     const card = again.cards.find((c) => c.vocabId === v.id && !c.intro)!;
     expect([...card.mc!].sort()).toEqual([card.answer, 'the beard', 'the bird', 'the world'].sort());
+    // Each option knows where its spoken text is stored: the answer side or a stored distractor.
+    expect(card.mcRefs).toHaveLength(4);
+    card.mc!.forEach((o, i) =>
+      expect(card.mcRefs![i]).toEqual(o === card.answer ? { vocabId: v.id, side: 'foreign' } : { vocabId: v.id, side: 'foreign', mc: ['the bird', 'the beard', 'the world'].indexOf(o) }),
+    );
     // Graduated cards are free recall.
     await answer(kid, v.id, 'hard', 'mc', T + 2);
     await answer(kid, v.id, 'hard', 'mc', T + 3);

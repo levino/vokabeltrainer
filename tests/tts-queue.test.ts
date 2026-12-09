@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { type AudioStore, speechCacheKey, type Synthesizer } from '../src/lib/speech';
-import { cardJobs, consumeDistractors, consumeSpeech, distractorJobs, enqueueDistractors, enqueueSpeech, type JobMessage, QUEUE_MAX_RETRIES, type SpeechJob, vocabJobs } from '../src/lib/tts-queue';
+import type { Clip } from '../src/lib/speech-texts';
+import { type ClipsJob, consumeClips, consumeDistractors, enqueueClips, enqueueDistractors, type JobMessage, QUEUE_MAX_RETRIES } from '../src/lib/tts-queue';
 import { voiceFor } from '../src/lib/voices';
 
 const fakeQueue = (fail = false) => {
-  const batches: { body: SpeechJob }[][] = [];
+  const batches: { body: unknown }[][] = [];
   return {
     batches,
-    sendBatch: async (m: Iterable<{ body: SpeechJob }>) => {
+    sendBatch: async (m: Iterable<{ body: unknown }>) => {
       if (fail) throw new Error('queue down');
       batches.push([...m]);
     },
@@ -15,62 +16,22 @@ const fakeQueue = (fail = false) => {
 };
 
 describe('producer', () => {
-  const list = { foreign_lang: 'en', native_lang: 'de' };
-  it('enqueues both sides of each word, once per voice and text', async () => {
+  it('enqueues one job per word (no text: the consumer reads it from D1), at most 100 per batch', async () => {
     const q = fakeQueue();
-    const jobs = vocabJobs(
-      [
-        { foreign_text: 'the dog', native_text: 'der Hund' },
-        { foreign_text: 'the  dog', native_text: 'der Köter' },
-        { foreign_text: 'the cat', native_text: 'die Katze' },
-      ],
-      list,
-    );
-    expect(await enqueueSpeech(q, jobs)).toBe(5);
-    expect(q.batches).toHaveLength(1);
+    expect(await enqueueClips(q, ['a', 'b', 'a', ''])).toBe(2);
     expect(q.batches[0].map((m) => m.body)).toEqual([
-      { text: 'the dog', lang: 'en' },
-      { text: 'der Hund', lang: 'de' },
-      { text: 'der Köter', lang: 'de' },
-      { text: 'the cat', lang: 'en' },
-      { text: 'die Katze', lang: 'de' },
+      { kind: 'clips', vocabId: 'a' },
+      { kind: 'clips', vocabId: 'b' },
     ]);
-  });
-  it('skips languages without a voice and sends at most 100 per batch', async () => {
-    const q = fakeQueue();
-    const latin = vocabJobs([{ foreign_text: 'amare', native_text: 'lieben' }], { foreign_lang: 'la', native_lang: 'de' });
-    expect(latin.length).toBe(2);
-    expect(await enqueueSpeech(q, latin)).toBe(1);
-    const many = Array.from({ length: 150 }, (_, i) => ({ text: `word ${i}`, lang: 'fr' }));
-    await enqueueSpeech(q, many);
-    expect(q.batches.map((b) => b.length)).toEqual([1, 100, 50]);
-  });
-  it('covers every spoken text of a round and the MC distractors, with the play route normalisation', async () => {
-    const jobs = cardJobs([
-      { prompt: 'laufen; rennen', promptLang: 'de', answer: 'to run', answerLang: 'en', mc: ['to run', 'to walk', 'to jump (sth.)'] },
-      { prompt: 'der Hund', promptLang: 'de', answer: 'amare', answerLang: 'la' },
-    ]);
-    expect(jobs).toHaveLength(7);
-    const q = fakeQueue();
-    expect(await enqueueSpeech(q, jobs)).toBe(5);
-    expect(q.batches[0].map((m) => m.body)).toEqual([
-      { text: 'laufen, rennen', lang: 'de' },
-      { text: 'to run', lang: 'en' },
-      { text: 'to walk', lang: 'en' },
-      { text: 'to jump something', lang: 'en' },
-      { text: 'der Hund', lang: 'de' },
-    ]);
-    expect(distractorJobs({ toForeign: ['the cat'], toNative: ['die Katze'] }, list)).toEqual([
-      { text: 'the cat', lang: 'en' },
-      { text: 'die Katze', lang: 'de' },
-    ]);
+    await enqueueClips(q, Array.from({ length: 150 }, (_, i) => `w${i}`));
+    expect(q.batches.map((b) => b.length)).toEqual([2, 100, 50]);
     const r = fakeQueue();
-    await enqueueSpeech(r, [{ text: 'x y', lang: 'en' }], { retry: true });
-    expect(r.batches[0][0].body).toEqual({ text: 'x y', lang: 'en', retry: true });
+    await enqueueClips(r, ['x'], { retry: true });
+    expect(r.batches[0][0].body).toEqual({ kind: 'clips', vocabId: 'x', retry: true } satisfies ClipsJob);
   });
   it('is a no-op without a queue (previews, tests) and never throws', async () => {
-    expect(await enqueueSpeech(null, [{ text: 'x y', lang: 'en' }])).toBe(0);
-    expect(await enqueueSpeech(fakeQueue(true), [{ text: 'the dog', lang: 'en' }])).toBe(1);
+    expect(await enqueueClips(null, ['a'])).toBe(0);
+    expect(await enqueueClips(fakeQueue(true), ['a'])).toBe(0);
   });
 });
 
@@ -102,45 +63,68 @@ describe('consumer', () => {
       },
     };
   };
+  const clip = (vocabId: string, side: 'foreign' | 'native', lang: string, spoken: string | null, mc?: number): Clip => ({
+    ref: mc == null ? { vocabId, side } : { vocabId, side, mc },
+    listId: 'l',
+    lang,
+    spoken,
+    text: spoken ?? '?',
+  });
+  const words: Record<string, Clip[]> = {
+    dog: [clip('dog', 'foreign', 'en', 'the dog'), clip('dog', 'native', 'de', 'der Hund'), clip('dog', 'foreign', 'en', 'the cat', 0)],
+    boom: [clip('boom', 'foreign', 'en', 'boom'), clip('boom', 'native', 'de', 'Bumm')],
+    latin: [clip('latin', 'foreign', 'la', 'amare'), clip('latin', 'native', 'de', '')],
+    cow: [clip('cow', 'foreign', 'en', 'the cow')],
+    missing: [clip('missing', 'foreign', 'en', null)],
+  };
+  const clips = async (id: string) => words[id] ?? null;
 
-  it('generates missing clips under the play route key, skips existing ones, acks both', async () => {
+  it('generates the missing clips of a word (sides and distractors) under the play route key, skips existing ones', async () => {
     const s = store();
     const t = synth();
-    const key = await speechCacheKey('azure', voiceFor('en')!, 'the dog');
     s.m.set(await speechCacheKey('azure', voiceFor('de')!, 'der Hund'), new ArrayBuffer(1));
-    const a = msg({ text: 'the dog', lang: 'en' });
-    const b = msg({ text: 'der Hund', lang: 'de' });
-    expect(await consumeSpeech([a, b], { store: s, synth: t })).toEqual({ generated: 1, existing: 1, skipped: 0, retried: 0 });
-    expect(s.m.has(key)).toBe(true);
-    expect(t.calls).toEqual(['the dog']);
+    const a = msg({ kind: 'clips', vocabId: 'dog' });
+    const b = msg({ kind: 'clips', vocabId: 'latin' });
+    expect(await consumeClips([a, b], { store: s, synth: t, clips })).toEqual({ generated: 2, existing: 1, skipped: 0, retried: 0 });
+    expect(s.m.has(await speechCacheKey('azure', voiceFor('en')!, 'the dog'))).toBe(true);
+    expect(t.calls).toEqual(['the dog', 'the cat']);
     expect([a.acked, b.acked]).toEqual([true, true]);
   });
-  it('retries failures with backoff and drops invalid or unusable messages', async () => {
+  it('retries failures with backoff and drops invalid, old-format or unknown messages', async () => {
     const t = synth('boom');
-    const bad = msg({ text: 'boom', lang: 'en' }, 3);
+    const bad = msg({ kind: 'clips', vocabId: 'boom' }, 3);
     const junk = msg({ nope: 1 });
-    const latin = msg({ text: 'amare', lang: 'la' });
-    const stats = await consumeSpeech([bad, junk, latin], { store: store(), synth: t });
-    expect(stats).toEqual({ generated: 0, existing: 0, skipped: 2, retried: 1 });
+    const old = msg({ text: 'the dog', lang: 'en' });
+    const gone = msg({ kind: 'clips', vocabId: 'deleted' });
+    const missing = msg({ kind: 'clips', vocabId: 'missing' });
+    const stats = await consumeClips([bad, junk, old, gone, missing], { store: store(), synth: t, clips });
+    expect(stats).toEqual({ generated: 0, existing: 0, skipped: 3, retried: 1 });
     expect(bad.acked).toBe(false);
     expect(bad.retried).toEqual({ delaySeconds: 120 });
-    expect([junk.acked, latin.acked]).toEqual([true, true]);
+    expect([junk.acked, old.acked, gone.acked, missing.acked]).toEqual([true, true, true, true]);
+    expect(t.calls).toEqual(['boom']);
     // No Azure key (previews): nothing to do, nothing piles up.
-    const none = msg({ text: 'the dog', lang: 'en' });
-    await consumeSpeech([none], { store: store(), synth: null });
+    const none = msg({ kind: 'clips', vocabId: 'dog' });
+    await consumeClips([none], { store: store(), synth: null, clips });
     expect(none.acked).toBe(true);
   });
 
-  it('logs only the last failed delivery and closes re-queued failures that worked', async () => {
-    const failed: [string, number][] = [];
+  it('logs only the last failed delivery (with the word) and closes re-queued failures that worked', async () => {
+    const failed: [string, string, number][] = [];
     const made: string[] = [];
-    const deps = { store: store(), synth: synth('boom'), failed: async (j: SpeechJob, _e: unknown, n: number) => void failed.push([j.text, n]), made: async (j: SpeechJob) => void made.push(j.text) };
-    await consumeSpeech([msg({ text: 'boom', lang: 'en' }, QUEUE_MAX_RETRIES)], deps);
+    const deps = {
+      store: store(),
+      synth: synth('boom'),
+      clips,
+      failed: async (c: Clip, _e: unknown, n: number) => void failed.push([c.ref.vocabId, c.spoken!, n]),
+      made: async (c: Clip) => void made.push(c.spoken!),
+    };
+    await consumeClips([msg({ kind: 'clips', vocabId: 'boom' }, QUEUE_MAX_RETRIES)], deps);
     expect(failed).toEqual([]);
-    await consumeSpeech([msg({ text: 'boom', lang: 'en' }, QUEUE_MAX_RETRIES + 1)], deps);
-    expect(failed).toEqual([['boom', QUEUE_MAX_RETRIES + 1]]);
-    await consumeSpeech([msg({ text: 'the cat', lang: 'en', retry: true }), msg({ text: 'the cow', lang: 'en' })], deps);
-    expect(made).toEqual(['the cat']);
+    await consumeClips([msg({ kind: 'clips', vocabId: 'boom' }, QUEUE_MAX_RETRIES + 1)], deps);
+    expect(failed).toEqual([['boom', 'boom', QUEUE_MAX_RETRIES + 1]]);
+    await consumeClips([msg({ kind: 'clips', vocabId: 'cow', retry: true }), msg({ kind: 'clips', vocabId: 'dog' })], deps);
+    expect(made).toEqual(['the cow']);
   });
 
   it('distractor jobs: made per word, retried on failure, dropped without a generator', async () => {

@@ -17,7 +17,7 @@ import {
   stubRecognizer,
   type Synthesizer,
 } from '../src/lib/speech';
-import { audioUrl, hasPronunciation, TTS_VERSION, voiceFor, VOICES } from '../src/lib/voices';
+import { clipUrl, hasPronunciation, parseClipPath, voiceFor, VOICES } from '../src/lib/voices';
 import { downsample, encodeWav, pcmWavDuration, silentWav } from '../src/lib/wav';
 
 // Real responses (Azure germanywestcentral, 2026-12), shortened.
@@ -60,10 +60,13 @@ describe('voices', () => {
     expect(voiceFor('la')).toBeNull();
     for (const v of Object.values(VOICES)) expect(v.voice.startsWith(v.locale)).toBe(true);
   });
-  it('gives each clip one stable URL under /api/audio/ (cached by the service worker)', () => {
-    expect(audioUrl(' the  dog ', 'en')).toBe(`/api/audio/en/the%20dog?v=${TTS_VERSION}`);
-    expect(audioUrl('dog / hound', 'en')).toBe(`/api/audio/en/dog%20%2F%20hound?v=${TTS_VERSION}`);
-    expect(audioUrl('l’été', 'fr')).toBe(`/api/audio/fr/${encodeURIComponent('l’été')}?v=${TTS_VERSION}`);
+  it('gives each clip a URL by word and side, never with text (cached by the service worker)', () => {
+    expect(clipUrl({ vocabId: 'abc-1', side: 'foreign' }, 'h1')).toBe('/api/audio/abc-1/foreign?v=h1');
+    expect(clipUrl({ vocabId: 'abc-1', side: 'native', mc: 2 }, 'h2')).toBe('/api/audio/abc-1/native.2?v=h2');
+    expect(parseClipPath('/api/audio/abc-1/foreign')).toEqual({ vocabId: 'abc-1', side: 'foreign' });
+    expect(parseClipPath('/api/audio/abc-1/native.2')).toEqual({ vocabId: 'abc-1', side: 'native', mc: 2 });
+    for (const p of ['/api/audio/en/the%20dog', '/api/audio/abc', '/api/audio/abc/foreign/x', '/api/audio/a%20b/foreign', '/api/speech', '/api/audio/abc/foreign.x'])
+      expect(parseClipPath(p)).toBeNull();
   });
   it('knows where pronunciation assessment exists', () => {
     expect(hasPronunciation('en')).toBe(true);
@@ -278,12 +281,13 @@ describe('text to speech', () => {
   it('synthesizes once, then serves from the store', async () => {
     const store = memoryStore();
     const synth = countingSynth();
-    const a = await cachedSpeech(store, synth, ' the dog ', 'en');
+    const a = await cachedSpeech(store, synth, 'the dog', 'en');
     const b = await cachedSpeech(store, synth, 'the dog', 'en');
     expect([a.cached, b.cached]).toEqual([false, true]);
     expect(synth.calls).toEqual(['the dog']);
     expect(new TextDecoder().decode(b.audio)).toBe('the dog');
     await expect(cachedSpeech(store, synth, 'amo', 'la')).rejects.toBeInstanceOf(SpeechError);
+    await expect(cachedSpeech(store, synth, '', 'en')).rejects.toBeInstanceOf(SpeechError);
   });
   it('pre-generation skips existing clips and shares keys with the play route', async () => {
     const store = memoryStore();

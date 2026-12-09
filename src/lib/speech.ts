@@ -5,7 +5,7 @@ import { silentWav } from './wav';
 
 /** Azure AI Speech over REST: neural text-to-speech (cached in R2) and
  * short-audio recognition with pronunciation assessment. The key stays on
- * the server; the browser talks to /api/audio/… and /api/speech. Everything is
+ * the server; the browser talks to /api/audio/<vocabId>/<side> and /api/speech. Everything is
  * injectable so tests and local development run without Azure. */
 
 export class SpeechError extends Error {
@@ -45,7 +45,9 @@ export const SPEAK_RATE = '-20%';
 const SSML_VERSION = TTS_VERSION;
 
 /** What gets read: the card text, normalised for speech in `lang` (tts-text.ts).
- * Used for the cache key, so the queue (pre-generation) and the play route agree. */
+ * Computed when a word is written and stored in D1 (vocab.foreign_speech /
+ * native_speech, speech-texts.ts); the play route and the queue read the
+ * stored text, never text from a URL. */
 export const speakableText = (text: string, lang: string): string => ttsText(text, lang);
 
 /** DragonHD (and other HD) voices are multilingual and guess the language of
@@ -151,11 +153,19 @@ const sha256Hex = async (s: string) =>
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
 
-/** R2 key of a clip: synthesizer / voice / sha256(version, voice, rate, spoken
- * text). A changed voice, speaking rate, SSML or normalisation gives new keys,
- * so stale clips are never served. `text` is the spoken text (speakableText). */
-export const speechCacheKey = async (synthId: string, voice: Voice, text: string): Promise<string> =>
-  `tts/${synthId}/${voice.voice}/${await sha256Hex(`${SSML_VERSION}\n${voice.voice}\n${SPEAK_RATE}\n${text}`)}`;
+/** Hash of a clip: version, voice, speaking rate and spoken text. A changed
+ * voice, speaking rate, SSML or normalisation gives a new hash, so stale clips
+ * are never served. Part of the R2 key and (shortened) of the clip URL. */
+export const clipHash = (voice: Voice, spoken: string): Promise<string> =>
+  sha256Hex(`${SSML_VERSION}\n${voice.voice}\n${SPEAK_RATE}\n${spoken}`);
+
+/** The `v` of a clip URL (voices.ts#clipUrl): short, changes with the text. */
+export const clipVersion = async (voice: Voice, spoken: string): Promise<string> => (await clipHash(voice, spoken)).slice(0, 16);
+
+/** R2 key of a clip: synthesizer / voice / clipHash. `spoken` is the stored
+ * spoken text (speakableText). */
+export const speechCacheKey = async (synthId: string, voice: Voice, spoken: string): Promise<string> =>
+  `tts/${synthId}/${voice.voice}/${await clipHash(voice, spoken)}`;
 
 /** The part of R2Bucket the cache needs (a Map-backed fake in tests). */
 export interface AudioStore {
@@ -164,11 +174,11 @@ export interface AudioStore {
   put(key: string, value: ArrayBuffer, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
 }
 
-/** The clip for `text` in `lang`: from the store, else synthesized and stored. */
-export const cachedSpeech = async (store: AudioStore | null, synth: Synthesizer, text: string, lang: string) => {
+/** The clip of a stored spoken text in `lang`: from the store, else
+ * synthesized and stored. Same text and voice → same key (shared by words). */
+export const cachedSpeech = async (store: AudioStore | null, synth: Synthesizer, spoken: string, lang: string) => {
   const voice = voiceFor(lang);
   if (!voice) throw new SpeechError('Für diese Sprache gibt es keine Stimme.', 'nothing');
-  const spoken = speakableText(text, lang);
   if (!spoken) throw new SpeechError('Hier gibt es nichts vorzulesen.', 'nothing');
   const key = await speechCacheKey(synth.id, voice, spoken);
   const hit = await store?.get(key);
@@ -178,11 +188,10 @@ export const cachedSpeech = async (store: AudioStore | null, synth: Synthesizer,
   return { audio, cached: false };
 };
 
-/** Pre-generation (queue consumer): makes sure the clip exists, without
- * downloading it. Returns false when it was already there. */
-export const ensureSpeech = async (store: AudioStore, synth: Synthesizer, text: string, lang: string) => {
+/** Pre-generation (queue consumer): makes sure the clip of a stored spoken
+ * text exists, without downloading it. Returns false when it was already there. */
+export const ensureSpeech = async (store: AudioStore, synth: Synthesizer, spoken: string, lang: string) => {
   const voice = voiceFor(lang);
-  const spoken = speakableText(text, lang);
   if (!voice || !spoken) return false;
   const key = await speechCacheKey(synth.id, voice, spoken);
   if (await store.head(key)) return false;

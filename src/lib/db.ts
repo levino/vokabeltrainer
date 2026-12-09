@@ -8,7 +8,9 @@ import { DEFAULT_ROUND_SIZE, MAX_ROUND_SIZE, newWordBudget, NEW_WORDS_PER_ROUND,
 import { type ExamIntroInput, examIntros, finalRequired, parseKeys, planSettings, updateRequired } from './day-record';
 import { buildTodos, doneKey, sortTodos, TEST_WORDS, TODO_STYLES, type TodoExamInput, type TodoItem, type TodoLangInput } from './plan';
 import { voiceFor } from './voices';
-import { distractorJobs, enqueueSpeech, type JobQueue } from './tts-queue';
+import { enqueueClips, type JobQueue } from './tts-queue';
+import { answerRef, type CardAudio, distractorSpeech, speechText } from './speech-texts';
+import type { ClipRef } from './voices';
 import {
   ALGORITHM,
   berlinDayStart,
@@ -79,6 +81,9 @@ export interface Vocab {
   example: string | null;
   notes: string | null;
   position: number;
+  /** Spoken text of each side (speech-texts.ts; NULL only for rows not filled yet). */
+  foreign_speech?: string | null;
+  native_speech?: string | null;
 }
 /** A word with its tags (free text like "Seite 5", "Unit 1 · 8", "schwierig"). */
 export interface TaggedVocab extends Vocab {
@@ -563,16 +568,19 @@ export const addVocab = async (db: D1Database, list: List, items: VocabInput[]) 
       example: it.example?.trim() || null,
       notes: it.notes?.trim() || null,
       position: ++position,
+      foreign_speech: speechText(foreign, list.foreign_lang),
+      native_speech: speechText(native, list.native_lang),
     });
   }
   const stmt = db.prepare(
-    'INSERT INTO vocab (id, list_id, foreign_text, native_text, example, notes, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    `INSERT INTO vocab (id, list_id, foreign_text, native_text, example, notes, position, created_at, foreign_speech, native_speech)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   for (let i = 0; i < added.length; i += 50) {
     await db.batch(
       added
         .slice(i, i + 50)
-        .map((v) => stmt.bind(v.id, v.list_id, v.foreign_text, v.native_text, v.example, v.notes, v.position, t)),
+        .map((v) => stmt.bind(v.id, v.list_id, v.foreign_text, v.native_text, v.example, v.notes, v.position, t, v.foreign_speech, v.native_speech)),
     );
   }
   await batchChunks(db, added.flatMap((v) => tagStmts(db, v.id, addedTags.get(v.id)!)));
@@ -627,16 +635,21 @@ export const updateVocab = async (
   patch: Partial<VocabInput>,
 ) => {
   const v = await getVocabToModify(db, familyId, vocabId);
+  const list = (await db.prepare('SELECT foreign_lang, native_lang FROM lists WHERE id = ?').bind(v.list_id).first<Pick<List, 'foreign_lang' | 'native_lang'>>())!;
+  const foreign_text = patch.foreign?.trim() || v.foreign_text;
+  const native_text = patch.native?.trim() || v.native_text;
   const next = {
     ...v,
-    foreign_text: patch.foreign?.trim() || v.foreign_text,
-    native_text: patch.native?.trim() || v.native_text,
+    foreign_text,
+    native_text,
     example: patch.example === undefined ? v.example : patch.example?.trim() || null,
     notes: patch.notes === undefined ? v.notes : patch.notes?.trim() || null,
+    foreign_speech: speechText(foreign_text, list.foreign_lang),
+    native_speech: speechText(native_text, list.native_lang),
   };
   await db
-    .prepare('UPDATE vocab SET foreign_text = ?, native_text = ?, example = ?, notes = ? WHERE id = ?')
-    .bind(next.foreign_text, next.native_text, next.example, next.notes, v.id)
+    .prepare('UPDATE vocab SET foreign_text = ?, native_text = ?, example = ?, notes = ?, foreign_speech = ?, native_speech = ? WHERE id = ?')
+    .bind(next.foreign_text, next.native_text, next.example, next.notes, next.foreign_speech, next.native_speech, v.id)
     .run();
   if (patch.tags !== undefined) {
     // Replaces the word's tags.
@@ -812,6 +825,10 @@ export interface SessionCard {
   intro?: boolean;
   /** Multiple choice (distractors.ts): the options, the answer among them. */
   mc?: string[];
+  /** Where the spoken text of each option is stored (same order as mc; speech-texts.ts). */
+  mcRefs?: (ClipRef | null)[];
+  /** Clip URLs, added when the page is rendered (speech-texts.ts#withAudio), not stored. */
+  audio?: CardAudio;
   /** Asked as practice (a known word in a multiple-choice round, the words of a
    * finished written test): logged, does not touch the schedule. */
   practice?: boolean;
@@ -1163,6 +1180,15 @@ const distractorRows = async (db: D1Database, ids: string[]) =>
   );
 
 /** Stored distractors that fit the word as it is now (not pending, not made for an older text). */
+const parseJsonArray = (s: string): unknown[] => {
+  try {
+    const a = JSON.parse(s);
+    return Array.isArray(a) ? a : [];
+  } catch {
+    return [];
+  }
+};
+
 const validDistractors = (row: DistractorRow | undefined, v: { foreign_text: string; native_text: string }): DistractorSet | null => {
   if (!row || row.source === 'pending' || row.foreign_text !== v.foreign_text || row.native_text !== v.native_text) return null;
   const parse = (s: string) => {
@@ -1201,29 +1227,58 @@ const withMultipleChoice = async (db: D1Database, cards: SessionCard[], t: numbe
       [...listDistractors(word, sameList, side), ...listDistractors(word, pool, side)],
       seededRand(`${c.vocabId}|${c.direction}|${day}`),
     );
-    return options ? { ...c, mc: options } : c;
+    if (!options) return c;
+    // Where each option's spoken text is stored: the answer, a stored distractor
+    // (its index in to_foreign / to_native) or another word of the pool.
+    const refs = new Map<string, ClipRef>();
+    const put = (text: unknown, ref: ClipRef) => {
+      if (typeof text !== 'string') return;
+      const k = text.trim().replace(/\s+/g, ' ');
+      if (!refs.has(k)) refs.set(k, ref);
+    };
+    put(c.answer, answerRef(c));
+    if (valid) parseJsonArray(side === 'foreign' ? stored.get(c.vocabId)!.to_foreign : stored.get(c.vocabId)!.to_native).forEach((x, mc) => put(x, { vocabId: c.vocabId, side, mc }));
+    for (const w of [...sameList, ...pool]) put(side === 'foreign' ? w.foreign_text : w.native_text, { vocabId: w.vocab_id, side });
+    const mcRefs = options.map((o) => refs.get(o.trim().replace(/\s+/g, ' ')) ?? null);
+    if (mcRefs.includes(null)) console.error('mc: option without a stored spoken text', c.vocabId, JSON.stringify(options));
+    return { ...c, mc: options, mcRefs };
   });
   return { cards: out, missing: [...missing] };
 };
 
-/** Stores distractors for a word (made by Claude or given by the parents). */
-export const saveDistractors = (db: D1Database, v: { id: string; foreign_text: string; native_text: string }, set: Partial<DistractorSet>, source: 'claude' | 'parent', t = now()) =>
-  db
+/** Stores distractors for a word (made by Claude or given by the parents),
+ * with the spoken text of each (read aloud as options; speech-texts.ts). */
+export const saveDistractors = (
+  db: D1Database,
+  v: { id: string; foreign_text: string; native_text: string },
+  langs: Pick<List, 'foreign_lang' | 'native_lang'>,
+  set: Partial<DistractorSet>,
+  source: 'claude' | 'parent',
+  t = now(),
+) => {
+  const toForeign = JSON.stringify(cleanDistractors(set.toForeign, v.foreign_text));
+  const toNative = JSON.stringify(cleanDistractors(set.toNative, v.native_text));
+  return db
     .prepare(
-      `INSERT INTO vocab_distractors (vocab_id, foreign_text, native_text, to_foreign, to_native, source, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO vocab_distractors (vocab_id, foreign_text, native_text, to_foreign, to_native, source, updated_at, to_foreign_speech, to_native_speech)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(vocab_id) DO UPDATE SET foreign_text = excluded.foreign_text, native_text = excluded.native_text,
-         to_foreign = excluded.to_foreign, to_native = excluded.to_native, source = excluded.source, updated_at = excluded.updated_at`,
+         to_foreign = excluded.to_foreign, to_native = excluded.to_native, source = excluded.source, updated_at = excluded.updated_at,
+         to_foreign_speech = excluded.to_foreign_speech, to_native_speech = excluded.to_native_speech`,
     )
     .bind(
       v.id,
       v.foreign_text,
       v.native_text,
-      JSON.stringify(cleanDistractors(set.toForeign, v.foreign_text)),
-      JSON.stringify(cleanDistractors(set.toNative, v.native_text)),
+      toForeign,
+      toNative,
       source,
       t,
+      distractorSpeech(toForeign, langs.foreign_lang),
+      distractorSpeech(toNative, langs.native_lang),
     )
     .run();
+};
 
 /** Words that need distractors made: none stored, stale, or pending for over a day. Marks them pending. */
 export const markDistractorsNeeded = async (db: D1Database, ids: string[], t = now()) => {
@@ -1296,8 +1351,8 @@ export const makeDistractors = async (
     notes: v.notes,
     context,
   });
-  await saveDistractors(db, v, set, 'claude', t);
-  await enqueueSpeech(speechQueue, distractorJobs({ toForeign: cleanDistractors(set.toForeign, v.foreign_text), toNative: cleanDistractors(set.toNative, v.native_text) }, v));
+  await saveDistractors(db, v, v, set, 'claude', t);
+  await enqueueClips(speechQueue, [v.id]);
   return 'made';
 };
 

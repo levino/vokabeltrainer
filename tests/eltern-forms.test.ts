@@ -166,7 +166,9 @@ describe('parent forms: lists and words', () => {
 
     const one = ok(await run(p, { action: 'vocab.add', list: list.id, foreign: 'the dog', native: 'der Hund', example: 'The dog barks.', tags: 'Seite 5' }));
     expect(one.flash).toBe('„the dog = der Hund“ hinzugefügt.');
-    expect(jobs).toEqual(expect.arrayContaining([{ text: 'the dog', lang: 'en' }, { text: 'der Hund', lang: 'de' }]));
+    const dog = (await data.listVocab(db, list.id))[0];
+    expect(jobs).toEqual(expect.arrayContaining([{ kind: 'clips', vocabId: dog.id }]));
+    expect(dog).toMatchObject({ foreign_speech: 'the dog', native_speech: 'der Hund' });
     expect(jobs.filter((j) => (j as { kind?: string }).kind === 'distractors')).toHaveLength(1);
     expect(err(await run(p, { action: 'vocab.add', list: list.id, foreign: 'the cat', native: '' }))).toContain('deutsche Bedeutung');
 
@@ -194,7 +196,8 @@ describe('parent forms: lists and words', () => {
     expect(upd.redirect).toBe(`/eltern/verwalten/liste/${list.id}`);
     const after = (await data.listTaggedVocab(db, list.id)).find((w) => w.id === cat.id)!;
     expect(after).toMatchObject({ native_text: 'die Katze, der Kater', example: null, notes: 'Plural: cats', tags: ['Tiere', 'Seite 6'] });
-    expect(jobs).toEqual(expect.arrayContaining([{ text: 'die Katze, der Kater', lang: 'de' }, { kind: 'distractors', vocabId: cat.id }]));
+    expect(jobs).toEqual(expect.arrayContaining([{ kind: 'clips', vocabId: cat.id }, { kind: 'distractors', vocabId: cat.id }]));
+    expect((await data.listVocab(db, list.id)).find((w) => w.id === cat.id)!.native_speech).toBe('die Katze, der Kater');
 
     // Delete only with confirm=ja.
     expect(ok(await run(p, { action: 'vocab.delete', id: cat.id })).redirect).toBe(`/eltern/verwalten/wort/${cat.id}/loeschen`);

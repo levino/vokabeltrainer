@@ -10,7 +10,7 @@ import { planSettings } from '../day-record';
 import { NEW_WORDS_PER_ROUND } from '../packages';
 import { STYLE_LABEL } from '../plan';
 import { levelSummary } from '../srs';
-import { enqueueSpeech, type JobQueue } from '../tts-queue';
+import { enqueueClips, type JobQueue } from '../tts-queue';
 import { formatTtsFailure, listTtsFailures, markTtsFailuresResolved } from '../tts-failures';
 import {
   addVocabWithJobs,
@@ -798,7 +798,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     {
       title: 'Vorlese-Fehler (nur Admins)',
       description:
-        'Nur für App-Admins. Wörter, deren Azure-Vorlese-Clip nicht erzeugt oder abgespielt werden konnte (Queue, Abspiel-Route oder „Kein Ton verfügbar“ im Browser), je Sprache + gesprochenem Text mit Anzahl, erstem/letztem Auftreten, Fehler und Wort/Liste/Kind. action=list (Standard) zeigt sie; action=resolve markiert die angegebenen ids (oder alle gefilterten) als erledigt; action=retry stellt ihre Clips neu in die TTS-Queue (gelingt es, wird der Eintrag automatisch erledigt).',
+        'Nur für App-Admins. Wörter, deren Azure-Vorlese-Clip (gespeicherter Sprechtext) nicht erzeugt oder abgespielt werden konnte (Queue, Abspiel-Route oder „Kein Ton verfügbar“ im Browser), je Sprache + gesprochenem Text mit Anzahl, erstem/letztem Auftreten, Fehler und Wort/Liste/Kind. action=list (Standard) zeigt sie; action=resolve markiert die angegebenen ids (oder alle gefilterten) als erledigt; action=retry stellt die Clips ihrer Wörter neu in die TTS-Queue (gelingt es, wird der Eintrag automatisch erledigt).',
       inputSchema: {
         action: z.enum(['list', 'resolve', 'retry']).optional().describe('list (Standard), resolve oder retry'),
         ids: z.array(z.string()).optional().describe('Für resolve/retry: diese Einträge (sonst alle, die zu den Filtern passen)'),
@@ -829,8 +829,13 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       }
       if (action === 'retry') {
         if (!ctx.speechQueue) throw new UserError('Die TTS-Queue ist hier nicht verfügbar.');
-        const n = await enqueueSpeech(ctx.speechQueue, rows.map((r) => ({ text: r.spoken, lang: r.lang })), { retry: true });
-        return `${n} Clip${n === 1 ? '' : 's'} neu in die Queue gestellt; gelingt die Erzeugung, wird der Eintrag automatisch erledigt.`;
+        const withWord = rows.filter((r) => r.vocab_id);
+        const n = await enqueueClips(ctx.speechQueue, withWord.map((r) => r.vocab_id!), { retry: true });
+        const without = rows.length - withWord.length;
+        return (
+          `${n} Wort${n === 1 ? '' : 'e'} neu in die Queue gestellt (alle Clips des Worts); gelingt die Erzeugung, wird der Eintrag automatisch erledigt.` +
+          (without ? ` ${without} Eintr${without === 1 ? 'ag' : 'äge'} ohne Wort-ID (ältere Einträge) können nicht neu erzeugt werden.` : '')
+        );
       }
       if (!rows.length) return 'Keine Vorlese-Fehler (für diese Filter).';
       return [`${rows.length} Vorlese-Fehler, zuletzt aufgetretene zuerst:`, ...rows.map(formatTtsFailure)].join('\n');

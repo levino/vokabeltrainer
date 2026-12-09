@@ -38,8 +38,8 @@ export const playWithRetry = async (
 /** Client-side limit for failure reports: once per language + text, at most `max` per page. */
 export const reportGate = (max = 20) => {
   const seen = new Set<string>();
-  return (lang: string, text: string): boolean => {
-    const k = `${lang}\n${text}`;
+  return (key: string): boolean => {
+    const k = key;
     if (seen.has(k) || seen.size >= max) return false;
     seen.add(k);
     return true;

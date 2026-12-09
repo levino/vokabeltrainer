@@ -12,7 +12,7 @@ import {
 } from '../conj-db';
 import { conjKey, type FormWarning, tenseLabel, warningText } from '../conjugation';
 import * as data from '../db';
-import { enqueueSpeech, vocabJobs } from '../tts-queue';
+import { enqueueClips } from '../tts-queue';
 import type { RegisterTool, ToolContext } from './tools';
 import { audit } from '../audit';
 import type { ManageCtx } from '../manage';
@@ -72,7 +72,7 @@ export const registerConjTools = (tool: RegisterTool, { db, family, speechQueue 
       const created = results.filter((r) => r.status === 'added' && r.createdVerb).map((r) => r.verb);
       if (created.length) {
         const vocab = (await data.listVocab(db, l.id)).filter((v) => created.includes(v.foreign_text));
-        await enqueueSpeech(speechQueue, vocabJobs(vocab, l));
+        await enqueueClips(speechQueue, vocab.map((v) => v.id));
       }
       const added = results.flatMap((r) => (r.status === 'added' ? [r] : []));
       if (added.length)

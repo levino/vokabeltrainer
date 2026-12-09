@@ -1,15 +1,19 @@
 import type { APIRoute } from 'astro';
 import { db } from '../../lib/config';
 import { findKid, UserError } from '../../lib/db';
+import { clipForFamily } from '../../lib/speech-texts';
 import { logTtsFailure, rateLimiter } from '../../lib/tts-failures';
-import { MAX_SPEAK_CHARS, voiceFor } from '../../lib/voices';
+import { parseClipPath, sideParam } from '../../lib/voices';
 
 /** The browser could not play a clip even after its retries and showed
  * „Kein Ton verfügbar“ (src/scripts/audio.ts): logged in tts_failures
- * (src/lib/tts-failures.ts) for the app admin (MCP tts_failures). Behind the
- * login like every /api route; the kid must belong to the family. Rate
- * limited per family (per isolate) – the browser also reports each text only
- * once per page. */
+ * (src/lib/tts-failures.ts) for the app admin (MCP tts_failures).
+ * Body: { clip: "/api/audio/<vocabId>/<side>" (the clip URL, or null when the
+ * card had none), vocabId, kidId, attempts, error }. The spoken text and
+ * language are read from D1, never taken from the browser. Behind the login
+ * like every /api route; the kid must belong to the family and the word must
+ * be visible to it. Rate limited per family (per isolate) – the browser also
+ * reports each clip only once per page. */
 
 const allowReport = rateLimiter(30, 10 * 60_000);
 
@@ -17,8 +21,8 @@ const optId = (v: unknown) => (typeof v === 'string' && v.length > 0 && v.length
 
 export const POST: APIRoute = async ({ request, locals }) => {
   const b = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!b || typeof b.lang !== 'string' || typeof b.text !== 'string' || !voiceFor(b.lang) || !b.text.trim() || b.text.length > MAX_SPEAK_CHARS)
-    return new Response('Bad request', { status: 400 });
+  const ref = b && typeof b.clip === 'string' ? parseClipPath(new URL(b.clip, 'https://x').pathname) : null;
+  if (!b || (!ref && !optId(b.vocabId))) return new Response('Bad request', { status: 400 });
   const family = locals.family!;
   if (!allowReport(family.id)) return new Response('Too many requests', { status: 429 });
   let kidId: string | null = null;
@@ -30,15 +34,28 @@ export const POST: APIRoute = async ({ request, locals }) => {
       throw e;
     }
   }
+  const error = typeof b.error === 'string' ? b.error.slice(0, 300) : null;
+  const clip = ref ? await clipForFamily(db(), family.id, ref) : null;
+  if (!ref || !clip) {
+    // The page had no clip URL for this text (spoken text missing) – already logged when the page was made.
+    console.error('tts failure (client): no clip', optId(b.vocabId), ref ? sideParam(ref) : '', kidId ?? '', error ?? '');
+    return new Response(null, { status: 204 });
+  }
+  if (clip.spoken == null || !clip.spoken) {
+    console.error('tts failure (client): spoken text missing', ref.vocabId, sideParam(ref));
+    return new Response(null, { status: 204 });
+  }
   await logTtsFailure(db(), {
-    lang: b.lang,
-    text: b.text,
+    lang: clip.lang,
+    spoken: clip.spoken,
+    text: clip.text,
+    side: sideParam(ref),
     source: 'client',
-    error: typeof b.error === 'string' ? b.error.slice(0, 300) : null,
+    error,
     attempts: typeof b.attempts === 'number' && b.attempts > 0 ? Math.min(b.attempts, 20) : 1,
     kidId,
-    vocabId: optId(b.vocabId),
-    listId: optId(b.listId),
+    vocabId: ref.vocabId,
+    listId: clip.listId,
   });
   return new Response(null, { status: 204 });
 };

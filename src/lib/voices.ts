@@ -49,42 +49,48 @@ const PRONUNCIATION = new Set([
 ]);
 export const hasPronunciation = (lang: string): boolean => PRONUNCIATION.has(voiceFor(lang)?.locale ?? '');
 
-/** Spoken text is short: a word or a phrase (examples are not read). */
-export const MAX_SPEAK_CHARS = 200;
 
 /** Version of how clips are made (voice choice, SSML, normalisation). Part
- * of the R2 key (speech.ts) and of the clip URL: browsers and the service
- * worker keep clips forever (immutable), so a new version needs a new URL.
- * v3: standard neural voices, slower; exact decoding of the clip URL (before,
- * "What's the matter?" was read as "What's the matter 3F"). */
+ * of the R2 key and of the clip hash in the clip URL (speech.ts#clipHash).
+ * v3: standard neural voices, slower; "?" kept (before, "What's the
+ * matter?" was read as "What's the matter 3F"). */
 export const TTS_VERSION = 'v3';
 
-/** Prefix of the clip route (src/pages/api/audio/[lang]/[...text].ts). */
+/** Prefix of the clip route (src/pages/api/audio/[vocabId]/[side].ts). */
 export const AUDIO_PREFIX = '/api/audio/';
 
-/** The text as it goes into the clip URL (and comes out of audioText). */
-const urlText = (text: string) => text.normalize('NFC').replace(/\s+/g, ' ').trim();
+/** Which stored spoken text of a word a clip reads (vocab.foreign_speech /
+ * native_speech, or entry `mc` of vocab_distractors.to_foreign_speech /
+ * to_native_speech: a multiple-choice option in that language). */
+export interface ClipRef {
+  vocabId: string;
+  side: 'foreign' | 'native';
+  mc?: number;
+}
 
-/** URL of the read-aloud clip (served by src/pages/api/audio/[lang]/[...text].ts).
- * The text is one path segment, encoded with encodeURIComponent ("?" → %3F,
- * "/" → %2F); read it back with audioText, not with Astro's params. */
-export const audioUrl = (text: string, lang: string): string =>
-  `${AUDIO_PREFIX}${encodeURIComponent(lang)}/${encodeURIComponent(urlText(text))}?v=${TTS_VERSION}`;
+/** "foreign", "native", "foreign.2" (distractor 2 in the foreign language). */
+export const sideParam = (r: Pick<ClipRef, 'side' | 'mc'>): string => (r.mc == null ? r.side : `${r.side}.${r.mc}`);
 
-/** Language and text of a clip URL's path (the raw, still encoded
- * `url.pathname`). Astro's route params are decoded with decodeURI, which
- * leaves reserved characters encoded (%3F, %23, %26, %2F, %2B, %24, %2C, %3A,
- * %3B, %3D, %40) and decodes repeatedly, so a "?" arrived as "%3F" and the
- * normaliser turned it into "3F". null when the path is not a clip URL or
- * its encoding is broken. */
-export const audioText = (pathname: string): { lang: string; text: string } | null => {
+export const parseSide = (s: string): Pick<ClipRef, 'side' | 'mc'> | null => {
+  const m = /^(foreign|native)(?:\.(\d{1,2}))?$/.exec(s);
+  if (!m) return null;
+  return m[2] == null ? { side: m[1] as ClipRef['side'] } : { side: m[1] as ClipRef['side'], mc: Number(m[2]) };
+};
+
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** URL of a clip: /api/audio/<vocabId>/<side>?v=<hash>. No text in the URL:
+ * the route reads the spoken text from D1. `hash` (speech.ts#clipHash, made
+ * from voice, version and spoken text) changes with the text, so a browser or
+ * the service worker never plays an old clip after a word was corrected. */
+export const clipUrl = (r: ClipRef, hash: string): string =>
+  `${AUDIO_PREFIX}${encodeURIComponent(r.vocabId)}/${sideParam(r)}?v=${encodeURIComponent(hash)}`;
+
+/** The word and side of a clip path (null if it is none). */
+export const parseClipPath = (pathname: string): ClipRef | null => {
   if (!pathname.startsWith(AUDIO_PREFIX)) return null;
-  const rest = pathname.slice(AUDIO_PREFIX.length);
-  const slash = rest.indexOf('/');
-  if (slash <= 0) return null;
-  try {
-    return { lang: decodeURIComponent(rest.slice(0, slash)), text: decodeURIComponent(rest.slice(slash + 1)) };
-  } catch {
-    return null;
-  }
+  const [id, side, ...rest] = pathname.slice(AUDIO_PREFIX.length).split('/');
+  const s = side == null ? null : parseSide(side);
+  if (rest.length || !id || !ID.test(id) || !s) return null;
+  return { vocabId: id, ...s };
 };

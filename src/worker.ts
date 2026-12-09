@@ -5,8 +5,10 @@ import { mcpHandler } from './lib/mcp/handler';
 import { providerOptions } from './lib/mcp/provider';
 import { claudeDistractors } from './lib/distractors';
 import { closeDays, makeDistractors } from './lib/db';
+import { clipsOfWord, fillMissingSpeechTexts, fillSpeechTexts } from './lib/speech-texts';
 import { localHour } from './lib/gamification/store';
-import { consumeDistractors, consumeSpeech, isDistractorJob, type JobQueue } from './lib/tts-queue';
+import { consumeClips, consumeDistractors, isDistractorJob, type JobQueue } from './lib/tts-queue';
+import { sideParam } from './lib/voices';
 import { failureDetail, logTtsFailure, resolveTtsFailure } from './lib/tts-failures';
 
 const providers = new Map<string, OAuthProvider>();
@@ -21,16 +23,32 @@ export default {
     }
     return provider.fetch(request, env, ctx);
   },
-  /** Consumer of vokabeltrainer-tts: pre-generates read-aloud clips into R2. */
+  /** Consumer of vokabeltrainer-tts: pre-generates read-aloud clips into R2
+   * (filling a word's spoken texts first if they are missing – the backfill). */
   async queue(batch, env) {
     const speech = batch.messages.filter((m) => !isDistractorJob(m.body));
     const distractors = batch.messages.filter((m) => isDistractorJob(m.body));
     const synth = backgroundSynthesizer(env as unknown as SpeechVars);
-    const stats = await consumeSpeech(speech, {
+    const stats = await consumeClips(speech, {
       store: env.AUDIO,
       synth,
-      failed: (job, e) => logTtsFailure(env.DB, { lang: job.lang, text: job.text, source: 'queue', synthId: synth?.id, ...failureDetail(e) }),
-      made: (job) => resolveTtsFailure(env.DB, job.lang, job.text),
+      clips: async (vocabId) => {
+        await fillSpeechTexts(env.DB, { vocabIds: [vocabId], missingOnly: true });
+        return clipsOfWord(env.DB, vocabId);
+      },
+      failed: (c, e) =>
+        logTtsFailure(env.DB, {
+          lang: c.lang,
+          spoken: c.spoken ?? '',
+          text: c.text,
+          side: sideParam(c.ref),
+          vocabId: c.ref.vocabId,
+          listId: c.listId,
+          source: 'queue',
+          synthId: synth?.id,
+          ...failureDetail(e),
+        }),
+      made: (c) => resolveTtsFailure(env.DB, c.lang, c.spoken ?? ''),
     });
     const ttsQueue = (env as unknown as { TTS_QUEUE?: JobQueue }).TTS_QUEUE ?? null;
     // Multiple-choice distractors (src/lib/distractors.ts), made by Claude.
@@ -43,6 +61,8 @@ export default {
    * 03:00 in Germany (CET or CEST) closes the previous day of every kid – its
    * record of required and done to-dos is fixed from then on (db.ts#closeDays). */
   async scheduled(controller, env, ctx) {
+    // Every run: spoken texts not filled yet (rows from before migration 0026), see speech-texts.ts.
+    ctx.waitUntil(fillMissingSpeechTexts(env.DB).then((n) => n && console.log('spoken texts filled', n)));
     if (localHour(controller.scheduledTime) !== 3) return;
     ctx.waitUntil(closeDays(env.DB, controller.scheduledTime).then((n) => console.log('days closed', n)));
   },

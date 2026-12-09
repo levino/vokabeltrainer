@@ -1,19 +1,24 @@
 import { newId } from './crypto';
-import { SpeechError, speakableText, speechCacheKey } from './speech';
+import { SpeechError, speechCacheKey } from './speech';
 import { baseLang, voiceFor } from './voices';
 
 /** Log of read-aloud clips that failed (table tts_failures, migration 0022):
  * Azure errors in the queue consumer and the play route after their retries,
  * and "Kein Ton verfügbar" reported by the browser. One row per language +
- * spoken text; repeats raise `count`. The app admin reads it with the MCP
+ * spoken text (as stored in D1, speech-texts.ts), with the word and side
+ * (vocab_id, side) of the latest failure; repeats raise `count`. The app admin reads it with the MCP
  * tool tts_failures and can re-queue the clips from there. */
 
 export type TtsFailureSource = 'queue' | 'endpoint' | 'client';
 
 export interface TtsFailureInput {
   lang: string;
-  /** The text as requested (card text). */
-  text: string;
+  /** The stored spoken text (speech-texts.ts) – what Azure was asked to read. */
+  spoken: string;
+  /** The card text it was made from (for the admin; default: spoken). */
+  text?: string | null;
+  /** Side of the word: foreign, native, foreign.2 (distractor) … (voices.ts#sideParam). */
+  side?: string | null;
   source: TtsFailureSource;
   error?: string | null;
   status?: number | null;
@@ -38,6 +43,7 @@ export interface TtsFailureRow {
   kid_id: string | null;
   list_id: string | null;
   vocab_id: string | null;
+  side: string | null;
   count: number;
   first_at: number;
   last_at: number;
@@ -49,25 +55,26 @@ const clip = (s: string | null | undefined, max: number) => (s == null ? null : 
 /** Records a failure (upsert per language + spoken text; reopens a resolved row). Never throws. */
 export const logTtsFailure = async (db: D1Database | null | undefined, f: TtsFailureInput, t = Date.now()): Promise<boolean> => {
   const voice = voiceFor(f.lang);
-  const spoken = speakableText(f.text, f.lang);
-  console.error('tts failure', f.source, f.lang, JSON.stringify(f.text), f.status ?? '', f.error ?? '', `attempts ${f.attempts ?? 1}`);
+  const spoken = f.spoken;
+  console.error('tts failure', f.source, f.lang, JSON.stringify(spoken), f.vocabId ?? '', f.side ?? '', f.status ?? '', f.error ?? '', `attempts ${f.attempts ?? 1}`);
   if (!db || !voice || !spoken) return false;
   try {
     const key = await speechCacheKey(f.synthId ?? 'azure', voice, spoken);
     await db
       .prepare(
-        `INSERT INTO tts_failures (id, lang, spoken, text, cache_key, source, error, status, attempts, kid_id, list_id, vocab_id, count, first_at, last_at, resolved_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?13, NULL)
+        `INSERT INTO tts_failures (id, lang, spoken, text, cache_key, source, error, status, attempts, kid_id, list_id, vocab_id, side, count, first_at, last_at, resolved_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?14, 1, ?13, ?13, NULL)
          ON CONFLICT(lang, spoken) DO UPDATE SET text = excluded.text, cache_key = excluded.cache_key, source = excluded.source,
            error = excluded.error, status = excluded.status, attempts = excluded.attempts,
            kid_id = COALESCE(excluded.kid_id, kid_id), list_id = COALESCE(excluded.list_id, list_id), vocab_id = COALESCE(excluded.vocab_id, vocab_id),
+           side = CASE WHEN excluded.vocab_id IS NULL THEN side ELSE excluded.side END,
            count = count + 1, last_at = excluded.last_at, resolved_at = NULL`,
       )
       .bind(
         newId(),
         baseLang(f.lang),
         spoken,
-        clip(f.text, 300),
+        clip(f.text ?? spoken, 300),
         key,
         f.source,
         clip(f.error, 500),
@@ -77,6 +84,7 @@ export const logTtsFailure = async (db: D1Database | null | undefined, f: TtsFai
         clip(f.listId, 64),
         clip(f.vocabId, 64),
         t,
+        clip(f.side, 16),
       )
       .run();
     return true;
@@ -93,8 +101,7 @@ export const failureDetail = (e: unknown): Pick<TtsFailureInput, 'error' | 'stat
     : { error: e instanceof Error ? `${e.name}: ${e.message}` : String(e), status: null, attempts: 1 };
 
 /** A re-queued clip was made: closes its open row. */
-export const resolveTtsFailure = async (db: D1Database | null | undefined, lang: string, text: string, t = Date.now()) => {
-  const spoken = speakableText(text, lang);
+export const resolveTtsFailure = async (db: D1Database | null | undefined, lang: string, spoken: string, t = Date.now()) => {
   if (!db || !spoken) return;
   try {
     await db.prepare('UPDATE tts_failures SET resolved_at = ? WHERE lang = ? AND spoken = ? AND resolved_at IS NULL').bind(t, baseLang(lang), spoken).run();
@@ -163,5 +170,5 @@ const fmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'short', timeStyle: 's
 export const formatTtsFailure = (r: TtsFailureRow): string =>
   `- ${r.id} · ${r.lang} · „${r.text}“${r.spoken !== r.text ? ` (gesprochen: „${r.spoken}“)` : ''} · ${r.count}× (zuerst ${fmt.format(r.first_at)}, zuletzt ${fmt.format(r.last_at)})` +
   ` · ${r.source}${r.status ? ` ${r.status}` : ''}${r.error ? `: ${r.error}` : ''} · ${r.attempts} Versuch${r.attempts === 1 ? '' : 'e'}` +
-  `${r.vocab_id ? ` · Wort ${r.vocab_id}` : ''}${r.list_id ? ` · Liste ${r.list_id}` : ''}${r.kid_id ? ` · Kind ${r.kid_id}` : ''}` +
+  `${r.vocab_id ? ` · Wort ${r.vocab_id}${r.side ? ` (${r.side})` : ''}` : ''}${r.list_id ? ` · Liste ${r.list_id}` : ''}${r.kid_id ? ` · Kind ${r.kid_id}` : ''}` +
   `${r.resolved_at ? ` · erledigt ${fmt.format(r.resolved_at)}` : ''}`;
