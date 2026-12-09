@@ -1,0 +1,129 @@
+---
+import type { Kid } from '../../../../../lib/db';
+import Layout from '../../../../../layouts/Layout.astro';
+import { db } from '../../../../../lib/config';
+import { findKid, languageName, UserError } from '../../../../../lib/db';
+import { berlinDate, countdown, daysBetween } from '../../../../../lib/exam';
+import { examForPractice, examPractices, nextPracticeWords, practiceChunks, summaryText } from '../../../../../lib/exam-practice';
+
+// „Für den Test üben“ (src/lib/exam-practice.ts): the loop Übung → Test → Übung … for one test.
+// ?ergebnis=<id>: the result of the training test just done.
+const family = Astro.locals.family!;
+let kid: Kid;
+try {
+  kid = await findKid(db(), family.id, Astro.params.kid!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect('/');
+  throw e;
+}
+let data: Awaited<ReturnType<typeof examForPractice>>;
+try {
+  data = await examForPractice(db(), kid, Astro.params.id!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect(`/k/${kid.id}`);
+  throw e;
+}
+const { exam, words } = data;
+const history = await examPractices(db(), kid.id, exam.id);
+const latest = history[0] ?? null;
+const shown = Astro.url.searchParams.get('ergebnis') ? (history.find((p) => p.id === Astro.url.searchParams.get('ergebnis')) ?? null) : null;
+const daysLeft = daysBetween(berlinDate(Date.now()), exam.date);
+const again = nextPracticeWords(words.map((w) => w.vocabId), latest);
+const parts = practiceChunks(words.filter((w) => again.includes(w.vocabId))).length;
+const byId = new Map(words.map((w) => [w.vocabId, w]));
+const langs = [...new Set(words.map((w) => w.lang))].map(languageName).join(', ');
+const home = `/k/${kid.id}/testtraining/${exam.id}`;
+const learn = (all: boolean) => `/k/${kid.id}/lernen?${new URLSearchParams({ training: exam.id, teil: '1', ...(all ? { alle: '1' } : {}) })}`;
+const missed = shown ? shown.results.filter((r) => r.verdict !== 'exact') : [];
+const wordsText = (n: number) => (n === 1 ? '1 Wort' : `${n} Wörter`);
+const when = (t: number) => new Date(t).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', hour: '2-digit', minute: '2-digit' });
+---
+<Layout title={`Für den Test üben: ${exam.name}`} back={{ href: `/k/${kid.id}`, label: kid.name }}>
+  <main style={`--c:${kid.color}`} class="training">
+    <div class="card head">
+      <div class="row spread">
+        <strong class="big">🎯 Für den Test üben</strong>
+        <span class="pill">{exam.name}</span>
+      </div>
+      <div class="small muted">{daysLeft >= 0 ? countdown(exam.date, daysLeft) : 'Der Test war schon.'} · {wordsText(words.length)} · Deutsch → {langs}</div>
+      <p class="small muted">Erst üben (aus vier wählen), dann den Test hier eintippen – so oft du willst. Das zählt nicht für „Heute zu tun“.</p>
+      {latest && <p class="small"><strong>{summaryText({ count: history.length, last: { ...latest, at: latest.created_at } })}</strong></p>}
+    </div>
+
+    {shown && (
+      <div class="card result" id="ergebnis">
+        <p class="score">{shown.correct === shown.total ? '🏆' : shown.correct >= shown.total * 0.8 ? '💪' : '📝'} {shown.correct} von {shown.total} richtig</p>
+        {shown.close > 0 && <p class="small muted center">Dazu {shown.close} fast richtig (kleiner Fehler) – die üben wir auch nochmal.</p>}
+        {missed.length === 0 ? (
+          <p class="big center">Alles richtig – super! 🎉</p>
+        ) : (
+          <ul class="missed">
+            {missed.map((r) => {
+              const w = byId.get(r.vocabId);
+              return (
+                <li class={r.verdict}>
+                  <span class="de">{w?.prompt ?? '?'}</span>
+                  <span class="given">{r.given ? <s>{r.given}</s> : <em>leer</em>}</span>
+                  <span class="right">{w?.expected ?? '?'}</span>
+                  {r.note && <span class="note small muted">{r.note}</span>}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    )}
+
+    <div class="actions">
+      {!latest ? (
+        <>
+          <a class="btn btn-big go" href={learn(true)}>🧩 Üben: alle {wordsText(words.length)}{parts > 1 && ` (${parts} Teile)`} ▶</a>
+          <a class="btn btn-big btn-ghost" href={`${home}/test`}>✏️ Gleich den Test machen</a>
+        </>
+      ) : again.length > 0 ? (
+        <>
+          <a class="btn btn-big go" href={learn(false)}>🧩 Falsche Wörter üben ({wordsText(again.length)}) ▶</a>
+          <a class="btn btn-big btn-ghost" href={`${home}/test`}>✏️ Test nochmal</a>
+          <a class="btn btn-ghost" href={learn(true)}>Alle Wörter üben</a>
+        </>
+      ) : (
+        <>
+          <a class="btn btn-big go" href={`${home}/test`}>✏️ Test nochmal</a>
+          <a class="btn btn-big btn-ghost" href={learn(true)}>🧩 Alle Wörter üben</a>
+        </>
+      )}
+    </div>
+
+    {history.length > 1 && (
+      <details class="card history">
+        <summary class="small muted">Bisherige Trainings-Tests</summary>
+        <ul>
+          {history.map((p) => (
+            <li><span class="muted">{when(p.created_at)}</span> · <strong>{p.correct}/{p.total}</strong>{p.close > 0 && ` (+${p.close} fast)`}</li>
+          ))}
+        </ul>
+      </details>
+    )}
+  </main>
+</Layout>
+<style>
+  .training { display: grid; gap: 1rem; }
+  .head { border: 3px solid #fb923c; background: #fff7ed; display: grid; gap: 0.4rem; }
+  .head p { margin: 0; }
+  .big { font-size: 1.35rem; font-weight: 650; }
+  .center { text-align: center; }
+  .result { display: grid; gap: 0.6rem; border: 3px solid var(--c); }
+  .score { font-size: 2rem; font-weight: 800; text-align: center; margin: 0; }
+  .missed { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+  .missed li { display: grid; grid-template-columns: 1fr 1fr; gap: 0.1rem 0.8rem; padding: 0.6rem 0.8rem; border-radius: 14px; background: #fef2f2; border: 2px solid #fecaca; font-size: 1.15rem; }
+  .missed li.close { background: #fffbeb; border-color: #fde68a; }
+  .missed .de { font-weight: 700; }
+  .missed .given { color: var(--muted); text-align: right; overflow-wrap: anywhere; }
+  .missed .right { grid-column: 1 / -1; font-weight: 800; color: #166534; overflow-wrap: anywhere; }
+  .missed .right::before { content: '✓ '; }
+  .missed .note { grid-column: 1 / -1; }
+  .actions { display: grid; gap: 0.7rem; }
+  .actions .btn { text-align: center; text-decoration: none; }
+  .go { background: var(--c); color: #fff; }
+  .history ul { margin: 0.5rem 0 0; padding-left: 1.2rem; }
+</style>

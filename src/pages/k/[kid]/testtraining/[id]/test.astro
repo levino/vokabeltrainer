@@ -1,0 +1,119 @@
+---
+import type { Kid } from '../../../../../lib/db';
+import Layout from '../../../../../layouts/Layout.astro';
+import { db } from '../../../../../lib/config';
+import { findKid, languageName, UserError } from '../../../../../lib/db';
+import { examForPractice, gradeTyped, saveExamPractice, shuffled } from '../../../../../lib/exam-practice';
+
+// The typed training test of „Für den Test üben“: all words of the test in random order,
+// Deutsch given, the foreign word typed. POST: checked with match.ts, stored (exam_practice,
+// nothing else), then the result on the training page.
+const family = Astro.locals.family!;
+let kid: Kid;
+try {
+  kid = await findKid(db(), family.id, Astro.params.kid!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect('/');
+  throw e;
+}
+let data: Awaited<ReturnType<typeof examForPractice>>;
+try {
+  data = await examForPractice(db(), kid, Astro.params.id!);
+} catch (e) {
+  if (e instanceof UserError) return Astro.redirect(`/k/${kid.id}`);
+  throw e;
+}
+const { exam, words } = data;
+const home = `/k/${kid.id}/testtraining/${exam.id}`;
+if (!words.length) return Astro.redirect(home);
+
+if (Astro.request.method === 'POST') {
+  const form = await Astro.request.formData();
+  const answers = new Map<string, string>();
+  for (const w of words) {
+    const v = form.get(`a:${w.vocabId}`);
+    if (typeof v === 'string') answers.set(w.vocabId, v);
+  }
+  if (!answers.size) return Astro.redirect(`${home}/test`, 303);
+  const saved = await saveExamPractice(db(), kid, exam, gradeTyped(words, answers));
+  return Astro.redirect(`${home}?ergebnis=${saved.id}#ergebnis`, 303);
+}
+
+const order = shuffled(words);
+const langName = [...new Set(words.map((w) => w.lang))].map(languageName).join(' / ');
+---
+<Layout title={`Test: ${exam.name}`} back={{ href: home, label: 'Für den Test üben' }}>
+  <main style={`--c:${kid.color}`}>
+    <div class="card head">
+      <strong class="big">✏️ Test: {exam.name}</strong>
+      <p class="small muted">{words.length} Wörter · Schreib das Wort auf {langName} – mit Artikel, wo einer dazugehört. Bei mehreren Formen (mit Komma) alle.</p>
+    </div>
+    <form method="post" id="training-test" class="sheet" autocomplete="off" data-astro-reload>
+      <ol>
+        {order.map((w, i) => (
+          <li>
+            <label for={`a${i}`} class="de">{w.prompt}</label>
+            <input
+              id={`a${i}`}
+              name={`a:${w.vocabId}`}
+              type="text"
+              lang={w.lang}
+              autocomplete="off"
+              autocapitalize="off"
+              autocorrect="off"
+              spellcheck="false"
+              enterkeyhint={i === order.length - 1 ? 'done' : 'next'}
+            />
+          </li>
+        ))}
+      </ol>
+      <p id="empty-hint" class="notice" hidden></p>
+      <button type="submit" class="btn-big go" id="submit">Abgeben ✅</button>
+    </form>
+  </main>
+  <script>
+    import { onPage } from '../../../../../scripts/page';
+    onPage('#training-test', () => {
+      const form = document.getElementById('training-test') as HTMLFormElement;
+      const inputs = [...form.querySelectorAll<HTMLInputElement>('input[type="text"]')];
+      const hint = document.getElementById('empty-hint')!;
+      const submit = document.getElementById('submit') as HTMLButtonElement;
+      let confirmed = false;
+      // Enter jumps to the next word (the last one leaves the keyboard), never submits early.
+      inputs.forEach((inp, i) => {
+        inp.addEventListener('keydown', (e) => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          const next = inputs[i + 1];
+          if (next) next.focus();
+          else inp.blur();
+        });
+      });
+      form.addEventListener('submit', (e) => {
+        const empty = inputs.filter((x) => !x.value.trim()).length;
+        if (empty && !confirmed) {
+          e.preventDefault();
+          confirmed = true;
+          hint.textContent = `Noch ${empty === 1 ? '1 Wort' : `${empty} Wörter`} leer. Tippe nochmal auf „Abgeben“, wenn du fertig bist.`;
+          hint.hidden = false;
+          inputs.find((x) => !x.value.trim())?.focus();
+          return;
+        }
+        submit.disabled = true;
+        submit.textContent = 'Wird geprüft …';
+      });
+    });
+  </script>
+</Layout>
+<style>
+  .head { border: 3px solid #fb923c; background: #fff7ed; display: grid; gap: 0.4rem; margin-bottom: 1rem; }
+  .head p { margin: 0; }
+  .big { font-size: 1.35rem; font-weight: 650; }
+  .sheet { display: grid; gap: 1rem; }
+  .sheet ol { margin: 0; padding-left: 2.2rem; display: grid; gap: 0.7rem; }
+  .sheet li { padding-left: 0.3rem; }
+  .sheet li::marker { font-weight: 700; color: var(--muted); }
+  .de { display: block; font-size: 1.2rem; font-weight: 700; margin-bottom: 0.25rem; overflow-wrap: anywhere; }
+  .sheet input { width: 100%; font-size: 1.25rem; min-height: 52px; }
+  .go { background: var(--c); color: #fff; width: 100%; }
+</style>

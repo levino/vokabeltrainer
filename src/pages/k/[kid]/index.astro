@@ -10,6 +10,7 @@ import { countdown, EXAM_FOCUS_DAYS } from '../../../lib/exam';
 import { PACKAGE_SIZES } from '../../../lib/packages';
 import { STYLE_ICON, STYLE_PARAM } from '../../../lib/plan';
 import { levelSummary } from '../../../lib/srs';
+import { practiceSummaries, summaryText } from '../../../lib/exam-practice';
 
 const family = Astro.locals.family!;
 let kid: Kid;
@@ -20,12 +21,14 @@ try {
   throw e;
 }
 const oral = !!speechFor(Astro.url).recognize;
-const [progress, todos, streak, verbLangs] = await Promise.all([
+const [progress, todos, streak, verbLangs, training] = await Promise.all([
   kidProgress(db(), kid),
   kidTodos(db(), kid, undefined, { oral }),
   kidStreak(db(), kid, { oral }),
   // Verben üben (experimentell): only a small link at the bottom, once verbs exist.
   conjugationEnabled() ? conjLanguages(db(), kid.id) : Promise.resolve([] as string[]),
+  // „Für diesen Test üben“: how often the kid did a training test per test (exam-practice.ts).
+  practiceSummaries(db(), kid.id),
 ]);
 const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 const learn = (params: Record<string, string | number | undefined>) =>
@@ -98,6 +101,8 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
         </div>
         <p class="feedback">{r.message}</p>
         <p class="small muted mixinfo">{daysLeft <= EXAM_FOCUS_DAYS ? 'Die Testwörter kommen in deinen Aufgaben von „Heute zu tun“ besonders oft dran.' : 'Die Testwörter lernst du nach und nach in deinen Aufgaben von „Heute zu tun“.'}</p>
+        <a class="btn train-btn" href={`/k/${kid.id}/testtraining/${exam.id}`} data-train={exam.id}>🎯 Für diesen Test üben ▶</a>
+        {training.get(exam.id) && <p class="small muted train-info">{summaryText(training.get(exam.id)!)}</p>}
       </div>
     ))}
 
@@ -194,6 +199,8 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
   .exam { border: 3px solid #fb923c; background: #fff7ed; margin: 1rem 0; display: grid; gap: 0.6rem; }
   .exambar { height: 16px; }
   .feedback { margin: 0; font-size: 1.15rem; }
+  .train-btn { background: #ea580c; color: #fff; text-align: center; text-decoration: none; font-size: 1.15rem; font-weight: 700; min-height: 52px; display: flex; align-items: center; justify-content: center; }
+  .train-info { margin: 0; }
   .todo-btn.off { opacity: 0.6; filter: grayscale(0.6); cursor: not-allowed; }
   .blocked { flex-basis: 100%; font-weight: 600; }
   .optional .todo-btn { opacity: 0.85; }

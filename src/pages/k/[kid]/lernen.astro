@@ -9,6 +9,7 @@ import { doneKey } from '../../../lib/plan';
 import { cardJobs, enqueueDistractors, enqueueSpeech } from '../../../lib/tts-queue';
 import { berlinDate, daysBetween } from '../../../lib/exam';
 import { PACKAGE_SIZES, parsePackageSize, ROUND_TIME_MS } from '../../../lib/packages';
+import { examForPractice, examPractices, nextPracticeWords, practiceChunks } from '../../../lib/exam-practice';
 
 const family = Astro.locals.family!;
 let kid: Kid;
@@ -32,12 +33,32 @@ const oralReady = !!speech.recognize;
 const testId = q.get('test');
 const practice = testId ? await testWrongWords(db(), kid, testId).catch(() => null) : null;
 if (testId && !practice?.words.length) return Astro.redirect(`/k/${kid.id}`);
-const style: 'mc' | 'oral' | null = practice ? 'mc' : modus === 'mc' ? 'mc' : modus === 'muendlich' ? 'oral' : null;
+// ?training=<exam id>&teil=<n>[&alle=1]: „Für den Test üben“ (exam-practice.ts) – multiple choice of
+// round n of the test's words (all before the first training test or with alle=1, else the words
+// wrong or „fast richtig“ in the latest one). Nothing is sent: no FSRS, no plan, no round.
+const trainingId = q.get('training');
+let training: { examId: string; examName: string; part: number; parts: number; words: string[]; lang: string; all: boolean } | null = null;
+if (trainingId) {
+  const t = await examForPractice(db(), kid, trainingId).catch((e) => {
+    if (e instanceof UserError) return null;
+    throw e;
+  });
+  if (!t) return Astro.redirect(`/k/${kid.id}`);
+  const all = q.get('alle') === '1';
+  const [latest] = await examPractices(db(), kid.id, t.exam.id, 1);
+  const want = new Set(nextPracticeWords(t.words.map((w) => w.vocabId), latest ?? null, all));
+  const chunks = practiceChunks(t.words.filter((w) => want.has(w.vocabId)));
+  const part = Math.max(1, Math.min(chunks.length, Number.parseInt(q.get('teil') ?? '1', 10) || 1));
+  if (!chunks.length) return Astro.redirect(`/k/${kid.id}/testtraining/${t.exam.id}`);
+  const chunk = chunks[part - 1];
+  training = { examId: t.exam.id, examName: t.exam.name, part, parts: chunks.length, words: chunk.map((w) => w.vocabId), lang: chunk[0].lang, all };
+}
+const style: 'mc' | 'oral' | null = practice || training ? 'mc' : modus === 'mc' ? 'mc' : modus === 'muendlich' ? 'oral' : null;
 const listId = q.get('list') ? (await findList(db(), family.id, q.get('list')!).catch(() => null))?.id : undefined;
-const lang = listId ? undefined : q.get('lang') || practice?.test.items[0]?.lang || undefined;
+const lang = listId ? undefined : training?.lang || q.get('lang') || practice?.test.items[0]?.lang || undefined;
 // Oral needs the recogniser for the language: otherwise a hint, the to-do stays open (never booked as anything else).
 const oralBlocked = style === 'oral' && (!oralReady || (!!lang && !oralLang(lang)));
-const isTask = style !== null && !oralBlocked && !practice && !listId && !q.get('tag') && q.get('n') == null && !!lang;
+const isTask = style !== null && !oralBlocked && !practice && !training && !listId && !q.get('tag') && q.get('n') == null && !!lang;
 let taskRound: TaskRound | null = null;
 let taskMissing: string[] = [];
 if (isTask) {
@@ -64,16 +85,16 @@ const pkg = taskRound
     ? null
     : await buildPackage(db(), kid, {
         mode: style,
-        size: practice ? null : size,
+        size: practice || training ? null : size,
         listId,
         lang,
         tag: q.get('tag') || undefined,
-        words: practice?.words,
+        words: training?.words ?? practice?.words,
       }).catch((e) => {
         if (e instanceof UserError) return null;
         throw e;
       });
-if (style !== null && !oralBlocked && !pkg) return Astro.redirect(`/k/${kid.id}`);
+if (style !== null && !oralBlocked && !pkg) return Astro.redirect(training ? `/k/${kid.id}/testtraining/${training.examId}` : `/k/${kid.id}`);
 // Multiple choice: words without stored distractors (this round first, then a backfill of the kid's
 // words) are made in the queue; until then other words of the list are the options.
 if (pkg && speechQueue()) {
@@ -89,10 +110,10 @@ const cards = pkg?.cards ?? [];
 // the missing ones in the background (existing clips are skipped), so taps normally hit R2.
 await enqueueSpeech(speechQueue(), cardJobs(cards));
 const foreignName = pkg?.lang ? languageName(pkg.lang) : lang ? languageName(lang) : 'Fremdsprache';
-const title = practice ? `Nochmal üben: ${foreignName}` : style === 'mc' ? `${foreignName}: neue Wörter` : style === 'oral' ? `${foreignName} mündlich` : foreignName;
+const title = training ? `Für den Test üben: ${training.examName}` : practice ? `Nochmal üben: ${foreignName}` : style === 'mc' ? `${foreignName}: neue Wörter` : style === 'oral' ? `${foreignName} mündlich` : foreignName;
 // "4 Testwörter in dieser Runde"
-const examMix = pkg?.exam && pkg.examWords > 0 ? `${pkg.examWords} ${pkg.examWords === 1 ? 'Wort' : 'Wörter'} für den Test „${pkg.exam.name}“` : null;
-const exam = pkg?.exam
+const examMix = !training && pkg?.exam && pkg.examWords > 0 ? `${pkg.examWords} ${pkg.examWords === 1 ? 'Wort' : 'Wörter'} für den Test „${pkg.exam.name}“` : null;
+const exam = pkg?.exam && !training
   ? {
       id: pkg.exam.id,
       name: pkg.exam.name,
@@ -111,6 +132,10 @@ const moreUrl = (n: number) => {
   if (q.get('tag')) u.set('tag', q.get('tag')!);
   return `/k/${kid.id}/lernen?${u}`;
 };
+const trainingHome = training ? `/k/${kid.id}/testtraining/${training.examId}` : null;
+const trainingNext = training && training.part < training.parts
+  ? `/k/${kid.id}/lernen?${new URLSearchParams({ training: training.examId, teil: String(training.part + 1), ...(training.all ? { alle: '1' } : {}) })}`
+  : null;
 const withParams = (set: Record<string, string>) => {
   const u = new URLSearchParams(q);
   for (const [k, v] of Object.entries(set)) u.set(k, v);
@@ -126,13 +151,15 @@ const payload = {
   home: `/k/${kid.id}`,
   // Without Azure (previews without key) there are no speaker buttons; the browser never reads itself.
   serverVoices: !!speech.synth,
-  practiceOnly: !!practice,
+  practiceOnly: !!practice || !!training,
+  // „Für den Test üben“: no answers are sent (nothing counts for FSRS or the plan).
+  training: !!training,
   // Reported to /api/rounds when the round is finished; the id makes retries harmless.
   round: {
     id: taskRound?.id ?? crypto.randomUUID(),
     mode: 'learn',
     listId: listId ?? null,
-    examId: pkg?.exam?.id ?? null,
+    examId: training ? null : (pkg?.exam?.id ?? null),
     lang: pkg?.lang ?? null,
   },
   roundSize: tasks,
@@ -147,7 +174,7 @@ const payload = {
 <Layout title={title} bare>
   <div class="learn" style={`--c:${kid.color}`} data-kid={kid.id}>
     <header class="lt">
-      <a href={`/k/${kid.id}`} class="close" aria-label="Beenden" data-back>✕</a>
+      <a href={trainingHome ?? `/k/${kid.id}`} class="close" aria-label="Beenden" data-back>✕</a>
       <div class="bar progress"><span id="progress" style="width:0%; background: var(--c)"></span></div>
       <span id="counter" class="pill">0 / {tasks}</span>
     </header>
@@ -191,6 +218,7 @@ const payload = {
           <h1>{title}</h1>
           <p class="big">{tasks} {tasks === 1 ? 'Aufgabe' : 'Aufgaben'} · höchstens {ROUND_MINUTES} Minuten · {style === 'oral' ? 'mündlich' : 'aus vier wählen'}</p>
           {practice && <p class="small muted">Die Wörter aus deinem Test, die noch nicht saßen – nur zum Üben.</p>}
+          {training && <p class="small muted">{training.parts > 1 ? `Teil ${training.part} von ${training.parts} · ` : ''}{training.all ? 'Die Wörter aus dem Test' : 'Die Wörter, die im letzten Test noch nicht saßen'} – Deutsch → {foreignName}. Danach kommt der Test.</p>}
           {payload.resume && <p class="big">Angefangen: {payload.resume.attempts} von {tasks} geschafft – es geht da weiter, wo du aufgehört hast.</p>}
           {examMix && <p class="small muted">{examMix}.</p>}
           {style === 'oral' && <p class="small muted">Das Mikrofon hört bei jedem Wort gleich zu. Sag die Lösung und tippe auf „Prüfen“.</p>}
@@ -306,14 +334,27 @@ const payload = {
       <h1 id="done-title">Geschafft!</h1>
       <p id="done-text" class="big"></p>
       <p id="exam-feedback" class="exam-feedback" hidden></p>
-      <div class="row center">
-        <a class="btn btn-ghost btn-big" href={`/k/${kid.id}`} data-back>Fertig</a>
-        <a class="btn btn-big" href={moreUrl(10)} data-more>Weiter üben (10 mehr) ▶</a>
-      </div>
-      <details class="adjust">
-        <summary class="small muted">Anpassen</summary>
-        <div class="row center">{PACKAGE_SIZES.map((n) => <a class="chip" href={moreUrl(n)}>{n} Aufgaben</a>)}</div>
-      </details>
+      {training ? (
+        <div class="row center">
+          <a class="btn btn-ghost btn-big" href={trainingHome!} data-back>Zurück</a>
+          {trainingNext ? (
+            <a class="btn btn-big" href={trainingNext} data-more>Weiter: Teil {training.part + 1} von {training.parts} ▶</a>
+          ) : (
+            <a class="btn btn-big" href={`${trainingHome}/test`} data-more>Zum Test ▶</a>
+          )}
+        </div>
+      ) : (
+        <>
+          <div class="row center">
+            <a class="btn btn-ghost btn-big" href={`/k/${kid.id}`} data-back>Fertig</a>
+            <a class="btn btn-big" href={moreUrl(10)} data-more>Weiter üben (10 mehr) ▶</a>
+          </div>
+          <details class="adjust">
+            <summary class="small muted">Anpassen</summary>
+            <div class="row center">{PACKAGE_SIZES.map((n) => <a class="chip" href={moreUrl(n)}>{n} Aufgaben</a>)}</div>
+          </details>
+        </>
+      )}
     </section>
 
     <section id="empty" class="done" hidden={cards.length > 0 || style === null || oralBlocked}>

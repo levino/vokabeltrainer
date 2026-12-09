@@ -27,6 +27,8 @@ interface Payload {
   serverVoices: boolean;
   /** Practice only (the wrong words after a written test): not reported as a round. */
   practiceOnly: boolean;
+  /** „Für den Test üben“ (exam-practice.ts): the answers are not sent at all (no FSRS, no plan). */
+  training?: boolean;
   /** Reported to /api/rounds when the round is finished ("Heute zu tun"). */
   round: { id: string; mode: string; listId: string | null; examId: string | null; lang: string | null };
   /** Tasks in this round (questions; a "Kennenlernen" card is no task). */
@@ -516,12 +518,14 @@ export const start = (): (() => void) | void => {
       at: Date.now(),
     };
     /** Sent with where the round is now (after this answer). */
-    const sendAnswer = () =>
+    const sendAnswer = () => {
+      if (data.training) return;
       send(
         data.saveProgress
           ? { ...answer, round: { id: data.round.id, progress: { pos, attempts, firstTryGood, missed: missed.map((m) => data.cards.indexOf(m)), elapsedMs: elapsed() } } }
           : answer,
       );
+    };
     cardEvent('answered', g);
     const key = `${c.vocabId}|${c.direction}`;
     if (repeatPhase) {
@@ -580,7 +584,9 @@ export const start = (): (() => void) | void => {
     // A round counts with at least half of its tasks answered (audit §1.6).
     const enough = attempts >= Math.ceil(total * MIN_ANSWERED_SHARE);
     $('done-title').textContent = !enough ? `Schon vorbei, ${data.kidName}?` : hard > attempts / 2 ? `Geschafft, ${data.kidName}! 💪` : `Super gemacht, ${data.kidName}!`;
-    $('done-text').textContent = !enough
+    $('done-text').textContent = data.training
+      ? `${attempts} ${attempts === 1 ? 'Aufgabe' : 'Aufgaben'} geübt, ${words(firstTryGood)} gleich gewusst.` + (fixed ? ` ${words(fixed)} beim zweiten Versuch richtig. 🎉` : '')
+      : !enough
       ? `Du hast ${attempts} von ${total} Aufgaben gemacht. Die Runde zählt ab der Hälfte – die Aufgabe bleibt noch offen.`
       : `${attempts} ${attempts === 1 ? 'Aufgabe' : 'Aufgaben'} geübt, ${words(firstTryGood)} gleich gewusst.` +
         (fixed ? ` ${words(fixed)} beim zweiten Versuch richtig. 🎉` : '') +
