@@ -4,7 +4,8 @@
   Tests oder Ähnliches warten oder pollen: so etwas läuft immer in
   Hintergrund-Agents. Der Hauptthread delegiert, merged und antwortet.
 - Mit Levin Deutsch sprechen; URLs, die er öffnen soll, direkt im Chat nennen.
-- Direkt auf `main` pushen ist erlaubt und gewünscht.
+- Änderungen über Pull Requests (Branch, PR gegen `main`), nicht mehr direkt
+  auf `main` pushen.
 - Im UI immer „üben“, nie „Pauken“.
 - Tempo vor Vollständigkeit: Agents lassen vor dem Merge nicht alle Tests
   laufen (keine e2e-/Playwright-Läufe parallel in vielen Agents). Erst mergen,
