@@ -7,7 +7,6 @@ import type { PronLevel, SpokenVerdict, WordScore } from '../lib/speech';
 import { canSpeak, configureSpeech, speak, stopSpeaking } from './audio';
 import { reportRound } from './celebrate';
 import { buzz } from './page';
-import { localRound, markRoundOver, newId, saveLocalProgress, syncChanged } from './offline';
 import { MicError, micOpen, micSupported, openMic, type Recording, releaseMic, startRecording } from './recorder';
 import { REPORT_CLOSED_EVENT, type ReportClosed } from './report';
 
@@ -57,8 +56,6 @@ interface QueueItem {
   repeat: boolean;
 }
 interface Answer {
-  /** Made here: a resend (offline sync, lost reply) is stored once (/api/review). */
-  id: string;
   kidId: string;
   vocabId: string;
   direction: string;
@@ -123,7 +120,6 @@ const flush = async () => {
       }
       box = loadOutbox().slice(1);
       localStorage.setItem(OUTBOX, JSON.stringify(box));
-      syncChanged();
     }
     offline(false);
   } finally {
@@ -137,7 +133,6 @@ const whenSent = async (ms = 3000) => {
 };
 const send = (a: Answer) => {
   localStorage.setItem(OUTBOX, JSON.stringify([...loadOutbox(), a]));
-  syncChanged();
   void flush();
 };
 
@@ -148,7 +143,7 @@ const send = (a: Answer) => {
 const checkSpoken = async (card: SessionCard, wav: Blob, target: 'answer' | 'foreign') => {
   const q = new URLSearchParams({ vocab: card.vocabId, direction: card.direction, target });
   const res = await fetch(`/api/speech?${q}`, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: wav }).catch(() => null);
-  if (!res) return { ok: false as const, status: 0, reason: 'offline', error: 'Keine Verbindung – mündlich geht nur mit Internet.' };
+  if (!res) return { ok: false as const, status: 0, reason: 'offline', error: 'Keine Verbindung.' };
   const body = (await res.json().catch(() => ({}))) as Partial<SpokenResult> & { error?: string; reason?: string };
   if (!res.ok) return { ok: false as const, status: res.status, reason: body.reason ?? 'unavailable', error: body.error ?? 'Das hat nicht geklappt.' };
   return { ok: true as const, result: body as SpokenResult };
@@ -184,20 +179,6 @@ const wordClass = (w: Pick<WordScore, 'accuracy' | 'error'>) => {
 };
 const LIGHT_TEXT: Record<PronLevel, string> = { green: 'Super ausgesprochen!', yellow: 'Fast – noch ein bisschen üben.', red: 'Das üben wir noch.' };
 
-/** A cached to-do round that was already finished on this tablet (offline mode): nothing to play. */
-const roundOver = (home: string) => {
-  const card = document.querySelector('#intro .intro-card');
-  if (card) {
-    card.replaceChildren(el('div', 'intro-icon', '✅'), el('h1', undefined, 'Diese Runde ist schon vorbei'), el('p', 'big', 'Eine neue Runde gibt es, sobald du wieder online bist.'));
-  }
-  const btn = document.getElementById('start');
-  if (btn) {
-    btn.textContent = 'Zurück';
-    btn.removeAttribute('disabled');
-    btn.onclick = () => location.assign(home);
-  }
-};
-
 // ─────────────────────────────────── session ───────────────────────────────────
 /** Starts the learning page; returns the cleanup for leaving the page. */
 export const start = (): (() => void) | void => {
@@ -205,11 +186,7 @@ export const start = (): (() => void) | void => {
   void flush();
   if (!data.style || !data.cards.length) return; // the mode chooser is plain links; nothing to learn: the empty screen
   configureSpeech({ serverVoices: data.serverVoices, kidId: data.kidId });
-  // Offline mode (offline.ts): the page may be the copy downloaded earlier – go on where this tablet
-  // got to, and don't play a round again that was already finished here.
-  const local = data.saveProgress ? localRound(data.round.id, data.resume) : { resume: data.resume, over: false };
-  if (local.over) return roundOver(data.home);
-  const resume = local.resume;
+  const resume = data.resume;
   const queue: QueueItem[] = data.cards.map((card, index) => ({ card, index, repeat: false })).slice(resume?.pos ?? 0);
   /** Time the page was visible since "Los geht's" (the time cap counts only that, audit §1.6). */
   let visibleMs = resume?.elapsedMs ?? 0;
@@ -537,15 +514,14 @@ export const start = (): (() => void) | void => {
       mode: current.repeat || c.intro || c.practice ? 'practice' : 'learn',
       style: styleNow(),
       at: Date.now(),
-      id: newId(),
     };
     /** Sent with where the round is now (after this answer). */
-    const sendAnswer = () => {
-      if (!data.saveProgress) return send(answer);
-      const progress = { pos, attempts, firstTryGood, missed: missed.map((m) => data.cards.indexOf(m)), elapsedMs: elapsed() };
-      saveLocalProgress(data.round.id, progress);
-      send({ ...answer, round: { id: data.round.id, progress } });
-    };
+    const sendAnswer = () =>
+      send(
+        data.saveProgress
+          ? { ...answer, round: { id: data.round.id, progress: { pos, attempts, firstTryGood, missed: missed.map((m) => data.cards.indexOf(m)), elapsedMs: elapsed() } } }
+          : answer,
+      );
     cardEvent('answered', g);
     const key = `${c.vocabId}|${c.direction}`;
     if (repeatPhase) {
@@ -611,8 +587,6 @@ export const start = (): (() => void) | void => {
         (!hard ? ' Stark!' : fixed < hard ? ` Die schwierigen Wörter kommen bald wieder – so lernst du sie Schritt für Schritt.` : '');
     buzz([15, 60, 15]);
     trackVisibility();
-    // Over on this tablet: a copy of this page in the offline cache isn't played again.
-    if (data.saveProgress) markRoundOver(data.round.id);
     if (enough && !data.practiceOnly)
       void reportRound({
         kidId: data.kidId,
@@ -946,21 +920,8 @@ export const start = (): (() => void) | void => {
       if (current?.card.mc) grade('again');
     }),
   ];
-  // Ready: "Los geht's" can be tapped (disabled until the script runs). Oral needs the
-  // speech recognition: without internet the round can't start (no fallback).
-  const netHint = () => {
-    const blocked = oral && !navigator.onLine;
-    $('start').toggleAttribute('disabled', blocked);
-    let hint = document.getElementById('no-net');
-    if (blocked && !hint) {
-      hint = el('p', 'big no-net', 'Mündlich geht nur mit Internet.');
-      hint.id = 'no-net';
-      Object.assign(hint.style, { textAlign: 'center', fontWeight: '700', fontSize: '1.3rem', margin: '0 0 0.6rem' });
-      $('start').parentElement?.insertBefore(hint, $('start'));
-    }
-    if (hint) hint.hidden = !blocked;
-  };
-  netHint();
+  // Ready: "Los geht's" can be tapped (disabled until the script runs).
+  document.getElementById('start')?.removeAttribute('disabled');
   const onKey = (e: KeyboardEvent) => {
     if (e.target instanceof HTMLInputElement) return;
     if (!$('intro').hidden) {
@@ -1000,10 +961,7 @@ export const start = (): (() => void) | void => {
       if (decided) grade(decided);
     }
   };
-  const onOnline = () => {
-    netHint();
-    void flush();
-  };
+  const onOnline = () => void flush();
   // Hidden (app switch, screen off) releases the mic (recorder.ts). Back again,
   // the microphone is only opened after a tap ("Zuhören").
   const waitForTap = () => {
@@ -1029,7 +987,6 @@ export const start = (): (() => void) | void => {
   };
   document.addEventListener('keydown', onKey);
   window.addEventListener('online', onOnline);
-  window.addEventListener('offline', netHint);
   document.addEventListener('visibilitychange', onVisible);
   document.addEventListener(REPORT_CLOSED_EVENT, onReportClosed);
 
@@ -1043,7 +1000,6 @@ export const start = (): (() => void) | void => {
     offs.forEach((off) => off());
     document.removeEventListener('keydown', onKey);
     window.removeEventListener('online', onOnline);
-    window.removeEventListener('offline', netHint);
     document.removeEventListener('visibilitychange', onVisible);
     document.removeEventListener(REPORT_CLOSED_EVENT, onReportClosed);
   };

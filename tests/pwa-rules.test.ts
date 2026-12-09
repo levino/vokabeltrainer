@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { GET } from '../src/pages/manifest.webmanifest';
-import { AUDIO_PATH_PREFIX, cacheable, classify, isHtml, isLoginUrl, isLogout, overflow, precacheable, redirectAlias } from '../src/pwa/rules';
+import { AUDIO_PATH_PREFIX, cacheable, classify, isHtml, isLoginUrl, isLogout, overflow, precacheable } from '../src/pwa/rules';
 
 const O = 'https://vt.example';
 const get = (path: string, extra: { mode?: string; accept?: string } = {}) => classify({ method: 'GET', url: O + path, ...extra }, O);
@@ -116,16 +116,5 @@ describe('manifest', () => {
       expect(icons.some((i) => i.sizes === size && i.purpose === 'any')).toBe(true);
       expect(icons.some((i) => i.sizes === size && i.purpose === 'maskable')).toBe(true);
     }
-  });
-});
-
-describe('redirectAlias (offline: the written test of a to-do)', () => {
-  it('stores the test page under the to-do URL, nothing else', () => {
-    expect(redirectAlias(`${O}/k/kid1/test?lang=fr`, `${O}/k/kid1/test/t123`)).toBe(true);
-    expect(redirectAlias(`${O}/k/kid1/test?lang=fr`, `${O}/k/kid1`)).toBe(false);
-    expect(redirectAlias(`${O}/k/kid1/test?lang=fr`, `${O}/k/kid2/test/t123`)).toBe(false);
-    expect(redirectAlias(`${O}/k/kid1/test?lang=fr`, `${O}/k/kid1/test/t1/x`)).toBe(false);
-    expect(redirectAlias(`${O}/k/kid1/lernen?lang=fr`, `${O}/k/kid1`)).toBe(false);
-    expect(redirectAlias(`${O}/k/kid1/test`, 'https://evil.example/k/kid1/test/t1')).toBe(false);
   });
 });

@@ -1,10 +1,9 @@
 ---
-// PWA UI: sync status ("3 Antworten warten auf Upload", offline mode), "new version" banner (all pages) and a discreet install button on
+// PWA UI: "new version" banner (all pages) and a discreet install button on
 // the kid picker, kid home and parent pages. Logic: src/scripts/pwa.ts.
 const path = Astro.url.pathname;
 const install = path === '/' || /^\/k\/[^/]+\/?$/.test(path) || path.startsWith('/eltern');
 ---
-<div id="sync-status" class="sync-status" role="status" aria-live="polite" hidden transition:persist="sync-status"></div>
 <div id="pwa-update" class="pwa-update" role="status" hidden transition:persist="pwa-update">
   <span>✨ Neue Version</span>
   <button id="pwa-update-btn" type="button">neu laden</button>
@@ -38,21 +37,6 @@ const install = path === '/' || /^\/k\/[^/]+\/?$/.test(path) || path.startsWith(
     box-shadow: 0 8px 24px rgba(31, 41, 51, 0.25);
     font-weight: 650;
     white-space: nowrap;
-  }
-  .sync-status {
-    position: fixed;
-    z-index: 999;
-    left: calc(env(safe-area-inset-left, 0px) + 0.75rem);
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem);
-    padding: 0.35rem 0.8rem;
-    background: #fef3c7;
-    color: #78350f;
-    border: 1px solid #fcd34d;
-    border-radius: 999px;
-    font-size: 0.9rem;
-    font-weight: 600;
-    box-shadow: 0 4px 12px rgba(31, 41, 51, 0.12);
-    pointer-events: none;
   }
   .pwa-update button { min-height: 40px; padding: 0.4rem 1rem; border-radius: 999px; }
   .pwa-install { max-width: 960px; margin: 0 auto; padding: 0 1rem calc(env(safe-area-inset-bottom, 0px) + 1.5rem); text-align: center; }

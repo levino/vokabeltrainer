@@ -15,7 +15,7 @@ try {
   if (e instanceof UserError) return Astro.redirect('/');
   throw e;
 }
-const payload = { id: test.id, kidId: kid.id, kidName: kid.name, items: test.items, results: test.results, source: test.source, finished: !!test.finished_at, score: test.score, home: `/k/${kid.id}` };
+const payload = { id: test.id, kidName: kid.name, items: test.items, results: test.results, source: test.source, finished: !!test.finished_at, score: test.score, home: `/k/${kid.id}` };
 ---
 <Layout title="Test" back={{ href: `/k/${kid.id}`, label: kid.name }}>
   <main class="test" style={`--c:${kid.color}`}>
@@ -50,16 +50,6 @@ const payload = { id: test.id, kidId: kid.id, kidName: kid.name, items: test.ite
     <section id="reading" class="center-box" hidden>
       <div class="spin">🔎</div>
       <p class="big">Ich lese deine Handschrift …</p>
-    </section>
-
-    <section id="queued" class="center-box" hidden>
-      <div class="spin">📮</div>
-      <p class="big">Dein Foto ist gespeichert. Es wird korrigiert, sobald du wieder online bist.</p>
-      <p class="small muted">Dann zählt der Test für den Tag, an dem du ihn geschrieben hast.</p>
-      <div class="actions">
-        <a class="btn btn-big" href={`/k/${kid.id}`} data-back>Zurück</a>
-        <label class="btn btn-ghost btn-big" for="photo">📷 Neues Foto</label>
-      </div>
     </section>
 
     <section id="error" class="center-box" hidden>

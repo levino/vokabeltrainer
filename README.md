@@ -98,8 +98,7 @@ Aufgaben da. Am **Testtag** einer Sprache sind ihre Aufgaben freiwillig. Abgehak
 sobald heute eine zählende Runde in dieser Sprache und Art fertig wurde (`POST /api/rounds`, Tabelle
 `rounds`; der Test bucht sich selbst beim „Fertig“).
 
-**Runden entstehen beim Antippen** – oder schon vorher, wenn die Kinderseite online aufgeht und „Heute zu
-tun“ für unterwegs lädt (s. „Offline-Modus“) – (Tabelle `task_rounds`, Migration `0023`): Erst dann werden die
+**Runden entstehen erst beim Antippen** (Tabelle `task_rounds`, Migration `0023`): Erst dann werden die
 Wörter gewählt und die Runde mit ihren Karten (Inhalte kopiert) gespeichert. Jede Antwort zählt sofort
 einzeln (wie bisher) und schickt den Stand der Runde mit (`saveRoundProgress`); die Aufgabe zeigt dann
 „angefangen · 3 von 10“ und „Weiter ▶“, und ein Neuladen oder späteres Antippen **am selben Tag** macht
@@ -530,43 +529,9 @@ Der Vokabeltrainer ist eine PWA: einmal installiert startet er wie eine App, ohn
   beim Tippen auf „App installieren“).
 
 Offline: Ein Service Worker (`src/pwa/sw.ts`, Regeln in `src/pwa/rules.ts`, gebaut zu `/sw.js` durch
-`src/pwa/integration.ts`) hält die App-Dateien vor und merkt sich besuchte Seiten. Unbekannte Seiten
-zeigen offline „Du bist offline …“.
-
-### Offline-Modus 📥
-
-Wie bei Duolingos heruntergeladenen Lektionen bzw. Anki (offline zuerst): **Wird die Kinderseite online
-geöffnet, lädt die App „Heute zu tun“ für unterwegs** (`src/scripts/offline.ts`, reine Regeln in
-`src/lib/offline.ts`). Dafür wird jede offene Aufgabe einmal im Hintergrund abgerufen – das legt ihre Runde
-(`task_rounds`) bzw. den schriftlichen Test schon jetzt an, statt erst beim Antippen; „angefangen“ zeigt die
-Kinderseite trotzdem erst ab der ersten Antwort bzw. dem ersten gelesenen Foto. Der Service Worker behält die
-Seiten (mit Wörtern, Multiple-Choice-Optionen samt Ablenkern) und alle Azure-Clips der Runden (Frage,
-Antwort, Optionen) im Audio-Cache. Höchstens alle 15 Minuten je Kind; danach steht unter den Aufgaben
-„📥 Für unterwegs geladen“.
-
-- **Multiple Choice** geht offline vollständig. Der Stand einer Runde wird zusätzlich auf dem Tablet
-  gemerkt (die gespeicherte Seite kennt nur den Stand beim Laden); eine hier beendete Runde wird nicht
-  ein zweites Mal gespielt („Diese Runde ist schon vorbei“).
-- **Schriftlicher Test:** Die Wörter stehen offline da, das Foto wird gemacht und im Tablet gespeichert
-  (IndexedDB) – „Es wird korrigiert, sobald du wieder online bist“. Beim nächsten Netz wird es gelesen und
-  mit den Noten der App abgeschlossen (wie „Fertig“; es gibt keine Selbstkorrektur); erst dann ist die
-  Aufgabe erledigt. Ist das Foto nicht lesbar, sagt es die Testseite und bittet um ein neues.
-- **Mündlich** braucht die Spracherkennung von Azure: offline ist die Aufgabe ausgegraut,
-  „Mündlich geht nur mit Internet“ (kein Ausweichen auf Selbstbewertung).
-
-**Sync:** Antworten (`vt-outbox`), beendete Runden (`vt-rounds`) und Test-Fotos werden in dieser Reihenfolge
-geschickt – bei jedem Seitenaufruf, wenn das Netz zurückkommt und wenn die App wieder sichtbar wird
-(`src/scripts/pwa.ts`). Background Sync gibt es auf iPad/Safari nicht, deshalb kein Hintergrund-Upload
-bei geschlossener App. Alles ist idempotent: Antworten tragen eine auf dem Tablet erzeugte id
-(`reviews.client_id`, Migration 0024 – doppelt gesendet wird einmal gespeichert), Runden ihre Runden-id,
-ein Test wird nur einmal abgeschlossen. Gezählt wird für den Tag, an dem gespielt wurde (Antwort `at`,
-Runde `startedAt` + Dauer, Test: Zeitpunkt des Fotos, je höchstens 7 Tage zurück). Kommt eine Runde oder ein Test erst nach dem
-nächtlichen Abschluss an, wird die Aufgabe trotzdem beim gespielten Tag in `done` ergänzt – die einzige
-Änderung, die ein abgeschlossener Tag erlaubt (nur hinzufügen, `required` bleibt). Weil Test und Runden einer
-Sprache zusammen angelegt werden, meiden sie nach Möglichkeit die Wörter der anderen offenen Aufgaben des
-Tages (`wordsInTodaysTodos`, `pickAvoiding`). Der Server ist die
-Wahrheit, es gibt keine Konfliktanzeige. Unten links zeigt die App, was noch wartet
-(„☁️ 3 Antworten warten auf Upload“).
+`src/pwa/integration.ts`) hält die App-Dateien vor und merkt sich besuchte Seiten. Eine angefangene
+Lernrunde lässt sich ohne Netz zu Ende spielen; die Antworten warten im Postausgang des Browsers und
+werden geschickt, sobald wieder Netz da ist. Unbekannte Seiten zeigen offline „Du bist offline …“.
 Anmeldung, OAuth, `/mcp` und die API laufen nie über den Cache; beim Abmelden werden die gemerkten
 Seiten gelöscht. Nach einem Deploy erscheint oben **„Neue Version – neu laden“**. Icons neu erzeugen:
 `node scripts/gen-icons.mjs`.

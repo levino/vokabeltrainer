@@ -1,5 +1,4 @@
 import type { Celebration } from '../lib/gamification/store';
-import { syncChanged } from './offline';
 
 /** Points, levels and badges on the tablet: reports a finished round, shows
  * the points on the "Geschafft!" screen and – for a new badge, a new level,
@@ -34,10 +33,7 @@ const loadPending = (): RoundReport[] => {
     return [];
   }
 };
-const savePending = (r: RoundReport[]) => {
-  localStorage.setItem(ROUNDS, JSON.stringify(r));
-  syncChanged();
-};
+const savePending = (r: RoundReport[]) => localStorage.setItem(ROUNDS, JSON.stringify(r));
 
 const post = async (r: RoundReport): Promise<Celebration | null | 'retry'> => {
   const res = await fetch('/api/rounds', {
