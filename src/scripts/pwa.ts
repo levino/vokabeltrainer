@@ -1,8 +1,14 @@
 // PWA client: service worker registration + update banner, install button /
-// iOS hint, and flushing the learning outbox (then the finished rounds booked
-// offline) on pages other than the learning screen (src/scripts/learn.ts
-// flushes it there itself).
+// iOS hint, and the offline sync: the learning outbox (answers; on pages other
+// than the learning screen – src/scripts/learn.ts flushes it there itself),
+// then the finished rounds booked offline, then the test photos taken offline
+// – in this order, on every page load, when the connection comes back and
+// when the app is shown again (iPadOS has no Background Sync). Afterwards,
+// on the kid page, today's to-dos are downloaded for offline use. Shows how
+// much waits („3 Antworten warten auf Upload“). Offline mode: src/scripts/offline.ts.
+import { syncStatusText } from '../lib/offline';
 import { flushPendingRounds } from './celebrate';
+import { downloadToday, flushPhotos, pendingCounts, SYNC_EVENT } from './offline';
 
 const $ = (id: string) => document.getElementById(id);
 
@@ -128,11 +134,42 @@ const flushOutbox = async () => {
   }
 };
 
+// ─────────────────────────────── sync status ───────────────────────────────
+const showStatus = async () => {
+  const box = $('sync-status');
+  if (!box) return;
+  const counts = await pendingCounts();
+  // The learning screen has its own hint (and buttons at the bottom).
+  const text = document.getElementById('session-data') ? null : syncStatusText(counts);
+  box.hidden = !text;
+  box.textContent = text ? `☁️ ${text}` : '';
+  return counts;
+};
+
+let syncing = false;
+const sync = async () => {
+  if (syncing) return;
+  syncing = true;
+  try {
+    await flushOutbox();
+    await flushPhotos();
+    const left = await showStatus();
+    // Downloaded only with nothing waiting, so the stored rounds have the latest progress.
+    if (left && !left.answers && !left.rounds) await downloadToday();
+  } finally {
+    syncing = false;
+  }
+};
+
 void registerSw();
 const onPageLoad = () => {
   setupInstall();
-  void flushOutbox();
+  void showStatus();
+  void sync();
 };
+document.addEventListener(SYNC_EVENT, () => void showStatus());
+window.addEventListener('offline', () => void showStatus());
+setInterval(() => document.visibilityState === 'visible' && void showStatus(), 4000);
 // Links back (✕, ← Zurück, "Fertig") slide like the browser's back button.
 document.addEventListener('astro:before-preparation', (e) => {
   const ev = e as Event & { sourceElement?: Element; direction?: string };
@@ -141,5 +178,5 @@ document.addEventListener('astro:before-preparation', (e) => {
 // ClientRouter: astro:page-load fires on the first load and after every navigation.
 document.addEventListener('astro:page-load', onPageLoad);
 if (document.readyState !== 'loading') onPageLoad();
-window.addEventListener('online', () => void flushOutbox());
-document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && void flushOutbox());
+window.addEventListener('online', () => void sync());
+document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && void sync());

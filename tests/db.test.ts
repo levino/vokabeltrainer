@@ -76,6 +76,26 @@ describe('vocabulary and sessions', () => {
     expect(oral.tasks).toBe(6);
   });
 
+  it('stores an answer sent twice (offline sync, lost reply) once, by its client id', async () => {
+    const { family } = await setup('dup');
+    const list = await data.createList(db, family.id, { name: 'Doppelt', foreign_lang: 'en' });
+    const { added } = await data.addVocab(db, list, [{ foreign: 'twice', native: 'zweimal' }]);
+    const kid = await data.createKid(db, family.id, { name: 'Dora' });
+    const answer = { vocabId: added[0].id, direction: 'to_foreign' as const, grade: 'good' as const, mode: 'learn' as const, style: 'mc' as const, clientId: 'answer-0001' };
+    const t = Date.UTC(2026, 11, 6, 9);
+    expect((await data.recordReview(db, kid, answer, t)).duplicate).toBeUndefined();
+    expect((await data.recordReview(db, kid, answer, t + 5000)).duplicate).toBe(true);
+    // Without an id (older clients) every answer counts.
+    await data.recordReview(db, kid, { ...answer, clientId: null }, t + 6000);
+    const n = await db.prepare('SELECT COUNT(*) AS n FROM reviews WHERE kid_id = ?').bind(kid.id).first<{ n: number }>();
+    expect(n!.n).toBe(2);
+    const card = await db.prepare('SELECT reps FROM card_state WHERE kid_id = ?').bind(kid.id).first<{ reps: number }>();
+    expect(card!.reps).toBe(2);
+    // The same id of another kid is another answer.
+    const other = await data.createKid(db, family.id, { name: 'Otto' });
+    expect((await data.recordReview(db, other, answer, t)).duplicate).toBeUndefined();
+  });
+
   it('keeps families apart', async () => {
     const a = await setup('fa');
     const b = await setup('fb');

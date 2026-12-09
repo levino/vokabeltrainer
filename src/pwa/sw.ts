@@ -1,7 +1,7 @@
 // Service worker, bundled to /sw.js by src/pwa/integration.ts (build: into
 // dist/client with the precache list; dev: served on the fly without precache).
 // Rules: src/pwa/rules.ts.
-import { AUDIO_CACHE_MAX, OFFLINE_URL, PAGES_CACHE_MAX, cacheable, classify, isHtml, isLoginUrl, isLogout, overflow } from './rules';
+import { AUDIO_CACHE_MAX, OFFLINE_URL, PAGES_CACHE_MAX, cacheable, classify, isHtml, isLoginUrl, isLogout, overflow, redirectAlias } from './rules';
 
 declare const __SW_VERSION__: string;
 declare const __SW_PRECACHE__: string[];
@@ -100,12 +100,22 @@ const audio = async (e: FetchEvent) => {
   return res;
 };
 
+/** A page reached by a redirect (the written test of a to-do, rules.ts#redirectAlias):
+ * stored under both URLs. A fresh Response, since a redirected one can't answer a navigation. */
+const alias = async (from: string, to: string, res: Response) => {
+  const body = await res.blob();
+  const copy = () => new Response(body, { status: 200, headers: res.headers });
+  await put(PAGES, new Request(from), copy());
+  await put(PAGES, new Request(to), copy(), PAGES_CACHE_MAX);
+};
+
 /** Network-first page: a navigation, or (navigation = false) a ClientRouter
  * fetch of the next page – both share the page cache, keyed by URL. */
 const page = async (e: FetchEvent, navigation = true) => {
   try {
-    const res = (navigation ? await e.preloadResponse.catch(() => undefined) : undefined) ?? (await fetch(e.request));
+    const res = (navigation && e.preloadResponse ? await e.preloadResponse.catch(() => undefined) : undefined) ?? (await fetch(e.request));
     if (isLoginUrl(res.url)) e.waitUntil(caches.delete(PAGES));
+    else if (res.redirected && res.status === 200 && isHtml(res) && redirectAlias(e.request.url, res.url)) e.waitUntil(alias(e.request.url, res.url, res.clone()));
     else if (navigation || isHtml(res)) e.waitUntil(put(PAGES, new Request(e.request.url), res.clone(), PAGES_CACHE_MAX));
     return res;
   } catch {

@@ -2,10 +2,12 @@ import type { TestItem, TestResult, TestSource } from '../lib/db';
 import type { Celebration } from '../lib/gamification/store';
 import { celebrate } from './celebrate';
 import { DEVICE_HELP, deviceProblem, deviceState } from './devices';
+import { pendingPhotos, savePhoto, takePhotoFailure } from './offline';
 
 type Grade = 'again' | 'hard' | 'good';
 interface Payload {
   id: string;
+  kidId: string;
   kidName: string;
   items: TestItem[];
   results: TestResult[] | null;
@@ -23,7 +25,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return e;
 };
 const BADGE: Record<Grade, string> = { good: '✅ richtig', hard: '🤏 fast richtig', again: '❌ falsch' };
-const SECTIONS = ['write', 'reading', 'error', 'review', 'done'];
+const SECTIONS = ['write', 'reading', 'queued', 'error', 'review', 'done'];
 const showOnly = (id: string) => {
   for (const s of SECTIONS) $(s).hidden = s !== id;
   scrollTo({ top: 0 });
@@ -117,12 +119,15 @@ export const start = () => {
     } catch {
       return fail('Das Foto konnte ich nicht öffnen. Mach bitte noch eins.');
     }
-    const res = await fetch(`/api/tests/${data.id}/read`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ image, mediaType: 'image/jpeg' }),
-    }).catch(() => null);
-    if (!res) return fail('Keine Verbindung. Versuch es gleich noch mal.');
+    const res = navigator.onLine
+      ? await fetch(`/api/tests/${data.id}/read`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ image, mediaType: 'image/jpeg' }),
+        }).catch(() => null)
+      : null;
+    // Offline: the photo waits on the tablet and is read and finished on reconnect (offline.ts#flushPhotos).
+    if (!res) return queue(image);
     const body = (await res.json().catch(() => ({}))) as { results?: TestResult[]; error?: string; final?: boolean };
     if (!res.ok || !body.results) {
       // Out of photos, but one was read: finish with that reading.
@@ -137,6 +142,16 @@ export const start = () => {
     read = body.results;
     grades = items.map((it) => read.find((r) => r.n === it.n)?.auto ?? 'again');
     showReview();
+  };
+
+  const queue = async (image: string) => {
+    try {
+      // One photo per test waits (a new one replaces it).
+      await savePhoto({ id: `test-${data.id}`, testId: data.id, kidId: data.kidId, lang: items[0]?.lang ?? null, image, at: Date.now() });
+    } catch {
+      return fail('Keine Verbindung, und speichern ging auch nicht. Versuch es gleich noch mal.');
+    }
+    showOnly('queued');
   };
 
   const finish = async () => {
@@ -194,6 +209,12 @@ export const start = () => {
     showOnly('review');
   };
 
+  // A photo taken offline was sent meanwhile: show what the server made of it.
+  const onSent = (e: Event) => {
+    if ((e as CustomEvent<{ testId: string }>).detail?.testId === data.id) location.reload();
+  };
+  document.addEventListener('vt-photo-sent', onSent);
+
   if (data.finished) {
     read = data.results ?? [];
     grades = items.map((it) => read.find((r) => r.n === it.n)?.grade ?? 'again');
@@ -205,6 +226,12 @@ export const start = () => {
       grades = items.map((it) => read.find((r) => r.n === it.n)?.auto ?? 'again');
       showReview();
     }
+    // Sent later, but unreadable: say so (once) and ask for a new photo.
+    const failed = takePhotoFailure(data.id);
+    if (failed) fail(failed);
+    void pendingPhotos().then((ps) => {
+      if (ps.some((p) => p.testId === data.id)) showOnly('queued');
+    });
     // No camera: no test here, with a hint how to allow it (the to-do stays open).
     void deviceState('camera').then((s) => {
       const problem = deviceProblem('camera', s);
@@ -216,4 +243,5 @@ export const start = () => {
       $('camera-help').textContent = s === 'denied' ? DEVICE_HELP.camera : '';
     });
   }
+  return () => document.removeEventListener('vt-photo-sent', onSent);
 };

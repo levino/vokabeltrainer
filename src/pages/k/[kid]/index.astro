@@ -6,7 +6,7 @@ import { conjugationEnabled, db, speechFor } from '../../../lib/config';
 import { conjLanguages } from '../../../lib/conj-db';
 import { kidStreak, tage } from '../../../lib/gamification';
 import { findKid, kidProgress, kidTodos, languageName, UserError } from '../../../lib/db';
-import { countdown, EXAM_FOCUS_DAYS } from '../../../lib/exam';
+import { berlinDate, countdown, EXAM_FOCUS_DAYS } from '../../../lib/exam';
 import { PACKAGE_SIZES } from '../../../lib/packages';
 import { STYLE_ICON, STYLE_PARAM } from '../../../lib/plan';
 import { levelSummary } from '../../../lib/srs';
@@ -47,7 +47,7 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
       </div>
     </div>
 
-    <div class="card todo" id="todos">
+    <div class="card todo" id="todos" data-kid={kid.id} data-day={berlinDate(Date.now())}>
       <h2>Heute zu tun</h2>
       {todos.items.length === 0 ? (
         <p class="big">Dir wurden noch keine Vokabeln zugewiesen. Frag Mama oder Papa!</p>
@@ -66,12 +66,14 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
                     {it.started && <span class="pill started">angefangen{it.style !== 'written' && ` · ${it.started.answered} von ${it.started.tasks}`}</span>}
                     {it.hint && !it.done && <span class="small hint">{it.hint}</span>}
                     <span class="small blocked" hidden></span>
+                    <span class="small local" hidden></span>
                   </span>
                   <span class="go">{it.done ? 'Noch mal' : it.started ? 'Weiter ▶' : 'Los ▶'}</span>
                 </a>
               </li>
             ))}
           </ul>
+          <p id="offline-ready" class="small muted offline-ready" hidden>📥 Für unterwegs geladen: Die Aufgaben gehen auch ohne Internet (außer mündlich).</p>
         </>
       )}
     </div>
@@ -153,6 +155,25 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
   <script>
     import { DEVICE_HELP, deviceProblem, deviceState } from '../../../scripts/devices';
     import { onPage } from '../../../scripts/page';
+    import { showLocalState } from '../../../scripts/offline';
+    // Offline mode (src/scripts/offline.ts): what this tablet did offline, oral switched off without internet.
+    // Downloading today's to-dos starts in src/scripts/pwa.ts once everything waiting was sent.
+    onPage('#todos', () => {
+      const update = () => void showLocalState();
+      update();
+      const box = document.getElementById('todos');
+      const block = (e: Event) => {
+        if ((e.target as Element | null)?.closest?.('.todo-btn.no-net')) e.preventDefault();
+      };
+      box?.addEventListener('click', block);
+      window.addEventListener('online', update);
+      window.addEventListener('offline', update);
+      return () => {
+        box?.removeEventListener('click', block);
+        window.removeEventListener('online', update);
+        window.removeEventListener('offline', update);
+      };
+    });
     // No camera / no microphone here: the test / oral to-do is switched off with a hint how to
     // allow it. It stays open (never booked as something else).
     onPage('#todos', () => {
@@ -194,7 +215,9 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
   .exam { border: 3px solid #fb923c; background: #fff7ed; margin: 1rem 0; display: grid; gap: 0.6rem; }
   .exambar { height: 16px; }
   .feedback { margin: 0; font-size: 1.15rem; }
-  .todo-btn.off { opacity: 0.6; filter: grayscale(0.6); cursor: not-allowed; }
+  .todo-btn.off, .todo-btn.no-net { opacity: 0.6; filter: grayscale(0.6); cursor: not-allowed; }
+  .local { flex-basis: 100%; font-weight: 600; }
+  .offline-ready { margin: 0.6rem 0 0; }
   .blocked { flex-basis: 100%; font-weight: 600; }
   .optional .todo-btn { opacity: 0.85; }
   .started { background: #fef3c7; color: #78350f; }

@@ -1329,15 +1329,20 @@ export const PRACTICE_STYLES: readonly PracticeStyle[] = ['written', 'oral', 'ph
 export const recordReview = async (
   db: D1Database,
   kid: Kid,
-  input: { vocabId: string; direction: Direction; grade: Grade; mode: ReviewMode; style?: PracticeStyle | null },
+  input: { vocabId: string; direction: Direction; grade: Grade; mode: ReviewMode; style?: PracticeStyle | null; clientId?: string | null },
   t = now(),
-) => {
+): Promise<{ dueAt: number | null; duplicate?: true }> => {
   const v = await getVocabInFamily(db, kid.family_id, input.vocabId);
   const style = input.style ?? (input.mode === 'test' ? 'photo' : null);
+  const clientId = input.clientId ?? null;
+  // Sent twice (offline sync, a lost reply): stored once (migration 0024).
+  const isDuplicate = async () =>
+    !!clientId && !!(await db.prepare('SELECT 1 FROM reviews WHERE kid_id = ? AND client_id = ?').bind(kid.id, clientId).first());
+  if (await isDuplicate()) return { dueAt: null, duplicate: true };
   const stmts: D1PreparedStatement[] = [
     db
-      .prepare('INSERT INTO reviews (kid_id, vocab_id, direction, grade, mode, style, reviewed_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(kid.id, v.id, input.direction, input.grade, input.mode, style, t),
+      .prepare('INSERT INTO reviews (kid_id, vocab_id, direction, grade, mode, style, reviewed_at, client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(kid.id, v.id, input.direction, input.grade, input.mode, style, t, clientId),
   ];
   let dueAt: number | null = null;
   if (input.mode === 'practice') {
@@ -1378,7 +1383,13 @@ export const recordReview = async (
         .bind(kid.id, v.id, input.direction, ALGORITHM, next.state, next.dueAt, input.grade === 'again' ? 1 : 0, counted, t, days.goodDays, days.lastGoodDay),
     );
   }
-  await db.batch(stmts);
+  try {
+    // One batch = one transaction: a second copy arriving at the same time fails on the unique index as a whole.
+    await db.batch(stmts);
+  } catch (e) {
+    if (await isDuplicate()) return { dueAt: null, duplicate: true };
+    throw e;
+  }
   return { dueAt };
 };
 
@@ -2412,7 +2423,10 @@ export const endTaskRound = (db: D1Database, kidId: string, roundId: string, t =
   db.prepare("UPDATE task_rounds SET status = 'done', updated_at = ? WHERE id = ? AND kid_id = ? AND status = 'open'").bind(t, roundId, kidId).run();
 
 /** Today's started, unfinished to-dos: tasks answered of all (task key →).
- * Written tests count as started once made (tests table). */
+ * A round counts as started from its first answer, a written test once a
+ * photo of it was read: opening the kid page online makes all of today's
+ * rounds and the test ahead (offline mode, src/scripts/offline.ts), so being
+ * made says nothing. */
 const startedTasks = async (db: D1Database, kid: Kid, t: number) => {
   const [rounds, tests] = await Promise.all([
     db
@@ -2420,7 +2434,7 @@ const startedTasks = async (db: D1Database, kid: Kid, t: number) => {
       .bind(kid.id, berlinDate(t))
       .all<{ task: string; tasks: number; progress: string }>(),
     db
-      .prepare('SELECT items, total FROM tests WHERE kid_id = ? AND finished_at IS NULL AND created_at >= ?')
+      .prepare("SELECT items, total FROM tests WHERE kid_id = ? AND finished_at IS NULL AND created_at >= ? AND source = 'photo'")
       .bind(kid.id, berlinDayStart(t))
       .all<{ items: string; total: number }>(),
   ]);
@@ -2432,7 +2446,7 @@ const startedTasks = async (db: D1Database, kid: Kid, t: number) => {
     } catch {
       p = null;
     }
-    out.set(r.task, { answered: p?.attempts ?? 0, tasks: r.tasks });
+    if (p && (p.attempts > 0 || p.pos > 0)) out.set(r.task, { answered: p.attempts, tasks: r.tasks });
   }
   for (const x of tests.results) {
     const lang = (JSON.parse(x.items) as TestItem[])[0]?.lang;

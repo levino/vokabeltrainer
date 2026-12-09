@@ -5,8 +5,10 @@
  * bounded runtime cache. Align with the speech feature's route if it differs. */
 export const AUDIO_PATH_PREFIX = '/api/audio/';
 
-/** Max. entries per runtime cache (oldest are evicted first). */
-export const AUDIO_CACHE_MAX = 300;
+/** Max. entries per runtime cache (oldest are evicted first). Audio: today's
+ * rounds of all languages are downloaded ahead for the offline mode (prompts,
+ * answers, all multiple-choice options – a few hundred small clips). */
+export const AUDIO_CACHE_MAX = 1500;
 export const PAGES_CACHE_MAX = 40;
 
 /** Offline fallback page (public/offline.html), always precached. */
@@ -100,3 +102,17 @@ export const overflow = <T>(keys: readonly T[], max: number): T[] => (keys.lengt
 
 /** Files of the client build that go into the precache. */
 export const precacheable = (path: string) => /^\/_astro\/.+\.(js|css|woff2?|svg|png|webp)$/.test(path) || /^\/icon[\w-]*\.(png|svg)$/.test(path) || path === OFFLINE_URL;
+
+/** The written test of a to-do (/k/<kid>/test?lang=…) redirects to today's test
+ * (/k/<kid>/test/<id>). For the offline mode the test page is also stored under
+ * the to-do's URL, so the to-do opens offline. Only this redirect: any other
+ * (e.g. back to the kid page) is never stored under the requested URL. */
+export const redirectAlias = (requestUrl: string, finalUrl: string): boolean => {
+  try {
+    const from = new URL(requestUrl);
+    const to = new URL(finalUrl);
+    return from.origin === to.origin && /^\/k\/[^/]+\/test$/.test(from.pathname) && /^\/[^/]+$/.test(to.pathname.slice(from.pathname.length)) && to.pathname.startsWith(from.pathname);
+  } catch {
+    return false;
+  }
+};
