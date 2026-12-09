@@ -257,3 +257,21 @@ export const pickMcRound = <C>(
   add(fresh, n, false, true);
   return out;
 };
+
+/** Picks a round while keeping clear of words already in another of today's
+ * to-dos of the language (the test and the rounds are made together when the
+ * kid page downloads them for offline use): first from the other words; only
+ * when they don't fill the round, the rest comes from the avoided ones. */
+export const pickAvoiding = <C, P>(
+  cands: WordCandidate<C>[],
+  n: number,
+  avoid: ReadonlySet<string> | undefined,
+  pick: (cands: WordCandidate<C>[], n: number) => P[],
+  idOf: (p: P) => string,
+): P[] => {
+  if (!avoid?.size) return pick(cands, n);
+  const first = pick(cands.filter((c) => !avoid.has(c.vocabId)), n);
+  if (first.length >= n) return first;
+  const have = new Set(first.map(idOf));
+  return [...first, ...pick(cands.filter((c) => avoid.has(c.vocabId) && !have.has(c.vocabId)), n - first.length)];
+};

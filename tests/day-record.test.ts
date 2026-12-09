@@ -231,4 +231,27 @@ describe('day record (stored)', () => {
     expect(r!.finished_at).toBe(played + 300_000);
     expect((await record(kid.id, '2026-12-06'))!.done).toEqual(['en:mc']);
   });
+
+  it('an offline round sent after the night run is still added to its closed day (done only)', async () => {
+    const { kid } = await setup('late', 'Tim', 6);
+    await data.kidTodos(db, kid, T);
+    await data.closeDays(db, NIGHT);
+    const closed = (await record(kid.id, '2026-12-06'))!;
+    expect(closed).toMatchObject({ done: [], closed: true });
+    const played = Date.UTC(2026, 11, 6, 19);
+    await g.recordRound(db, kid, { id: 'round-late-1', mode: 'learn', cards: 5, firstTryGood: 5, tasks: 5, startedAt: played, durationMs: 300_000, lang: 'en', style: 'mc' }, NIGHT + DAY);
+    await g.recordRound(db, kid, { id: 'round-late-2', mode: 'learn', cards: 5, firstTryGood: 5, tasks: 5, startedAt: played + 1000, durationMs: 300_000, lang: 'en', style: 'mc' }, NIGHT + DAY);
+    expect(await record(kid.id, '2026-12-06')).toEqual({ ...closed, done: ['en:mc'] });
+  });
+
+  it("today's to-dos of a language keep clear of each other's words where possible", async () => {
+    const { kid, words } = await setup('apart', 'Uma', 30);
+    for (const v of words.slice(0, 12)) await data.recordReview(db, kid, { vocabId: v.id, direction: 'to_foreign', grade: 'good', mode: 'learn', style: 'oral' }, T - 3 * DAY);
+    const test = await data.todaysTest(db, kid, 'en', T);
+    const oral = (await data.startTaskRound(db, kid, { lang: 'en', style: 'oral' }, T + 1000))!.round!;
+    const inTest = new Set(test.items.map((it) => it.vocab_id));
+    expect(oral.cards.filter((c) => !c.intro && inTest.has(c.vocabId))).toEqual([]);
+    expect(oral.tasks).toBe(test.items.length);
+    expect([...(await data.wordsInTodaysTodos(db, kid, 'en', T + 2000))].length).toBeGreaterThanOrEqual(test.items.length + oral.tasks);
+  });
 });

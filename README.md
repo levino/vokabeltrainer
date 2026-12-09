@@ -560,7 +560,11 @@ geschickt – bei jedem Seitenaufruf, wenn das Netz zurückkommt und wenn die Ap
 bei geschlossener App. Alles ist idempotent: Antworten tragen eine auf dem Tablet erzeugte id
 (`reviews.client_id`, Migration 0024 – doppelt gesendet wird einmal gespeichert), Runden ihre Runden-id,
 ein Test wird nur einmal abgeschlossen. Gezählt wird für den Tag, an dem gespielt wurde (Antwort `at`,
-Runde `startedAt` + Dauer, Test: Zeitpunkt des Fotos, je höchstens 7 Tage zurück). Der Server ist die
+Runde `startedAt` + Dauer, Test: Zeitpunkt des Fotos, je höchstens 7 Tage zurück). Kommt eine Runde oder ein Test erst nach dem
+nächtlichen Abschluss an, wird die Aufgabe trotzdem beim gespielten Tag in `done` ergänzt – die einzige
+Änderung, die ein abgeschlossener Tag erlaubt (nur hinzufügen, `required` bleibt). Weil Test und Runden einer
+Sprache zusammen angelegt werden, meiden sie nach Möglichkeit die Wörter der anderen offenen Aufgaben des
+Tages (`wordsInTodaysTodos`, `pickAvoiding`). Der Server ist die
 Wahrheit, es gibt keine Konfliktanzeige. Unten links zeigt die App, was noch wartet
 („☁️ 3 Antworten warten auf Upload“).
 Anmeldung, OAuth, `/mcp` und die API laufen nie über den Cache; beim Abmelden werden die gemerkten

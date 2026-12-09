@@ -4,7 +4,7 @@ import { berlinDate, daysBetween, examCoverage, examDueAt, type ExamItemState, e
 import { ASKED, mixDirections, withIntros } from './directions';
 import { languageName } from './langs';
 import { judgeAnswer, type Verdict } from './match';
-import { DEFAULT_ROUND_SIZE, MAX_ROUND_SIZE, newWordBudget, NEW_WORDS_PER_ROUND, type PackageSize, TODO_ROUNDS_PER_DAY, pickKnownRound, pickMcRound, roundCap, roundCounts, roundRobin, seededRand, type WordCandidate } from './packages';
+import { DEFAULT_ROUND_SIZE, MAX_ROUND_SIZE, newWordBudget, NEW_WORDS_PER_ROUND, type PackageSize, TODO_ROUNDS_PER_DAY, pickAvoiding, pickKnownRound, pickMcRound, roundCap, roundCounts, roundRobin, seededRand, type WordCandidate } from './packages';
 import { type ExamIntroInput, examIntros, finalRequired, parseKeys, planSettings, updateRequired } from './day-record';
 import { buildTodos, doneKey, sortTodos, TEST_WORDS, TODO_STYLES, type TodoExamInput, type TodoItem, type TodoLangInput } from './plan';
 import { voiceFor } from './voices';
@@ -931,6 +931,8 @@ export interface PackageOptions {
   tag?: string;
   /** Multiple choice of exactly these words, as practice (after a written test). */
   words?: string[];
+  /** Words to leave out where possible (in another of today's to-dos, wordsInTodaysTodos). */
+  avoid?: ReadonlySet<string>;
 }
 
 /** An upcoming test of the kid with its words (one language or several). */
@@ -1108,7 +1110,10 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
       const examSoon = ctx.exams.some((e) => e.daysLeft <= NO_NEW_BEFORE_EXAM_DAYS);
       // New words of the normal vocabulary: per round, and per day and language (kids.daily_new_limit).
       const left = ctx.lang ? Math.max(0, newWordsPerDay(kid) - (await newWordsOnDay(db, kid.id, ctx.lang, t))) : 0;
-      picks = pickMcRound(ctx.cands, n, { ...pick, introduce, newBudget: Math.min(left, newWordBudget({ examSoon })), maxNew: left });
+      const mcOpts = { ...pick, introduce, newBudget: Math.min(left, newWordBudget({ examSoon })), maxNew: left };
+      // Avoiding today's other to-dos only if the other words fill the round (the new-word budget is per round).
+      const others = opts.avoid?.size ? pickMcRound(ctx.cands.filter((c) => !opts.avoid!.has(c.vocabId)), n, mcOpts) : [];
+      picks = others.length >= n ? others : pickMcRound(ctx.cands, n, mcOpts);
     }
     const chosen = picks.map((p) => (p.practice ? { ...p.cand.card, practice: true } : p.cand.card));
     const withIntro = withIntros(chosen, ctx.seen, (c) => toCard(ctx.byWord.get(c.vocabId)!, 'to_native', true));
@@ -1119,7 +1124,7 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
     cards = mixDirections(mc.cards.filter((c) => asked.has(c.vocabId)));
   } else {
     // Filled with new words when too few are known: those are met first ("Kennenlernen").
-    const chosen = pickKnownRound(ctx.cands, n, pick).map((c) => c.card);
+    const chosen = pickAvoiding(ctx.cands, n, opts.avoid, (cs, k) => pickKnownRound(cs, k, pick), (c) => c.vocabId).map((c) => c.card);
     cards = mixDirections(withIntros(chosen, ctx.seen, (c) => toCard(ctx.byWord.get(c.vocabId)!, 'to_native', true)));
   }
   const examIds = new Set(ctx.exams.flatMap((e) => e.rows.map((r) => r.vocab_id)));
@@ -1588,11 +1593,12 @@ const toTest = (r: TestRow): Test => ({ ...r, items: JSON.parse(r.items), result
 export const GRADE_WORD: Record<Grade, string> = { good: 'richtig', hard: 'fast richtig', again: 'falsch' };
 
 /** Starts a written test in one language (`lang`; default: the first assigned). */
-export const createTest = async (db: D1Database, kid: Kid, opts: { lang?: string; n?: number } = {}, t = now()) => {
+export const createTest = async (db: D1Database, kid: Kid, opts: { lang?: string; n?: number; avoid?: ReadonlySet<string> } = {}, t = now()) => {
   const ctx = await loadWordCandidates(db, kid, { lang: opts.lang }, t);
   const n = Math.max(1, Math.min(MAX_ROUND_SIZE, opts.n ?? TEST_WORDS));
   // Known words first, filled with recently seen and then new words (pickKnownRound).
-  const picked = pickKnownRound(ctx.cands, n, { now: t, todayStart: startOfToday(t), rng: seededRand(`test|${kid.id}|${t}`) });
+  const pick = { now: t, todayStart: startOfToday(t), rng: seededRand(`test|${kid.id}|${t}`) };
+  const picked = pickAvoiding(ctx.cands, n, opts.avoid, (cs, k) => pickKnownRound(cs, k, pick), (c) => c.vocabId);
   if (!picked.length) throw new UserError('In dieser Sprache gibt es noch keine Wörter für einen Test.');
   const items: TestItem[] = picked.map(({ card: c }, i) => ({ n: i + 1, vocab_id: c.vocabId, direction: c.direction, prompt: c.prompt, expected: c.answer, lang: c.answerLang }));
   const test: Test = { id: newId(), kid_id: kid.id, items, results: null, source: null, reads: 0, score: null, total: items.length, created_at: t, finished_at: null, exam_id: null };
@@ -1627,7 +1633,7 @@ export const openTest = async (db: D1Database, kid: Kid, t = now(), lang?: strin
 export const todaysTest = async (db: D1Database, kid: Kid, lang?: string, t = now()) => {
   const open = await openTest(db, kid, t, lang);
   if (open) return open;
-  const made = await createTest(db, kid, { lang }, t);
+  const made = await createTest(db, kid, { lang, avoid: lang ? await wordsInTodaysTodos(db, kid, lang, t) : undefined }, t);
   const first = await openTest(db, kid, t, made.items[0]?.lang);
   if (first && first.id !== made.id) {
     await db.prepare('DELETE FROM tests WHERE id = ? AND finished_at IS NULL').bind(made.id).run();
@@ -2242,7 +2248,19 @@ export const todayRecord = async (db: D1Database, kid: Kid, t = now()) => {
 export const markRoundDone = async (db: D1Database, kid: Kid, key: string, at: number) => {
   const date = berlinDate(at);
   const row = await dayRow(db, kid.id, date);
-  if (row?.closed_at) return;
+  if (row?.closed_at) {
+    // Played offline, sent after the night closed the day: the only change a closed record
+    // allows – the to-do is added to `done` (never removed, `required` unchanged). The callers
+    // accept a played time at most 7 days back (recordRound, /api/tests/<id>/finish).
+    await db
+      .prepare(
+        `UPDATE day_records SET done = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(day_records.done) UNION SELECT ?3))
+         WHERE kid_id = ?1 AND date = ?2 AND NOT EXISTS (SELECT 1 FROM json_each(day_records.done) WHERE value = ?3)`,
+      )
+      .bind(kid.id, date, key)
+      .run();
+    return;
+  }
   // Today without a record yet: computed now (the round is already stored).
   if (!row && date === berlinDate(now())) {
     await todayRecord(db, kid, now());
@@ -2382,6 +2400,28 @@ const toTaskRound = (r: TaskRoundRow): TaskRound => {
   };
 };
 
+/** Words (vocab ids) in today's open to-dos of a language: open rounds and the
+ * open written test. A new to-do round or test avoids them where it can. */
+export const wordsInTodaysTodos = async (db: D1Database, kid: Kid, lang: string, t = now()) => {
+  const [rounds, tests] = await Promise.all([
+    db
+      .prepare("SELECT cards FROM task_rounds WHERE kid_id = ? AND date = ? AND lang = ? AND status = 'open'")
+      .bind(kid.id, berlinDate(t), lang)
+      .all<{ cards: string }>(),
+    db
+      .prepare('SELECT items FROM tests WHERE kid_id = ? AND finished_at IS NULL AND created_at >= ?')
+      .bind(kid.id, berlinDayStart(t))
+      .all<{ items: string }>(),
+  ]);
+  const ids = new Set<string>();
+  for (const r of rounds.results) for (const c of JSON.parse(r.cards) as SessionCard[]) if (!c.intro) ids.add(c.vocabId);
+  for (const x of tests.results) {
+    const items = JSON.parse(x.items) as TestItem[];
+    if (items[0]?.lang === lang) for (const it of items) ids.add(it.vocab_id);
+  }
+  return ids;
+};
+
 /** Today's unfinished round of a to-do, if the kid started one. */
 export const openTaskRound = async (db: D1Database, kid: Kid, task: string, t = now()) => {
   const row = await db
@@ -2395,7 +2435,7 @@ export const openTaskRound = async (db: D1Database, kid: Kid, task: string, t = 
  * two taps at once make one round. Null when the language has no words.
  * mcMissing: words of the round without stored distractors yet. */
 export const startTaskRound = async (db: D1Database, kid: Kid, o: { lang: string; style: 'mc' | 'oral' }, t = now()) => {
-  const pkg = await buildPackage(db, kid, { mode: o.style, lang: o.lang }, t);
+  const pkg = await buildPackage(db, kid, { mode: o.style, lang: o.lang, avoid: await wordsInTodaysTodos(db, kid, o.lang, t) }, t);
   if (!pkg.lang || !pkg.cards.length) return null;
   const id = newId();
   await db
