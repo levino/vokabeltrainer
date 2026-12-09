@@ -48,7 +48,7 @@ describe('ttsText: card text → what the voice reads', () => {
   });
   it('is what the server sends to Azure', () => {
     expect(speakableText('jdm. etw. geben', 'de')).toBe('jemandem etwas geben');
-    expect(ssml(speakableText('der/die', 'de'), voiceFor('de')!)).toContain('<lang xml:lang="de-DE">der oder die</lang>');
+    expect(ssml(speakableText('der/die', 'de'), voiceFor('de')!)).toContain('<prosody rate="-20%">der oder die</prosody>');
   });
 });
 
@@ -56,7 +56,7 @@ describe('language → voice', () => {
   it('maps codes and region variants to the voice of that language', () => {
     expect(voiceFor('de')?.locale).toBe('de-DE');
     expect(voiceFor('DE')?.locale).toBe('de-DE');
-    expect(voiceFor('de-de')?.voice).toBe('de-DE-Seraphina:DragonHDLatestNeural');
+    expect(voiceFor('de-de')?.voice).toBe('de-DE-KatjaNeural');
     expect(voiceFor('de_AT')?.locale).toBe('de-DE');
     expect(voiceFor('en-us')?.locale).toBe('en-GB');
     expect(voiceFor('la')).toBeNull();

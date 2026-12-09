@@ -1,6 +1,6 @@
 import { judgeAnswer } from './match';
 import { ttsText } from './tts-text';
-import { hasPronunciation, type Voice, voiceFor } from './voices';
+import { baseLang, hasPronunciation, TTS_VERSION, type Voice, voiceFor } from './voices';
 import { silentWav } from './wav';
 
 /** Azure AI Speech over REST: neural text-to-speech (cached in R2) and
@@ -33,17 +33,16 @@ export interface Synthesizer {
   synthesize(text: string, voice: Voice): Promise<ArrayBuffer>;
 }
 
-/** Slightly slower than normal: the listeners are learning the word. Only
- * for the standard neural voices: DragonHD voices ignore <prosody> (Azure
- * lists it as unsupported for them). */
-export const SPEAK_RATE = '-10%';
+/** Clearly slower than normal: the listeners are kids learning the word.
+ * Standard neural voices honour it; DragonHD voices ignore <prosody> (Azure
+ * lists it as unsupported for them), which is why VOICES has none of them. */
+export const SPEAK_RATE = '-20%';
 
-/** Bumped when the SSML or the text normalisation changes: new R2 keys, so
- * clips made the old way are never served again. v2: <lang> pins the
- * speaking language of the multilingual DragonHD voices (before, they
- * auto-detected it and read short German words with an English accent, and
- * got the unsupported <prosody rate="-10%">); ttsText normalisation. */
-const SSML_VERSION = 'v2';
+/** Bumped when the voices, the SSML or the text normalisation change: new R2
+ * keys (and new clip URLs, see TTS_VERSION), so clips made the old way are
+ * never served again. v2: <lang> for DragonHD, ttsText normalisation.
+ * v3: standard neural voices at SPEAK_RATE, phoneme hints, "?" kept. */
+const SSML_VERSION = TTS_VERSION;
 
 /** What gets read: the card text, normalised for speech in `lang` (tts-text.ts).
  * Used for the cache key, so the queue (pre-generation) and the play route agree. */
@@ -56,12 +55,35 @@ export const isHdVoice = (voice: Voice): boolean => voice.voice.includes(':');
 export const escapeXml = (s: string): string =>
   s.replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c]!);
 
+/** French words that are also English loanwords: the standard voice reads
+ * a lone „porter“ as the beer (/pɔʁtɛʁ/). Outside a noun phrase („le porter“)
+ * they are the verb, so the voice gets its IPA. */
+export const FR_PHONEMES: Record<string, string> = {
+  porter: 'pɔʁte',
+  reporter: 'ʁəpɔʁte',
+  supporter: 'sypɔʁte',
+  poster: 'pɔste',
+  tester: 'tɛste',
+};
+const FR_WORD = new RegExp(
+  `(?<!(?<![\\p{L}])(?:le|un|du|au|ce|cet|mon|ton|son|notre|votre|leur)\\s+)(?<![\\p{L}])(${Object.keys(FR_PHONEMES).join('|')})(?![\\p{L}])`,
+  'giu',
+);
+
+/** Pronunciation hints (<phoneme>) for the escaped text. */
+export const phonemeHints = (escaped: string, voice: Voice): string =>
+  baseLang(voice.locale) === 'fr'
+    ? escaped.replace(FR_WORD, (w: string) => `<phoneme alphabet="ipa" ph="${FR_PHONEMES[w.toLowerCase()]}">${w}</phoneme>`)
+    : escaped;
+
+/** SSML for one clip. Standard voices: slower (<prosody rate>); a "?" stays in
+ * the text and gives the question its rising intonation. */
 export const ssml = (text: string, voice: Voice): string =>
   `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${voice.locale}">` +
   `<voice name="${voice.voice}">` +
   (isHdVoice(voice)
     ? `<lang xml:lang="${voice.locale}">${escapeXml(text)}</lang>`
-    : `<prosody rate="${SPEAK_RATE}">${escapeXml(text)}</prosody>`) +
+    : `<prosody rate="${SPEAK_RATE}">${phonemeHints(escapeXml(text), voice)}</prosody>`) +
   `</voice></speak>`;
 
 /** Tries per clip: a transient Azure error (5xx, 429, timeout, network) gets
