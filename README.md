@@ -193,10 +193,14 @@ stattdessen `ANTHROPIC_API_KEY=…` in `.dev.vars` eintragen.
   Clip beim ersten Tippen (≈ 0,8 s). Einmalig für alle vorhandenen Wörter:
   `NODE_USE_ENV_PROXY=1 node scripts/backfill-tts.mjs` (`--dry-run` zählt nur; auch nach einer
   Änderung von `SSML_VERSION`, dann haben alle Clips neue Schlüssel).
-- **Stimmen** (`src/lib/voices.ts`): wo vorhanden Azure-DragonHD-Stimmen (de Seraphina, en-GB Sonia,
-  fr Vivienne, es Ximena, it Isabella, zh Xiaochen, ja Nanami; Sprache per `<lang>` festgelegt), sonst
-  Standard-Neural (nl Fenna, pt-PT Raquel, ru Svetlana, pl Zofia, tr Emel, el Athina, sv Sofie,
-  da Christel). Latein hat keine Stimme: kein 🔊.
+- **Stimmen** (`src/lib/voices.ts`): Azure-Standard-Neural-Stimmen (de Katja, en-GB Sonia,
+  fr Denise, es Elvira, it Elsa, nl Fenna, pt-PT Raquel, ru Svetlana, pl Zofia, tr Emel, zh Xiaoxiao,
+  ja Nanami, el Athina, sv Sofie, da Christel), alle mit `<prosody rate="-20%">` (`SPEAK_RATE`) langsamer
+  für Kinder. DragonHD-Stimmen ignorieren `<prosody>` und lassen sich nicht verlangsamen. Französische
+  Verben, die auch englische Lehnwörter sind („porter“, „poster“ …), bekommen ein `<phoneme>`
+  (`FR_PHONEMES` in `src/lib/speech.ts`). Ein „?“ bleibt im Text (Frage-Intonation). Die Abspiel-Route
+  liest den Text aus dem rohen Pfad (`audioText`), nicht aus Astros `params` (die lassen `%3F` stehen).
+  Latein hat keine Stimme: kein 🔊.
 - **Fehler:** Azure-Fehler (5xx, 429, Timeout, Netz) versucht der Server ein zweites Mal
   (`SYNTH_TRIES`). Der Browser versucht einen Clip dreimal (Pausen 0,5 s und 1,5 s,
   `src/lib/play-retry.ts`); klappt es nicht, zeigt der Lautsprecher kurz 🔇 und eine kleine Leiste

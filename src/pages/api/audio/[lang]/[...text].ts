@@ -2,7 +2,7 @@ import type { APIRoute } from 'astro';
 import { audioStore, db, speechFor } from '../../../../lib/config';
 import { cachedSpeech, SpeechError } from '../../../../lib/speech';
 import { failureDetail, logTtsFailure } from '../../../../lib/tts-failures';
-import { MAX_SPEAK_CHARS, voiceFor } from '../../../../lib/voices';
+import { audioText, MAX_SPEAK_CHARS, voiceFor } from '../../../../lib/voices';
 
 /** GET /api/audio/<lang>/<text> (text URL-encoded, see audioUrl in
  * src/lib/voices.ts) → the clip: Azure neural voice, cached in R2 and
@@ -11,10 +11,14 @@ import { MAX_SPEAK_CHARS, voiceFor } from '../../../../lib/voices';
  * errors once); a failure is logged in tts_failures (src/lib/tts-failures.ts)
  * and answered 502, and the browser shows „Kein Ton verfügbar“ – it never
  * reads with its own voice. Behind the login like every /api route. One stable URL per voice + text, immutable: the browser and the
- * PWA service worker (cache-first on /api/audio/) keep it. */
-export const GET: APIRoute = async ({ params, url }) => {
-  const lang = params.lang ?? '';
-  const text = params.text ?? '';
+ * PWA service worker (cache-first on /api/audio/) keep it.
+ * Language and text come from the raw request path (audioText), not from
+ * Astro's params or context.url: Astro decodes those with decodeURI, which
+ * keeps "?" as "%3F" (read aloud as "3F"). */
+export const GET: APIRoute = async ({ request, url }) => {
+  const parsed = audioText(new URL(request.url).pathname);
+  if (!parsed) return new Response('Bad request', { status: 400 });
+  const { lang, text } = parsed;
   if (!voiceFor(lang) || !text.trim() || text.length > MAX_SPEAK_CHARS) return new Response('Bad request', { status: 400 });
   const { synth } = speechFor(url);
   if (!synth) return Response.json({ error: 'Vorlesen ist nicht eingerichtet.' }, { status: 503 });
