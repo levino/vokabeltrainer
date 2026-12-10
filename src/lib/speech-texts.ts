@@ -74,15 +74,6 @@ export const clipForFamily = async (db: D1Database, familyId: string, ref: ClipR
   return r ? wordClip(r, ref.side) : null;
 };
 
-/** Every clip of a word (both sides and its distractors) – queue consumer.
- * null: no such word. */
-export const clipsOfWord = async (db: D1Database, vocabId: string): Promise<Clip[] | null> => {
-  const r = await db.prepare(`${WORD_SELECT} WHERE v.id = ?`).bind(vocabId).first<WordRow>();
-  if (!r) return null;
-  const options = (await db.prepare(`${OPTION_SELECT} WHERE d.vocab_id = ? ORDER BY d.position`).bind(vocabId).all<OptionRow>()).results;
-  return [wordClip(r, 'foreign'), wordClip(r, 'native'), ...options.map(optionClip)];
-};
-
 // ─────────────────────────────── clip URLs of a round ───────────────────────────────
 
 /** What a learning card needs to say where its clips are. */
@@ -106,7 +97,7 @@ export interface CardAudio {
 export const promptRef = (c: Pick<AudioCard, 'vocabId' | 'intro'>): ClipRef => ({ vocabId: c.vocabId, side: c.intro ? 'foreign' : 'native' });
 export const answerRef = (c: Pick<AudioCard, 'vocabId' | 'intro'>): ClipRef => ({ vocabId: c.vocabId, side: c.intro ? 'native' : 'foreign' });
 
-/** The words whose clips a round plays (the queue makes them, clipsOfWord). */
+/** The words whose clips a round plays. */
 export const wordsOfCards = (cards: readonly AudioCard[]): string[] => [
   ...new Set(cards.flatMap((c) => [c.vocabId, ...(c.mcRefs ?? []).flatMap((r) => (r && !isDistractorRef(r) ? [r.vocabId] : []))])),
 ];

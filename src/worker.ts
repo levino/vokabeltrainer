@@ -4,11 +4,18 @@ import { backgroundSynthesizer, type SpeechVars } from './lib/config';
 import { mcpHandler } from './lib/mcp/handler';
 import { providerOptions } from './lib/mcp/provider';
 import { claudeDistractors } from './lib/distractors';
-import { closeDays, makeDistractors } from './lib/db';
-import { clipsOfWord } from './lib/speech-texts';
+import { closeDays } from './lib/db';
 import { localHour } from './lib/gamification/store';
-import { consumeClips, consumeDistractors, isDistractorJob, type JobQueue } from './lib/tts-queue';
-import { failureDetail, logTtsFailure, resolveTtsFailure } from './lib/tts-failures';
+import { type QueueDeps, processVocabQueue, refreshClips } from './lib/vocab-queue';
+
+/** What the word worker uses here: Haiku and Azure when configured. */
+const queueDeps = (env: Env): QueueDeps => {
+  const vars = env as unknown as SpeechVars;
+  return { generate: vars.ANTHROPIC_API_KEY ? claudeDistractors(vars.ANTHROPIC_API_KEY) : null, synth: backgroundSynthesizer(vars), store: env.AUDIO };
+};
+
+/** Every 5 minutes (wrangler.jsonc): retries of the word queue, clips of finished words (backfill, voice change). */
+const QUEUE_CRON = '*/5 * * * *';
 
 const providers = new Map<string, OAuthProvider>();
 
@@ -22,41 +29,25 @@ export default {
     }
     return provider.fetch(request, env, ctx);
   },
-  /** Consumer of vokabeltrainer-tts: pre-generates read-aloud clips into R2. */
+  /** Consumer of vokabeltrainer-tts: every message only wakes the word worker (src/lib/vocab-queue.ts). */
   async queue(batch, env) {
-    const speech = batch.messages.filter((m) => !isDistractorJob(m.body));
-    const distractors = batch.messages.filter((m) => isDistractorJob(m.body));
-    const synth = backgroundSynthesizer(env as unknown as SpeechVars);
-    const stats = await consumeClips(speech, {
-      store: env.AUDIO,
-      synth,
-      clips: (vocabId) => clipsOfWord(env.DB, vocabId),
-      failed: (c, e) =>
-        logTtsFailure(env.DB, {
-          lang: c.lang,
-          spoken: c.spoken,
-          text: c.text,
-          side: c.side,
-          vocabId: c.vocabId,
-          distractorId: c.distractorId,
-          listId: c.listId,
-          source: 'queue',
-          synthId: synth?.id,
-          ...failureDetail(e),
-        }),
-      made: (c) => resolveTtsFailure(env.DB, c.lang, c.spoken),
-    });
-    const ttsQueue = (env as unknown as { TTS_QUEUE?: JobQueue }).TTS_QUEUE ?? null;
-    // Multiple-choice distractors (src/lib/distractors.ts), made by Claude.
-    const key = (env as unknown as SpeechVars).ANTHROPIC_API_KEY;
-    const generate = key ? claudeDistractors(key) : null;
-    const dStats = await consumeDistractors(distractors, generate ? (id) => makeDistractors(env.DB, generate, id, undefined, ttsQueue) : null);
-    console.log('tts queue', batch.queue, JSON.stringify(stats), 'distractors', JSON.stringify(dStats));
+    for (const m of batch.messages) m.ack();
+    const stats = await processVocabQueue(env.DB, queueDeps(env));
+    console.log('vocab queue', JSON.stringify(stats));
   },
-  /** Cron triggers (wrangler.jsonc, 01:00 and 02:00 UTC): the one that is
-   * 03:00 in Germany (CET or CEST) closes the previous day of every kid – its
-   * record of required and done to-dos is fixed from then on (db.ts#closeDays). */
+  /** Cron triggers (wrangler.jsonc): every 5 minutes the word queue and the
+   * clips; at 01:00 and 02:00 UTC the one that is 03:00 in Germany (CET or
+   * CEST) writes the to-dos of the previous day of every kid (db.ts#closeDays). */
   async scheduled(controller, env, ctx) {
+    if (controller.cron === QUEUE_CRON) {
+      const deps = queueDeps(env);
+      ctx.waitUntil(
+        processVocabQueue(env.DB, deps)
+          .then(async (stats) => console.log('vocab queue (cron)', JSON.stringify(stats), 'clips refreshed', await refreshClips(env.DB, deps)))
+          .catch((e) => console.error('vocab queue (cron) failed', e)),
+      );
+      return;
+    }
     if (localHour(controller.scheduledTime) !== 3) return;
     ctx.waitUntil(closeDays(env.DB, controller.scheduledTime).then((n) => console.log('days closed', n)));
   },

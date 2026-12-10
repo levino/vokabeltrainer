@@ -2,12 +2,11 @@
 import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
 import ReportProblem from '../../../components/ReportProblem.astro';
-import { db, speechFor, speechQueue } from '../../../lib/config';
-import { buildPackage, examItemStates, findKid, findList, getExamOfKid, kidWordsWithoutDistractors, languageName, markDistractorsNeeded, openTaskRound, oralLang, startRound, startTaskRound, type TaskRound, testWrongWords, UserError } from '../../../lib/db';
+import { db, speechFor } from '../../../lib/config';
+import { buildPackage, examItemStates, findKid, findList, getExamOfKid, languageName, openTaskRound, oralLang, startRound, startTaskRound, type TaskRound, testWrongWords, UserError } from '../../../lib/db';
 import { recordRound } from '../../../lib/gamification';
 import { doneKey } from '../../../lib/plan';
-import { enqueueClips, enqueueDistractors } from '../../../lib/tts-queue';
-import { withAudio, wordsOfCards } from '../../../lib/speech-texts';
+import { withAudio } from '../../../lib/speech-texts';
 import { berlinDate, daysBetween } from '../../../lib/exam';
 import { parsePackageSize, ROUND_TIME_MS } from '../../../lib/packages';
 import { examForPractice, examPractices, nextPracticeWords, practiceChunks } from '../../../lib/exam-practice';
@@ -61,7 +60,6 @@ const lang = listId ? undefined : training?.lang || q.get('lang') || practice?.t
 const oralBlocked = style === 'oral' && (!oralReady || (!!lang && !oralLang(lang)));
 const isTask = style !== null && !oralBlocked && !practice && !training && !listId && !q.get('tag') && q.get('n') == null && !!lang;
 let taskRound: TaskRound | null = null;
-let taskMissing: string[] = [];
 if (isTask) {
   taskRound = await openTaskRound(db(), kid, doneKey(lang!, style!));
   // All cards through but never reported (left during "Zum Schluss nochmal"): booked from what was answered, then a new round.
@@ -75,12 +73,11 @@ if (isTask) {
       throw e;
     });
     taskRound = made?.round ?? null;
-    taskMissing = made?.mcMissing ?? [];
   }
 }
 const taskExam = taskRound?.examId ? await getExamOfKid(db(), kid, taskRound.examId).catch(() => null) : null;
 const pkg = taskRound
-  ? { cards: taskRound.cards, tasks: taskRound.tasks, lang: taskRound.lang, exam: taskExam, examWords: taskExam ? taskRound.examWords : 0, mcMissing: taskMissing }
+  ? { cards: taskRound.cards, tasks: taskRound.tasks, lang: taskRound.lang, exam: taskExam, examWords: taskExam ? taskRound.examWords : 0 }
   : style === null || oralBlocked || isTask
     ? null
     : await buildPackage(db(), kid, {
@@ -95,16 +92,6 @@ const pkg = taskRound
         throw e;
       });
 if (style !== null && !oralBlocked && !pkg) return Astro.redirect(training ? `/k/${kid.id}/testtraining/${training.examId}` : `/k/${kid.id}`);
-// Multiple choice: words without stored distractors (this round first, then a backfill of the kid's
-// words) are made in the queue; until then other words of the list are the options.
-if (pkg && speechQueue()) {
-  try {
-    const ids = [...pkg.mcMissing, ...(await kidWordsWithoutDistractors(db(), kid, 100))];
-    await enqueueDistractors(speechQueue(), await markDistractorsNeeded(db(), ids));
-  } catch (e) {
-    console.error('distractors: enqueue failed', e);
-  }
-}
 // Every round that sends answers is a session (its words stored now); training sends nothing.
 const roundId =
   taskRound?.id ??
@@ -113,10 +100,8 @@ const roundId =
     : null) ??
   crypto.randomUUID();
 // Clip URLs of the round (/api/audio/<vocabId>/<side>?v=…), the spoken text computed from the card
-// texts in D1 (speech-texts.ts). The queue makes the clips of every word of the round in the
-// background (existing clips are skipped), so taps normally hit R2.
+// texts in D1 (speech-texts.ts). The clips exist already: a word is only adopted with them (vocab-queue.ts).
 const cards = await withAudio(db(), pkg?.cards ?? []);
-await enqueueClips(speechQueue(), wordsOfCards(cards));
 const foreignName = pkg?.lang ? languageName(pkg.lang) : lang ? languageName(lang) : 'Fremdsprache';
 const title = training ? `Für den Test üben: ${training.examName}` : practice ? `Nochmal üben: ${foreignName}` : style === 'mc' ? `${foreignName}: neue Wörter` : style === 'oral' ? `${foreignName} mündlich` : foreignName;
 // "4 Testwörter in dieser Runde"

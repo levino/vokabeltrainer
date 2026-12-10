@@ -1,4 +1,5 @@
 import { newId } from './crypto';
+import { queueNewWords } from './vocab-queue';
 import {
   assertCanModifyList,
   assertListNameFree,
@@ -173,20 +174,31 @@ export const shareList = async (db: D1Database, familyId: string, list: List, c:
 };
 
 /** Copies a (class) list with its words into the family, to change it
- * privately. Progress does not carry over (the copy has new words). */
-export const copyList = async (db: D1Database, familyId: string, list: List, name?: string) => {
+ * privately. Progress does not carry over (the copy has new words). The words
+ * go through vocab_queue (with the distractors of the originals); the caller
+ * wakes the worker (manage.ts#copyListLogged). */
+export const copyList = async (db: D1Database, familyId: string, list: List, name?: string, userId: string | null = null) => {
   const copy = await createList(db, familyId, {
     name: name?.trim() || list.name,
     foreign_lang: list.foreign_lang,
     native_lang: list.native_lang,
   });
   const words = await listVocab(db, list.id);
-  const { added } = await addVocab(
+  const options = new Map<string, string[]>();
+  for (const d of (
+    await db
+      .prepare('SELECT d.vocab_id, d.text FROM distractors d JOIN vocab v ON v.id = d.vocab_id WHERE v.list_id = ? ORDER BY d.vocab_id, d.position')
+      .bind(list.id)
+      .all<{ vocab_id: string; text: string }>()
+  ).results)
+    options.set(d.vocab_id, [...(options.get(d.vocab_id) ?? []), d.text]);
+  const { queued } = await queueNewWords(
     db,
-    copy,
-    words.map((w) => ({ foreign: w.foreign_text, native: w.native_text, example: w.example, notes: w.notes })),
+    copy.id,
+    words.map((w) => ({ foreign: w.foreign_text, native: w.native_text, example: w.example, notes: w.notes, distractors: options.get(w.id) })),
+    userId,
   );
-  return { list: copy, words: added.length };
+  return { list: copy, words: queued.length };
 };
 
 /** Puts one of the family's kids into a class; optionally assigns all lists

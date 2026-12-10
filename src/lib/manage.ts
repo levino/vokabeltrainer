@@ -1,7 +1,8 @@
 import * as data from './db';
 import { type Exam, type Family, type Kid, type List, UserError } from './db';
 import { addKidToClass, classListImpact, copyList, type MyClass, myClasses, removeKidFromClass, shareList } from './classes';
-import { enqueueClips, enqueueDistractors, type JobQueue } from './tts-queue';
+import { type JobQueue, kickVocabQueue } from './tts-queue';
+import { NO_DEPS, processVocabQueue, type QueueDeps, queueNewWords, queueWordChange } from './vocab-queue';
 import { audit, type AuditActor, changes } from './audit';
 import { getGoals, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from './gamification';
 
@@ -16,11 +17,20 @@ import { getGoals, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeekl
 export interface ManageCtx {
   db: D1Database;
   family: Family;
-  /** Pre-generates read-aloud clips and distractors (absent on previews and in tests). */
+  /** Wakes the word worker (vocab-queue.ts); absent on previews and in tests. */
   speechQueue?: JobQueue | null;
+  /** Without a queue the words are worked here and now with these (default: no distractors, no clips). */
+  queueDeps?: QueueDeps;
   /** The acting parent, for the audit trail (absent: nothing is logged). */
   actor?: AuditActor | null;
 }
+
+/** After queueing words: wake the worker (if that fails, the cron takes
+ * them); without a queue (previews, tests) the words are worked here and now. */
+export const wakeVocabQueue = async (ctx: Pick<ManageCtx, 'db' | 'speechQueue' | 'queueDeps'>) => {
+  if (ctx.speechQueue) await kickVocabQueue(ctx.speechQueue);
+  else await processVocabQueue(ctx.db, ctx.queueDeps ?? NO_DEPS);
+};
 
 /** Class content is logged with its class (visible to all its families). */
 const listScope = (list: Pick<List, 'id' | 'class_id'>) => ({ listId: list.id, classId: list.class_id });
@@ -66,12 +76,10 @@ export const createListIn = async (
   return { list, cls };
 };
 
-/** Renames a list or changes its languages; new languages need new clips. */
+/** Renames a list or changes its languages (new clips: refreshClips in the cron). */
 export const updateListChecked = async (ctx: ManageCtx, list: List, patch: { name?: string; foreign_lang?: string; native_lang?: string }) => {
   await data.assertCanModifyList(ctx.db, ctx.family.id, list);
   const n = await data.updateList(ctx.db, list, patch);
-  if (n.foreign_lang !== list.foreign_lang || n.native_lang !== list.native_lang)
-    await enqueueClips(ctx.speechQueue, (await data.listVocab(ctx.db, n.id)).map((v) => v.id));
   const diff = changes(list, n, ['name', 'foreign_lang', 'native_lang']);
   if (diff) await audit(ctx, { action: 'update_list', target: { type: 'list', id: n.id, label: n.name }, ...listScope(n), summary: diff });
   return n;
@@ -98,54 +106,52 @@ export const deleteListChecked = async (ctx: ManageCtx, list: List) => {
 };
 
 export interface VocabItemInput extends data.VocabInput {
-  distractors?: { to_foreign?: string[]; to_native?: string[] };
+  /** Hand-given wrong answers in the foreign language (else Haiku makes them). */
+  distractors?: { to_foreign?: string[] };
 }
 
-/** Adds words (exact duplicates are skipped) and queues their read-aloud
- * clips and – unless given – their multiple-choice distractors. */
+/** Adds words: they go into vocab_queue (exact duplicates are skipped) and
+ * become words once their distractors and clips are made (vocab-queue.ts). */
 export const addVocabWithJobs = async (ctx: ManageCtx, list: List, items: VocabItemInput[]) => {
-  const { db, speechQueue } = ctx;
-  const { added, skipped } = await data.addVocab(db, list, items);
-  const auto: string[] = [];
-  for (const v of added) {
-    const given = items.find((it) => it.foreign.trim() === v.foreign_text && it.native.trim() === v.native_text)?.distractors;
-    if (given && (given.to_foreign?.length || given.to_native?.length)) {
-      await data.saveDistractors(db, v, { toForeign: given.to_foreign ?? [], toNative: given.to_native ?? [] }, null);
-    } else auto.push(v.id);
-  }
-  // Clips of both sides (and of given distractors).
-  await enqueueClips(speechQueue, added.map((v) => v.id));
-  await enqueueDistractors(speechQueue, await data.markDistractorsNeeded(db, auto));
-  if (added.length)
+  for (const it of items) if (!it.foreign?.trim() || !it.native?.trim()) throw new UserError('Jede Vokabel braucht Fremdwort und Übersetzung.');
+  const { queued, skipped } = await queueNewWords(
+    ctx.db,
+    list.id,
+    items.map((it) => ({ ...it, tags: data.cleanTags(it.tags), distractors: it.distractors?.to_foreign })),
+    ctx.actor?.userId ?? null,
+  );
+  await wakeVocabQueue(ctx);
+  if (queued.length)
     await audit(ctx, {
       action: 'add_vocab',
       target: { type: 'list', id: list.id, label: list.name },
       ...listScope(list),
-      summary: { added: added.length, skipped: skipped.length, words: added.slice(0, 30).map(wordLabel) },
+      summary: { added: queued.length, skipped: skipped.length, words: queued.slice(0, 30).map(wordLabel) },
     });
-  return { added, skipped };
+  return { added: queued, skipped };
 };
 
-/** Corrects a word (progress stays); changed text gets new clips and distractors. */
+/** Corrects a word (progress stays): tags at once, texts and own distractors via vocab_queue. */
 export const updateVocabWithJobs = async (
   ctx: ManageCtx,
   id: string,
   patch: Partial<data.VocabInput>,
-  distractors?: { to_foreign?: string[]; to_native?: string[] },
+  distractors?: { to_foreign?: string[] },
 ) => {
-  const { db, family, speechQueue } = ctx;
+  const { db, family } = ctx;
   const before = await data.getVocabToModify(db, family.id, id);
-  const oldTags = patch.tags !== undefined ? (await data.listTaggedVocab(db, before.list_id)).find((w) => w.id === before.id)?.tags ?? [] : [];
-  const v = await data.updateVocab(db, family.id, id, patch);
-  const list = await data.findList(db, family.id, v.list_id);
-  const ownDistractors = !!distractors && !!(distractors.to_foreign?.length || distractors.to_native?.length);
-  if (ownDistractors) {
-    await data.saveDistractors(db, v, { toForeign: distractors!.to_foreign ?? [], toNative: distractors!.to_native ?? [] }, null);
-  } else if (patch.foreign || patch.native) await enqueueDistractors(speechQueue, await data.markDistractorsNeeded(db, [v.id]));
-  if (patch.foreign || patch.native || ownDistractors) await enqueueClips(speechQueue, [v.id]);
+  const list = await data.findList(db, family.id, before.list_id);
+  const oldTags = patch.tags !== undefined ? ((await data.listTaggedVocab(db, before.list_id)).find((w) => w.id === before.id)?.tags ?? []) : [];
+  if (patch.tags !== undefined) await data.setVocabTags(db, before.id, patch.tags);
+  const v = data.patchedVocab(before, patch);
+  const own = distractors?.to_foreign?.length ? distractors.to_foreign : undefined;
   const diff = { ...changes(before, v, ['foreign_text', 'native_text', 'example', 'notes']) } as Record<string, unknown>;
+  if (Object.keys(diff).length || own) {
+    await queueWordChange(db, before, v, own, ctx.actor?.userId ?? null);
+    await wakeVocabQueue(ctx);
+  }
   if (patch.tags !== undefined && JSON.stringify(oldTags) !== JSON.stringify(patch.tags)) diff.tags = [oldTags, patch.tags];
-  if (ownDistractors) diff.distractors = distractors;
+  if (own) diff.distractors = own;
   if (Object.keys(diff).length)
     await audit(ctx, { action: 'update_vocab', target: { type: 'vocab', id: v.id, label: wordLabel(v) }, ...listScope(list), summary: diff });
   return v;
@@ -364,7 +370,8 @@ export const shareListLogged = async (ctx: ManageCtx, list: List, c: MyClass) =>
 };
 
 export const copyListLogged = async (ctx: ManageCtx, src: List, name?: string) => {
-  const r = await copyList(ctx.db, ctx.family.id, src, name);
+  const r = await copyList(ctx.db, ctx.family.id, src, name, ctx.actor?.userId ?? null);
+  await wakeVocabQueue(ctx);
   await audit(ctx, {
     action: 'copy_list',
     target: { type: 'list', id: r.list.id, label: r.list.name },

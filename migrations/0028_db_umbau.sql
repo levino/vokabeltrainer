@@ -523,7 +523,7 @@ CREATE INDEX IF NOT EXISTS tts_failures_distractor ON tts_failures(distractor_id
 -- ───────────────────────────── audio_clips ─────────────────────────────
 -- Ein vorhandener Vorlese-Clip im Bucket (R2): für eine Seite eines Worts
 -- (side foreign | native) oder eine MC-Option (side option). voice: Stimme mit
--- Tempo und SSML-Version (speech.ts#clipVoiceId); spoken: der tatsächlich
+-- Synthesizer, Tempo und SSML-Version (speech.ts#clipVoiceId); spoken: der tatsächlich
 -- synthetisierte Text. Geschrieben vom Queue-Consumer nach dem R2-put bzw.
 -- dem Abgleich mit einem vorhandenen R2-Objekt; die Wiedergabe liest r2_key.
 CREATE TABLE IF NOT EXISTS audio_clips (
@@ -534,7 +534,6 @@ CREATE TABLE IF NOT EXISTS audio_clips (
   voice TEXT NOT NULL,
   spoken TEXT NOT NULL,
   r2_key TEXT NOT NULL,
-  bytes INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
   CHECK ((vocab_id IS NULL) <> (distractor_id IS NULL)),
   CHECK ((side = 'option') = (distractor_id IS NOT NULL))

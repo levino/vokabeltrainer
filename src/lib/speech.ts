@@ -166,6 +166,11 @@ export const clipVersion = async (voice: Voice, spoken: string): Promise<string>
 export const speechCacheKey = async (synthId: string, voice: Voice, spoken: string): Promise<string> =>
   `tts/${synthId}/${voice.voice}/${await clipHash(voice, spoken)}`;
 
+/** The voice of a stored clip (audio_clips.voice): synthesizer, voice,
+ * speaking rate and SSML version. A new voice or rate gives a new id, so the
+ * rows of the old one no longer match (refreshClips makes the new ones). */
+export const clipVoiceId = (synthId: string, voice: Voice): string => `${synthId}/${voice.voice}/${SPEAK_RATE}/${SSML_VERSION}`;
+
 /** The part of R2Bucket the cache needs (a Map-backed fake in tests). */
 export interface AudioStore {
   get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer> } | null>;

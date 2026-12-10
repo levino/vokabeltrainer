@@ -12,7 +12,6 @@ import {
 } from '../conj-db';
 import { conjKey, type FormWarning, tenseLabel, warningText } from '../conjugation';
 import * as data from '../db';
-import { enqueueClips } from '../tts-queue';
 import type { RegisterTool, ToolContext } from './tools';
 import { audit } from '../audit';
 import type { ManageCtx } from '../manage';
@@ -69,11 +68,7 @@ export const registerConjTools = (tool: RegisterTool, { db, family, speechQueue 
       const l = await data.findList(db, family.id, a.list);
       const results: AddConjugationResult[] = [];
       for (const it of a.items) results.push(await addConjugation(db, family.id, l, it, a.source, { confirm: a.confirm }));
-      const created = results.filter((r) => r.status === 'added' && r.createdVerb).map((r) => r.verb);
-      if (created.length) {
-        const vocab = (await data.listVocab(db, l.id)).filter((v) => created.includes(v.foreign_text));
-        await enqueueClips(speechQueue, vocab.map((v) => v.id));
-      }
+      // Clips of new verbs: refreshClips (cron) makes them.
       const added = results.flatMap((r) => (r.status === 'added' ? [r] : []));
       if (added.length)
         await log({

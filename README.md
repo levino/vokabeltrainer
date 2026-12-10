@@ -192,16 +192,19 @@ stattdessen `ANTHROPIC_API_KEY=…` in `.dev.vars` eintragen.
   Stimme und Sprechtext, ändert sich also mit dem Text – Browser und PWA-Service-Worker (cache-first
   auf `/api/audio/`, `cache-control: private, max-age=31536000, immutable`) spielen nach einer Korrektur
   nie den alten Clip. Ergibt der Text nichts Sprechbares (z. B. nur „~“), gibt es keinen 🔊-Knopf.
-- **Vorab erzeugen:** `add_vocab`, `update_vocab`, `update_list` (geänderte Sprache), die
-  Eltern-Formulare, Klassenlisten und gespeicherte Distraktoren legen je Wort eine Nachricht
-  `{kind: 'clips', vocabId}` in die **Queue** `vokabeltrainer-tts`; ebenso jede Übungsseite für alle
-  Wörter ihrer Runde (auch die Wörter, deren Text als MC-Option dient). Der `queue()`-Handler in
-  `src/worker.ts` berechnet die Sprechtexte des Worts und seiner Distraktoren und erzeugt fehlende
-  Clips (vorhandene überspringt er per R2-`head`); Fehler → `retry` mit
-  Backoff, nach 5 Versuchen in die Dead-Letter-Queue `vokabeltrainer-tts-dlq`. Hängt die Queue, erzeugt
-  die Abspiel-Route den Clip beim ersten Tippen (≈ 0,8 s). Alle Clips vorab erzeugen (z. B. nach einer
-  Änderung von `SSML_VERSION`, dann haben alle Clips neue Schlüssel):
-  `NODE_USE_ENV_PROXY=1 node scripts/backfill-tts.mjs` (`--dry-run` zählt nur).
+- **Wörter entstehen über eine Warteschlange** (`vocab_queue`, Migration 0029, `src/lib/vocab-queue.ts`):
+  `add_vocab`, `update_vocab`, die Eltern-Formulare und Klassenlisten schreiben nur dorthin (Tags und
+  von Hand vorgegebene Ablenker als eigene Zeilen); in `vocab` stehen nur fertige Wörter. Der Worker
+  (8 parallel) macht je Eintrag die Ablenker (Haiku), die Clips beider Seiten und aller Optionen in R2
+  und übernimmt das Wort dann in **einem** D1-Batch (vocab, distractors, `audio_clips`, vocab_tags,
+  Eintrag löschen). Geweckt wird er über die Queue `vokabeltrainer-tts` (`{kind: 'vocab'}`), Wiederholungen
+  (Backoff über `next_attempt_at`, Fehler in `last_error` und `tts_failures`) übernimmt der Cron alle
+  5 Minuten. Die Eltern sehen offene Einträge als „wird vorbereitet“. Ohne Queue (Previews, Tests) wird
+  sofort übernommen, ohne Haiku/Azure ohne Ablenker und Clips.
+- **Abspielen:** die Route liest den R2-Schlüssel aus `audio_clips` (Stimme = `clipVoiceId`: Synthesizer,
+  Stimme, Tempo, SSML-Version). Fehlt er (Wörter von vor `audio_clips`, Stimmwechsel), erzeugt sie den
+  Clip beim ersten Tippen und trägt ihn ein (Übergang); der Cron (`refreshClips`) zieht fehlende Clips der
+  aktuellen Stimme im Hintergrund nach.
 - **Stimmen** (`src/lib/voices.ts`): Azure-Standard-Neural-Stimmen (de Katja, en-GB Sonia,
   fr Denise, es Elvira, it Elsa, nl Fenna, pt-PT Raquel, ru Svetlana, pl Zofia, tr Emel, zh Xiaoxiao,
   ja Nanami, el Athina, sv Sofie, da Christel), alle mit `<prosody rate="-20%">` (`SPEAK_RATE`) langsamer
@@ -319,16 +322,12 @@ plausiblen Ablenkern ist schon Abrufübung (Little, Bjork et al. 2012), das frei
 (`style = 'mc'`); MC auf schon bekannte Wörter (Auffüllen, Übung nach dem Test) ändert nichts.
 
 - **Ablenker:** Claude Haiku 5.5 (`MODEL` in `src/lib/distractors.ts`, Thinking aus, Effort low) schreibt beim
-  Anlegen/Ändern eines Worts 3–5 falsche Antworten je Richtung – gleiche Wortart, ähnlich geschrieben
-  oder klingend bzw. aus demselben Thema, nie ein Synonym. Das läuft in derselben Queue wie die
-  Vorlese-Clips (`DistractorJob` in `src/lib/tts-queue.ts`) und wird in der Tabelle `distractors`
-  gespeichert (Migration 0027): eine Zeile je Antwortmöglichkeit (`direction`, `position`, `text`,
-  `model` = exakte Modell-ID, `NULL` = von Hand). Ändert sich der Worttext, werden seine Distraktoren
-  gelöscht und neu erzeugt; `vocab.distractors_requested_at` verhindert, dass ein Wort öfter als einmal
-  am Tag in die Queue kommt. Bestehende Wörter werden beim Üben
-  nachgezogen (je Aufruf bis zu 100). Eltern können über MCP (`add_vocab`/`update_vocab`,
-  `distractors`) eigene angeben. Solange keine da sind (Job noch in der Queue, oder ein fehlgeschlagener
-  Claude-Aufruf wird von der Queue geloggt und wiederholt), dienen andere Wörter der Liste als Ablenker
+  Anlegen/Ändern eines Worts 3–5 falsche Antworten in der Fremdsprache (gefragt wird nur Deutsch →
+  Fremdsprache) – gleiche Wortart, ähnlich geschrieben oder klingend bzw. aus demselben Thema, nie ein
+  Synonym. Das macht der Worker der Wort-Warteschlange (siehe Vorlesen); gespeichert in `distractors`:
+  eine Zeile je Antwortmöglichkeit (`position`, `text`, `model` = exakte Modell-ID, `NULL` = von Hand).
+  Eltern können über MCP (`add_vocab`/`update_vocab`, `distractors.to_foreign`) eigene angeben. Hat ein
+  Wort keine (ohne Haiku übernommen), dienen andere Wörter der Liste als Ablenker
   (`listDistractors`: gleicher Artikel, ähnliche Länge zuerst, nie ein Wort mit derselben Bedeutung).
 
 ## Vokabeltests 📅

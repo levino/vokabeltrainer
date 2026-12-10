@@ -10,7 +10,8 @@ import { planSettings } from '../day-record';
 import { NEW_WORDS_PER_ROUND } from '../packages';
 import { STYLE_LABEL } from '../plan';
 import { levelSummary } from '../srs';
-import { enqueueClips, type JobQueue } from '../tts-queue';
+import type { JobQueue } from '../tts-queue';
+import { queuedWords, queueWordChange } from '../vocab-queue';
 import { formatTtsFailure, listTtsFailures, markTtsFailuresResolved } from '../tts-failures';
 import {
   addVocabWithJobs,
@@ -32,6 +33,7 @@ import {
   updateKidLogged,
   updateListChecked,
   updateVocabWithJobs,
+  wakeVocabQueue,
 } from '../manage';
 import { actorOf, audit, AUDIT_DEFAULT_LIMIT, formatAudit, listAudit } from '../audit';
 import { classLabel, classListImpact, myClasses, classLists } from '../classes';
@@ -98,12 +100,11 @@ const listRef = required('Name oder ID der Vokabelliste');
 const optBool = (desc: string) => z.boolean().describe(desc).optional();
 const distractorsArg = z
   .object({
-    to_foreign: z.array(z.string()).max(5).optional().describe('Falsche Antworten in der Fremdsprache (für Deutsch → Fremdsprache)'),
-    to_native: z.array(z.string()).max(5).optional().describe('Falsche Antworten auf Deutsch (für Fremdsprache → Deutsch)'),
+    to_foreign: z.array(z.string()).max(5).optional().describe('Falsche Antworten in der Fremdsprache (gefragt wird Deutsch → Fremdsprache)'),
   })
   .optional()
   .describe(
-    'Optional: 3–5 falsche Antwortmöglichkeiten je Richtung für das Multiple Choice neuer Wörter (gleiche Wortart, ähnlich, aber eindeutig falsch – nie ein Synonym). Ohne Angabe erzeugt die App sie selbst.',
+    'Optional: 3–5 falsche Antwortmöglichkeiten für das Multiple Choice neuer Wörter (gleiche Wortart, ähnlich, aber eindeutig falsch – nie ein Synonym). Ohne Angabe erzeugt die App sie selbst.',
   );
 const vocabItem = z.object({
   foreign: z.string().describe('Wort/Ausdruck in der Fremdsprache, z. B. "the dog" oder "avoir faim"'),
@@ -332,8 +333,17 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     },
     async (a) => {
       const l = await data.findList(db, family.id, a.list);
-      const all = await data.listTaggedVocab(db, l.id);
-      if (!all.length) return `„${l.name}“ ist noch leer.`;
+      const [all, queued] = await Promise.all([data.listTaggedVocab(db, l.id), queuedWords(db, l.id)]);
+      const pending = queued.length
+        ? [
+            `Wird vorbereitet (${queued.length}; Antwortmöglichkeiten und Vorlesen entstehen gerade):`,
+            ...queued.map(
+              (q) =>
+                `- ${q.foreign_text} = ${q.native_text}${q.vocab_id ? ` (Änderung von [id ${q.vocab_id}])` : ''}${q.last_error ? ` · hängt (${q.attempts} Versuche): ${q.last_error}` : ''}`,
+            ),
+          ]
+        : [];
+      if (!all.length) return [`„${l.name}“ ist noch leer.`, ...pending].join('\n');
       const want = a.tag?.trim() ? data.tagKey(a.tag) : null;
       const shown = all.map((w, i) => ({ w, n: i + 1 })).filter(({ w }) => !want || w.tags.some((t) => data.tagKey(t) === want));
       if (!shown.length) return `In „${l.name}“ hat kein Wort den Tag „${a.tag}“. Tags zeigt list_tags.`;
@@ -343,6 +353,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
           ({ w, n }) =>
             `${n}. ${w.foreign_text} = ${w.native_text}${w.example ? ` · Bsp.: ${w.example}` : ''}${w.notes ? ` · Hinweis: ${w.notes}` : ''}${tagsText(w.tags)} [id ${w.id}]`,
         ),
+        ...pending,
       ].join('\n');
     },
   );
@@ -828,12 +839,21 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         return `${n} Eintr${n === 1 ? 'ag' : 'äge'} als erledigt markiert.`;
       }
       if (action === 'retry') {
-        if (!ctx.speechQueue) throw new UserError('Die TTS-Queue ist hier nicht verfügbar.');
         const withWord = rows.filter((r) => r.vocab_id);
-        const n = await enqueueClips(ctx.speechQueue, withWord.map((r) => r.vocab_id!), { retry: true });
+        const ids = [...new Set(withWord.map((r) => r.vocab_id!))];
+        let n = 0;
+        for (const vid of ids) {
+          const v = await db.prepare('SELECT * FROM vocab WHERE id = ?').bind(vid).first<data.Vocab>();
+          if (!v) continue;
+          // Same texts and distractors: the worker makes the missing clips again.
+          await queueWordChange(db, v, v, undefined, user.id);
+          n++;
+        }
+        if (n) await markTtsFailuresResolved(db, withWord.map((r) => r.id));
+        await wakeVocabQueue(mctx);
         const without = rows.length - withWord.length;
         return (
-          `${n} Wort${n === 1 ? '' : 'e'} neu in die Queue gestellt (alle Clips des Worts); gelingt die Erzeugung, wird der Eintrag automatisch erledigt.` +
+          `${n} Wort${n === 1 ? '' : 'e'} neu in die Warteschlange gestellt (alle Clips des Worts); schlägt die Erzeugung wieder fehl, erscheint der Eintrag erneut.` +
           (without ? ` ${without} Eintr${without === 1 ? 'ag' : 'äge'} ohne Wort-ID (ältere Einträge) können nicht neu erzeugt werden.` : '')
         );
       }
