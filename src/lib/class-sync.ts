@@ -1,20 +1,19 @@
 import { newId } from './crypto';
 
 /**
- * Classes managed in Zitadel (the school login). Each school class is a
- * Zitadel project named `klasse-<name>` (prefix: ZITADEL_CLASS_PROJECT_PREFIX)
- * with the roles `mitglied` and `admin`; parents get user grants on these
- * projects. This module mirrors a user's grants into the app:
+ * Classes come only from Zitadel (the school login), read-only: the app
+ * never writes there. Each school class is a Zitadel project named
+ * `klasse-<name>` (prefix: ZITADEL_CLASS_PROJECT_PREFIX); parents get user
+ * grants on these projects (the role does not matter). This module mirrors a
+ * user's grants into the app:
  *
  * - every granted class project becomes a class with `idp_project_id` set
  *   (created on first sight, renamed when the project is renamed);
  * - the user's grants are stored in `user_class_grants`;
- * - a family is a member of a synced class iff ANY of its parents has a grant
- *   on it (admin if any of them has the role `admin`). Families whose parents
- *   lost all grants leave the class (their kids leave it and stop learning
- *   its lists; progress stays stored), like leave_class.
+ * - a family is a member of a class iff ANY of its parents has a grant on
+ *   it. Families whose parents lost all grants leave the class (their kids
+ *   leave it and stop learning its lists; progress stays stored).
  *
- * Classes created in the app (`idp_project_id IS NULL`) are never touched.
  * If Zitadel cannot be reached the current state is kept (a warning is
  * logged) – a sync never blocks the login.
  *
@@ -76,14 +75,12 @@ export const isClassProject = (projectName: string, prefix: string) =>
 interface ZitadelGrant {
   projectId?: string;
   projectName?: string;
-  roleKeys?: string[];
   state?: string;
 }
 
 export interface GrantedClass {
   projectId: string;
   projectName: string;
-  role: 'admin' | 'member';
 }
 
 class ZitadelError extends Error {}
@@ -123,10 +120,7 @@ export const fetchGrantedClasses = async (cfg: ClassSyncConfig, sub: string): Pr
       name = (p.project as { name?: string } | undefined)?.name ?? '';
       names.set(g.projectId, name);
     }
-    if (!isClassProject(name, cfg.prefix)) continue;
-    const admin = (g.roleKeys ?? []).some((r) => r.toLowerCase() === 'admin');
-    const prev = byProject.get(g.projectId);
-    byProject.set(g.projectId, { projectId: g.projectId, projectName: name, role: admin || prev?.role === 'admin' ? 'admin' : 'member' });
+    if (isClassProject(name, cfg.prefix)) byProject.set(g.projectId, { projectId: g.projectId, projectName: name });
   }
   return [...byProject.values()];
 };
@@ -134,14 +128,13 @@ export const fetchGrantedClasses = async (cfg: ClassSyncConfig, sub: string): Pr
 export interface SyncedClass {
   id: string;
   name: string;
-  role: 'admin' | 'member';
 }
 export type ClassSyncResult =
   | { ok: true; classes: SyncedClass[]; joined: string[]; left: string[] }
   | { ok: false; error: string };
 
-/** Makes the families of `userId` members of exactly the synced classes
- * granted to any of their parents. Returns the names of classes joined/left. */
+/** Makes the families of `userId` members of exactly the classes granted to
+ * any of their parents. Returns the names of classes joined/left. */
 export const reconcileFamilies = async (db: D1Database, userId: string, t = Date.now()) => {
   const families = (
     await db.prepare('SELECT family_id FROM family_members WHERE user_id = ?').bind(userId).all<{ family_id: string }>()
@@ -152,39 +145,31 @@ export const reconcileFamilies = async (db: D1Database, userId: string, t = Date
     const desired = (
       await db
         .prepare(
-          `SELECT g.class_id, c.name, MAX(g.role = 'admin') AS admin
+          `SELECT DISTINCT g.class_id, c.name
            FROM user_class_grants g JOIN family_members fm ON fm.user_id = g.user_id JOIN classes c ON c.id = g.class_id
-           WHERE fm.family_id = ? GROUP BY g.class_id, c.name`,
+           WHERE fm.family_id = ?`,
         )
         .bind(fid)
-        .all<{ class_id: string; name: string; admin: number }>()
+        .all<{ class_id: string; name: string }>()
     ).results;
     const current = (
       await db
         .prepare(
-          `SELECT m.class_id, c.name, m.role FROM class_members m JOIN classes c ON c.id = m.class_id
-           WHERE m.family_id = ? AND c.idp_project_id IS NOT NULL`,
+          `SELECT m.class_id, c.name FROM class_members m JOIN classes c ON c.id = m.class_id WHERE m.family_id = ?`,
         )
         .bind(fid)
-        .all<{ class_id: string; name: string; role: string }>()
+        .all<{ class_id: string; name: string }>()
     ).results;
     const stmts: D1PreparedStatement[] = [];
     for (const d of desired) {
-      const role = d.admin ? 'admin' : 'member';
-      const cur = current.find((c) => c.class_id === d.class_id);
-      if (!cur) {
-        stmts.push(
-          db.prepare('INSERT OR IGNORE INTO class_members (class_id, family_id, role, created_at) VALUES (?, ?, ?, ?)').bind(d.class_id, fid, role, t),
-        );
-        joined.push(d.name);
-      } else if (cur.role !== role) {
-        stmts.push(db.prepare('UPDATE class_members SET role = ? WHERE class_id = ? AND family_id = ?').bind(role, d.class_id, fid));
-      }
+      if (current.some((c) => c.class_id === d.class_id)) continue;
+      stmts.push(db.prepare('INSERT OR IGNORE INTO class_members (class_id, family_id, created_at) VALUES (?, ?, ?)').bind(d.class_id, fid, t));
+      joined.push(d.name);
     }
     for (const c of current) {
       if (desired.some((d) => d.class_id === c.class_id)) continue;
-      // Same as leaveClass: the kids leave the class and stop learning its
-      // lists (progress stays stored); lists the family made stay with the class.
+      // The kids leave the class and stop learning its lists (progress stays
+      // stored); lists the family made stay with the class.
       stmts.push(
         db
           .prepare(
@@ -202,7 +187,7 @@ export const reconcileFamilies = async (db: D1Database, userId: string, t = Date
   return { joined, left };
 };
 
-/** Stores the user's granted classes (creating/renaming synced classes) and
+/** Stores the user's granted classes (creating/renaming classes) and
  * reconciles the memberships of the user's families. */
 export const applyGrantedClasses = async (db: D1Database, userId: string, granted: GrantedClass[], t = Date.now()) => {
   const classes: SyncedClass[] = [];
@@ -211,7 +196,7 @@ export const applyGrantedClasses = async (db: D1Database, userId: string, grante
       granted.map((g) =>
         db
           .prepare(
-            `INSERT INTO classes (id, name, school, created_by, created_at, idp_project_id) VALUES (?, ?, NULL, NULL, ?, ?)
+            `INSERT INTO classes (id, name, created_by, created_at, idp_project_id) VALUES (?, ?, NULL, ?, ?)
              ON CONFLICT(idp_project_id) DO UPDATE SET name = excluded.name`,
           )
           .bind(newId(), classNameFromProject(g.projectName), t, g.projectId),
@@ -219,12 +204,12 @@ export const applyGrantedClasses = async (db: D1Database, userId: string, grante
     );
   for (const g of granted) {
     const row = await db.prepare('SELECT id, name FROM classes WHERE idp_project_id = ?').bind(g.projectId).first<{ id: string; name: string }>();
-    if (row) classes.push({ ...row, role: g.role });
+    if (row) classes.push(row);
   }
   await db.batch([
     db.prepare('DELETE FROM user_class_grants WHERE user_id = ?').bind(userId),
     ...classes.map((c) =>
-      db.prepare('INSERT INTO user_class_grants (user_id, class_id, role, synced_at) VALUES (?, ?, ?, ?)').bind(userId, c.id, c.role, t),
+      db.prepare('INSERT INTO user_class_grants (user_id, class_id, synced_at) VALUES (?, ?, ?)').bind(userId, c.id, t),
     ),
     db.prepare('UPDATE users SET classes_synced_at = ? WHERE id = ?').bind(t, userId),
   ]);

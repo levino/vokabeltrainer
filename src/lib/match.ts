@@ -94,11 +94,6 @@ export const levenshtein = (a: string, b: string): number => {
   return prev[b.length];
 };
 
-export const similarity = (a: string, b: string): number => {
-  const max = Math.max(a.length, b.length);
-  return max === 0 ? 1 : 1 - levenshtein(a, b) / max;
-};
-
 /** Letters forgiven as a typo: none for short words, one up to 7 letters, two
  * for longer ones. Spoken: a recogniser writes real words, so only words of
  * 10 letters or more get one letter of slack. */

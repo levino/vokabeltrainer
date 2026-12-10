@@ -1,22 +1,22 @@
-import { newId } from './crypto';
 import { queueNewWords } from './vocab-queue';
 import {
   assertCanModifyList,
   assertListNameFree,
   assignList,
   createList,
-  type Family,
   type Kid,
   type List,
   type ListWithCount,
   listVocab,
-  type User,
   UserError,
 } from './db';
 
 /**
- * Classes ("Klassen/Gruppen"): families share vocabulary lists with the other
- * families of a school class or course. See migrations/0006_classes.sql.
+ * Classes ("Klassen"): families share vocabulary lists with the other
+ * families of a school class. Classes come only from the school login
+ * (Zitadel, read-only: src/lib/class-sync.ts); the app never creates, renames
+ * or leaves one. A family is in a class iff one of its parents has a grant on
+ * the class project.
  *
  * Permissions
  * - Any member family sees the class, its lists and words, may create class
@@ -25,35 +25,22 @@ import {
  *   member family of the class (db.canModifyOwned); every change is in
  *   audit_log (src/lib/audit.ts). A class test concerns only the kids who
  *   have its list assigned (db.examForKidSql); parents can hide it per kid.
- * - Renaming the class and creating class invite links: admins only.
- *   The family that creates a class is its admin.
  *
  * Privacy: other families never see each other. A class shows only *counts*
  * of member families and kids; names are shown for the own family's kids
- * only. Progress (card_state, reviews, tests) is always per kid and never
- * aggregated across families. Class lists do not say which family made them
- * (only "von euch" for the own ones).
- *
- * TODO(exams, 0004_exams.sql): class exams should use the same owner model
- * as lists – add a nullable `class_id REFERENCES classes(id) ON DELETE
- * CASCADE` to the exams table (family_id = creating family), select with
- * db.visibleToFamilySql('e', '?'), guard update/delete with
- * db.canModifyOwned, and default to the family's only class like create_list
- * does. Exam *results* stay per kid, like learning progress. Kids targeted by
- * a class exam: class_students.
+ * only. Progress is always per kid and never aggregated across families.
+ * Class lists do not say which family made them (only "von euch" for the
+ * own ones).
  */
 
-export type ClassRole = 'admin' | 'member';
 export interface Class {
   id: string;
   name: string;
-  school: string | null;
   created_at: number;
-  /** Zitadel project of a class managed in the school login (src/lib/class-sync.ts); null = created in the app. */
+  /** Zitadel project of the class (src/lib/class-sync.ts). */
   idp_project_id: string | null;
 }
 export interface MyClass extends Class {
-  role: ClassRole;
   family_count: number;
   kid_count: number;
   /** The own family's kids in this class (others are only counted). */
@@ -66,14 +53,12 @@ export interface ClassList extends ListWithCount {
 
 const now = () => Date.now();
 
-export const classLabel = (c: Pick<Class, 'name' | 'school'>) => (c.school ? `${c.name} (${c.school})` : c.name);
-
 /** The classes the family belongs to, with counts (no other families' data). */
 export const myClasses = async (db: D1Database, familyId: string): Promise<MyClass[]> => {
   const rows = (
     await db
       .prepare(
-        `SELECT c.id, c.name, c.school, c.created_at, c.idp_project_id, m.role,
+        `SELECT c.id, c.name, c.created_at, c.idp_project_id,
                 (SELECT COUNT(*) FROM class_members o WHERE o.class_id = c.id) AS family_count,
                 (SELECT COUNT(*) FROM class_students ck WHERE ck.class_id = c.id) AS kid_count
          FROM classes c JOIN class_members m ON m.class_id = c.id
@@ -101,43 +86,8 @@ export const myClasses = async (db: D1Database, familyId: string): Promise<MyCla
 export const findClass = async (db: D1Database, familyId: string, ref: string): Promise<MyClass> => {
   const r = ref.trim().toLowerCase();
   const c = (await myClasses(db, familyId)).find((x) => x.id === ref.trim() || x.name.toLowerCase() === r);
-  if (!c) throw new UserError(`Keine Klasse „${ref}“. Deine Familie ist nur in Klassen, in die sie eingeladen wurde oder die sie angelegt hat.`);
+  if (!c) throw new UserError(`Keine Klasse „${ref}“. Klassen kommen aus dem Schul-Login.`);
   return c;
-};
-
-const assertAdmin = (c: MyClass) => {
-  if (c.role !== 'admin') throw new UserError(`Das dürfen nur die Admins der Klasse „${c.name}“.`);
-};
-
-const cleanName = (name: string) => {
-  const n = name.trim();
-  if (!n) throw new UserError('Die Klasse braucht einen Namen.');
-  return n;
-};
-
-export const createClass = async (db: D1Database, user: User, family: Family, input: { name: string; school?: string | null }) => {
-  const name = cleanName(input.name);
-  if ((await myClasses(db, family.id)).some((c) => c.name.toLowerCase() === name.toLowerCase()))
-    throw new UserError(`Ihr seid schon in einer Klasse „${name}“.`);
-  const id = newId();
-  const t = now();
-  await db.batch([
-    db
-      .prepare('INSERT INTO classes (id, name, school, created_by, created_at) VALUES (?, ?, ?, ?, ?)')
-      .bind(id, name, input.school?.trim() || null, user.id, t),
-    db
-      .prepare("INSERT INTO class_members (class_id, family_id, role, created_at) VALUES (?, ?, 'admin', ?)")
-      .bind(id, family.id, t),
-  ]);
-  return findClass(db, family.id, id);
-};
-
-export const updateClass = async (db: D1Database, familyId: string, c: MyClass, patch: { name?: string; school?: string | null }) => {
-  assertAdmin(c);
-  const name = patch.name !== undefined ? cleanName(patch.name) : c.name;
-  const school = patch.school !== undefined ? patch.school?.trim() || null : c.school;
-  await db.prepare('UPDATE classes SET name = ?, school = ? WHERE id = ?').bind(name, school, c.id).run();
-  return findClass(db, familyId, c.id);
 };
 
 /** Lists owned by the class (all member families see them). */
@@ -226,39 +176,6 @@ export const addKidToClass = async (db: D1Database, kid: Kid, c: MyClass, opts: 
 
 export const removeKidFromClass = (db: D1Database, kid: Kid, c: MyClass) =>
   db.prepare('DELETE FROM class_students WHERE class_id = ? AND student_id = ?').bind(c.id, kid.id).run();
-
-/** The family leaves a class: its kids leave the class and stop learning the
- * class lists (their progress stays stored). Lists the family created stay
- * with the class. If the last admin leaves, the longest member becomes admin;
- * if the last family leaves, the class and its lists are deleted. */
-export const leaveClass = async (db: D1Database, familyId: string, c: MyClass) => {
-  await db.batch([
-    db
-      .prepare(
-        `DELETE FROM student_lists WHERE student_id IN (SELECT id FROM students WHERE family_id = ?1)
-         AND list_id IN (SELECT id FROM lists WHERE class_id = ?2)`,
-      )
-      .bind(familyId, c.id),
-    db
-      .prepare('DELETE FROM class_students WHERE class_id = ?2 AND student_id IN (SELECT id FROM students WHERE family_id = ?1)')
-      .bind(familyId, c.id),
-    db.prepare('DELETE FROM class_members WHERE class_id = ? AND family_id = ?').bind(c.id, familyId),
-  ]);
-  const left = await db.prepare('SELECT COUNT(*) AS n FROM class_members WHERE class_id = ?').bind(c.id).first<{ n: number }>();
-  if (!left?.n) {
-    await db.prepare('DELETE FROM classes WHERE id = ?').bind(c.id).run();
-    return { deleted: true, promoted: false };
-  }
-  const r = await db
-    .prepare(
-      `UPDATE class_members SET role = 'admin' WHERE class_id = ?1
-         AND NOT EXISTS (SELECT 1 FROM class_members a WHERE a.class_id = ?1 AND a.role = 'admin')
-         AND family_id = (SELECT family_id FROM class_members WHERE class_id = ?1 ORDER BY created_at LIMIT 1)`,
-    )
-    .bind(c.id)
-    .run();
-  return { deleted: false, promoted: r.meta.changes > 0 };
-};
 
 /** Words, kids and families affected by deleting a class list (for the preview). */
 export const classListImpact = async (db: D1Database, list: List) =>

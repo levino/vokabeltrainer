@@ -5,8 +5,7 @@ import Notice from '../../../../components/Notice.astro';
 import KidLook from '../../../../components/KidLook.astro';
 import { db } from '../../../../lib/config';
 import { findKid, kidAssignments, kidExams, languageName, listLists, UserError } from '../../../../lib/db';
-import { classLabel, classLists, myClasses } from '../../../../lib/classes';
-import { getGoals } from '../../../../lib/gamification';
+import { classLists, myClasses } from '../../../../lib/classes';
 import { shortDate, weekdayOf } from '../../../../lib/exam';
 import { MAX_ROUND_SIZE } from '../../../../lib/packages';
 import { pagePost, refill } from '../../../../lib/eltern-page';
@@ -21,18 +20,17 @@ try {
   if (e instanceof UserError) return Astro.redirect('/eltern/verwalten');
   throw e;
 }
-const [assignments, classes, ownLists, goals, exams] = await Promise.all([
+const [assignments, classes, ownLists, exams] = await Promise.all([
   kidAssignments(db(), kid.id),
   myClasses(db(), family.id),
   listLists(db(), family.id),
-  getGoals(db(), kid),
   // Upcoming tests incl. the hidden ones (per-kid opt-out toggle below).
   kidExams(db(), kid, { includeHidden: true }),
 ]);
 const classListsAll = await Promise.all(classes.map((c) => classLists(db(), c.id, family.id)));
 const assigned = new Set(assignments.map((a) => a.list_id));
 const groups = [
-  ...classes.map((c, i) => ({ label: `Klasse ${classLabel(c)}`, lists: classListsAll[i].filter((l) => !assigned.has(l.id)) })),
+  ...classes.map((c, i) => ({ label: `Klasse ${c.name}`, lists: classListsAll[i].filter((l) => !assigned.has(l.id)) })),
   { label: classes.length ? 'Eigene Listen' : 'Listen', lists: ownLists.filter((l) => !assigned.has(l.id)) },
 ].filter((g) => g.lists.length);
 const f = post.form;
@@ -132,7 +130,7 @@ const self = `/eltern/verwalten/kind/${kid.id}`;
             const inClass = c.my_kids.some((k) => k.id === kid.id);
             return (
               <li>
-                <div><strong>🎒 {classLabel(c)}</strong>{inClass && <span class="pill">{kid.name} ist dabei</span>}</div>
+                <div><strong>🎒 {c.name}</strong>{inClass && <span class="pill">{kid.name} ist dabei</span>}</div>
                 <form method="post" class="row" data-astro-reload>
                   <input type="hidden" name="kid" value={kid.id} />
                   <input type="hidden" name="class" value={c.id} />
@@ -170,10 +168,6 @@ const self = `/eltern/verwalten/kind/${kid.id}`;
         <div>
           <label for="session_size">Aufgaben pro Runde</label>
           <input id="session_size" name="session_size" type="number" min="1" max={MAX_ROUND_SIZE} inputmode="numeric" value={refill(f, 'session_size', String(kid.session_size))} />
-        </div>
-        <div>
-          <label for="weekly_goal">Wochenziel (Tage)</label>
-          <input id="weekly_goal" name="weekly_goal" type="number" min="1" max="7" inputmode="numeric" value={refill(f, 'weekly_goal', String(goals.weekly))} />
         </div>
       </div>
       <p><button>Speichern</button></p>

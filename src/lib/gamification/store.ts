@@ -1,123 +1,16 @@
-import { berlinDate, berlinDayStart } from '../exam';
+import { berlinDate } from '../exam';
 import { countedRounds, countsWhenFinished, examForKidSql, type Kid, kidById, kidExams, roundDoneKeys, roundOf, todayRecord, UserError } from '../db';
 import { LEARNING_ANSWERS, loadCardStates } from '../answers';
 import { doneKey } from '../plan';
-import { DAY, masteryOf } from '../srs';
-import {
-  type Achievement,
-  ACHIEVEMENTS,
-  type DailyGoal,
-  DEFAULT_DAILY_GOAL,
-  DEFAULT_WEEKLY_GOAL,
-  dailyGoal,
-  dateIndex,
-  dayIndex,
-  encouragement,
-  type Streak,
-  streakOf,
-  tage,
-  timesEarned,
-  isValidWeeklyGoal,
-  lastDays,
-  practisedDaysOf,
-  type WeekView,
-  weekView,
-  isPerfectRound,
-  isValidDailyGoal,
-  type KidStats,
-  type LevelInfo,
-  levelFor,
-  MAX_DAILY_GOAL,
-  PERFECT_ROUND_MIN,
-  POINTS,
-} from './rules';
+import { masteryOf } from '../srs';
+import { type Achievement, ACHIEVEMENTS, dateIndex, dayIndex, isPerfectRound, type KidStats, type Streak, streakOf, tage, timesEarned } from './rules';
 import { dayLights, type DayLight, examStatus, type ExamStatus, kidStatus, type KidStatus } from './status';
 
-/** Gamification data access: points ledger, rounds, achievements, daily goal.
- * Points for answers and tests are booked by SQL triggers
- * (migrations/0005_gamification.sql); rounds and achievements here. */
+/** Gamification data access: rounds, streak and achievements. */
 
 type KidRef = { id: string; family_id?: string };
 const now = () => Date.now();
 const HOUR = 60 * 60 * 1000;
-
-// ───────────────────────────────── daily goal ─────────────────────────────────
-
-export const getGoals = async (db: D1Database, kid: KidRef) => {
-  const r = await db
-    .prepare('SELECT daily_goal, weekly_goal FROM students WHERE id = ?')
-    .bind(kid.id)
-    .first<{ daily_goal: number; weekly_goal: number }>();
-  return { daily: r?.daily_goal ?? DEFAULT_DAILY_GOAL, weekly: r?.weekly_goal ?? DEFAULT_WEEKLY_GOAL };
-};
-export const getDailyGoal = async (db: D1Database, kid: KidRef) => (await getGoals(db, kid)).daily;
-
-export const validateWeeklyGoal = (goal: number) => {
-  if (!isValidWeeklyGoal(goal)) throw new UserError('weekly_goal muss eine ganze Zahl zwischen 1 und 7 (Tage pro Woche) sein.');
-};
-export const setWeeklyGoal = async (db: D1Database, kid: KidRef, goal: number) => {
-  validateWeeklyGoal(goal);
-  await db.prepare('UPDATE students SET weekly_goal = ? WHERE id = ?').bind(goal, kid.id).run();
-  return goal;
-};
-
-export const validateDailyGoal = (goal: number) => {
-  if (!isValidDailyGoal(goal)) throw new UserError(`daily_goal muss eine ganze Zahl zwischen 1 und ${MAX_DAILY_GOAL} sein.`);
-};
-
-export const setDailyGoal = async (db: D1Database, kid: KidRef, goal: number) => {
-  validateDailyGoal(goal);
-  await db.prepare('UPDATE students SET daily_goal = ? WHERE id = ?').bind(goal, kid.id).run();
-  return goal;
-};
-
-/** Distinct words answered on t's German day, before `before`. */
-export const cardsOnDay = async (db: D1Database, kid: KidRef, t = now(), before = t + 1) => {
-  const start = berlinDayStart(t);
-  const end = berlinDayStart(start + DAY + 3 * HOUR);
-  return (
-    (
-      await db
-        .prepare(
-          `SELECT COUNT(DISTINCT vocab_id) AS n FROM ${LEARNING_ANSWERS}
-           WHERE student_id = ? AND at >= ? AND at < ?`,
-        )
-        .bind(kid.id, start, Math.min(before, end))
-        .first<{ n: number }>()
-    )?.n ?? 0
-  );
-};
-
-export const kidDailyGoal = async (db: D1Database, kid: KidRef, t = now(), oral = true): Promise<DailyGoal> =>
-  (await todoGoal(db, kid, t, oral)) ?? dailyGoal(await cardsOnDay(db, kid, t), await getDailyGoal(db, kid));
-
-/**
- * The daily goal is "Heute zu tun": today's required to-dos, computed live
- * (plan.ts; oral only where speech recognition is set up). Null when there
- * are none (no lists) – then the card goal (daily_goal) counts.
- * `excludeRound` leaves one round out (the state before it).
- */
-export const todoGoal = async (db: D1Database, kid: KidRef, t = now(), oral = true, excludeRound?: string): Promise<DailyGoal | null> => {
-  const { todos, done: recorded, today } = await todayRecord(db, await kidById(db, kid.id), t);
-  const required = todos.filter((i) => !i.optional && (oral || i.style !== 'oral')).map((i) => i.key);
-  if (!required.length) return null;
-  const done = excludeRound ? roundDoneKeys(today.rounds.filter((r) => r.id !== excludeRound)) : recorded;
-  return dailyGoal(required.filter((k) => done.has(k)).length, required.length, 'Aufgaben');
-};
-
-// ─────────────────────────────────── points ───────────────────────────────────
-
-export const totalPoints = async (db: D1Database, kid: KidRef) =>
-  (await db.prepare('SELECT COALESCE(SUM(points), 0) AS p FROM points_ledger WHERE student_id = ?').bind(kid.id).first<{ p: number }>())
-    ?.p ?? 0;
-
-export const pointsSince = async (db: D1Database, kid: KidRef, since: number) =>
-  (
-    await db
-      .prepare('SELECT COALESCE(SUM(points), 0) AS p FROM points_ledger WHERE student_id = ? AND created_at >= ?')
-      .bind(kid.id, since)
-      .first<{ p: number }>()
-  )?.p ?? 0;
 
 // ─────────────────────────────────── rounds ───────────────────────────────────
 
@@ -139,26 +32,19 @@ export const roundFinishedAt = (startedAt: number, durationMs: number | null | u
 };
 
 /** A learning round is over: marks its session finished – and whether it
- * counts (at least half of its tasks answered, sessions.counted) – and books
- * its bonus points when it does. "Heute zu tun" follows from the counted rounds. */
+ * counts (at least half of its tasks answered, sessions.counted). "Heute zu
+ * tun" follows from the counted rounds. */
 export const recordRound = async (db: D1Database, kid: KidRef, r: RoundInput, t = now()) => {
   if (!/^[\w-]{8,64}$/.test(r.id)) throw new UserError('Ungültige Runde.');
   const before = await roundOf(db, kid.id, r.id);
-  if (!before) return { counted: false, startedAt: t, perfect: false };
+  if (!before) return { counted: false, startedAt: t };
   if (before.finished_at == null)
     await db
       .prepare('UPDATE sessions SET finished_at = ?, counted = ? WHERE id = ? AND finished_at IS NULL')
       .bind(roundFinishedAt(before.started_at, r.durationMs, t), countsWhenFinished(before) ? 1 : 0, r.id)
       .run();
   const round = (await roundOf(db, kid.id, r.id))!;
-  const perfect = isPerfectRound(round.answered, round.first_try_good);
-  if (!round.counted) return { counted: false, startedAt: before.started_at, perfect: false };
-  const ledger = db.prepare('INSERT OR IGNORE INTO points_ledger (student_id, kind, ref, points, created_at) VALUES (?, ?, ?, ?, ?)');
-  await db.batch([
-    ledger.bind(kid.id, 'round', r.id, POINTS.round, t),
-    ...(perfect ? [ledger.bind(kid.id, 'perfect_round', r.id, POINTS.perfectRound, t)] : []),
-  ]);
-  return { counted: true, startedAt: before.started_at, perfect };
+  return { counted: !!round.counted, startedAt: before.started_at };
 };
 
 // ─────────────────────────────────── stats ────────────────────────────────────
@@ -171,24 +57,18 @@ export const localHour = (t: number) => Number(berlinHour.format(t)) % 24;
  * comes from its required to-dos (day_tasks; today computed live) and the
  * counted rounds of the day; a day with any counted round of "Heute zu tun"
  * keeps the streak. */
-export const loadStats = async (
-  db: D1Database,
-  kid: KidRef,
-  goal: number,
-  weeklyGoal = DEFAULT_WEEKLY_GOAL,
-  opts: { oral?: boolean; t?: number } = {},
-): Promise<KidStats> => {
+export const loadStats = async (db: D1Database, kid: KidRef, opts: { oral?: boolean; t?: number } = {}): Promise<KidStats> => {
   const t = opts.t ?? now();
   const [cards, hours, langs, modes, roundRows, tests, exams, records, today] = await Promise.all([
     loadCardStates(db, kid.id),
     // Per hour: whole hours map to one German day in every offset of Germany.
     db
       .prepare(
-        `SELECT CAST(at / ?2 AS INTEGER) AS h, COUNT(*) AS n, COUNT(DISTINCT vocab_id) AS cards
+        `SELECT CAST(at / ?2 AS INTEGER) AS h, COUNT(*) AS n
          FROM ${LEARNING_ANSWERS} WHERE student_id = ?1 GROUP BY h`,
       )
       .bind(kid.id, HOUR)
-      .all<{ h: number; n: number; cards: number }>(),
+      .all<{ h: number; n: number }>(),
     db
       .prepare(
         `SELECT DISTINCT l.foreign_lang AS lang FROM ${LEARNING_ANSWERS} a JOIN vocab v ON v.id = a.vocab_id
@@ -228,15 +108,12 @@ export const loadStats = async (
   ]);
 
   const perDay = new Map<number, number>();
-  const cardsPerDay = new Map<number, number>();
   const localHours = new Set<number>();
   let totalReviews = 0;
-  for (const { h, n, cards: c } of hours.results) {
+  for (const { h, n } of hours.results) {
     totalReviews += n;
     const day = dayIndex(h * HOUR + HOUR / 2);
     perDay.set(day, (perDay.get(day) ?? 0) + n);
-    // Distinct words per hour, summed: a word answered in two hours of a day counts twice (close enough for the card goal).
-    cardsPerDay.set(day, (cardsPerDay.get(day) ?? 0) + c);
     localHours.add(localHour(h * HOUR + HOUR / 2));
   }
   const answerModes = new Set<string>();
@@ -285,13 +162,11 @@ export const loadStats = async (
     answerModes: [...answerModes].sort(),
     pronunciationGood,
     rounds: rounds.length,
-    perfectRounds: rounds.filter((r) => r.answered >= PERFECT_ROUND_MIN && r.first_try_good >= r.answered).length,
+    perfectRounds: rounds.filter((r) => isPerfectRound(r.answered, r.first_try_good)).length,
     testsFinished: tests?.n ?? 0,
     perfectTests: tests?.perfect ?? 0,
-    goalDays: [...cardsPerDay.values()].filter((n) => n >= goal).length,
     practisedDays,
     streakDays: [...new Set([...practisedDays, ...streak])].sort((a, b) => a - b),
-    weeklyGoal,
     // Exams that are over (or today) with every word known at the end.
     examsPrepared: exams.results.filter((e) => e.date <= todayDate && e.total > 0 && e.good >= e.total).length,
   };
@@ -313,22 +188,16 @@ export const unlockedAchievements = async (db: D1Database, kid: KidRef) =>
 export type BadgeInfo = Pick<Achievement, 'code' | 'emoji' | 'name' | 'description'> & { times: number };
 const badgeInfo = (a: Achievement, times = 1): BadgeInfo => ({ code: a.code, emoji: a.emoji, name: a.name, description: a.description, times });
 
-/** Points ledger ref of the n-th time a badge is earned ("streak-5", "streak-5#2"). */
-const achievementRef = (code: string, n: number) => (n <= 1 ? code : `${code}#${n}`);
-
 /** Unlocks every achievement whose rule now holds (or raises the count of a
- * repeatable one) and books its points, once per time earned. Returns only
- * what this call unlocked or raised. Earned badges are never taken away: the
- * stored count only ever grows. */
-export const evaluateAchievements = async (db: D1Database, kid: KidRef, t = now(), stats?: KidStats, oral = true) => {
-  const goals = stats ? null : await getGoals(db, kid);
-  const s = stats ?? (await loadStats(db, kid, goals!.daily, goals!.weekly, { oral, t }));
+ * repeatable one). Returns only what this call unlocked or raised. Earned
+ * badges are never taken away: the stored count only ever grows. */
+export const evaluateAchievements = async (db: D1Database, kid: KidRef, t = now(), oral = true) => {
+  const s = await loadStats(db, kid, { oral, t });
   const have = new Map((await unlockedAchievements(db, kid)).map((r) => [r.code, r.times]));
   const fresh = ACHIEVEMENTS.map((a) => ({ a, times: timesEarned(a, s), had: have.get(a.code) ?? 0 })).filter((x) => x.times > x.had);
   if (!fresh.length) return [];
-  const ledger = db.prepare('INSERT OR IGNORE INTO points_ledger (student_id, kind, ref, points, created_at) VALUES (?, ?, ?, ?, ?)');
   const results = await db.batch(
-    fresh.flatMap(({ a, times, had }) => [
+    fresh.map(({ a, times, had }) =>
       had
         ? db
             .prepare('UPDATE student_achievements SET times = ?3, last_at = ?4 WHERE student_id = ?1 AND code = ?2 AND times < ?3')
@@ -336,208 +205,55 @@ export const evaluateAchievements = async (db: D1Database, kid: KidRef, t = now(
         : db
             .prepare('INSERT OR IGNORE INTO student_achievements (student_id, code, unlocked_at, last_at, times) VALUES (?1, ?2, ?3, ?3, ?4)')
             .bind(kid.id, a.code, t, times),
-      ...Array.from({ length: times - had }, (_, i) => ledger.bind(kid.id, 'achievement', achievementRef(a.code, had + i + 1), POINTS.achievement, t)),
-    ]),
+    ),
   );
-  let i = 0;
-  const out: BadgeInfo[] = [];
-  for (const { a, times, had } of fresh) {
-    if (results[i].meta.changes > 0) out.push(badgeInfo(a, times));
-    i += 1 + times - had;
-  }
-  return out;
+  return fresh.filter((_, i) => results[i].meta.changes > 0).map(({ a, times }) => badgeInfo(a, times));
 };
 
 // ──────────────────────────────── celebration ─────────────────────────────────
 
-/** What the tablet celebrates after a round or a test. */
+/** What the tablet celebrates after a round or a test: only new badges, as a
+ * surprise (src/scripts/celebrate.ts). */
 export interface Celebration {
-  /** Points earned since the round/test started (answers, bonus, badges). */
-  gained: number;
-  points: number;
-  level: LevelInfo;
-  /** Set when this round/test lifted the kid to a new level. */
-  levelUp: boolean;
   newAchievements: BadgeInfo[];
-  daily: DailyGoal & { justReached: boolean };
-  perfect: boolean;
 }
 
-/** Evaluates achievements and sums up what happened since `since`. */
-export const celebrationSince = async (
-  db: D1Database,
-  kid: KidRef,
-  since: number,
-  t = now(),
-  perfect = false,
-  opts: { oral?: boolean; roundId?: string } = {},
-): Promise<Celebration> => {
-  const oral = opts.oral !== false;
-  const newAchievements = await evaluateAchievements(db, kid, t, undefined, oral);
-  const [points, gained, todos, todosBefore] = await Promise.all([
-    totalPoints(db, kid),
-    pointsSince(db, kid, since),
-    todoGoal(db, kid, t, oral),
-    opts.roundId ? todoGoal(db, kid, t, oral, opts.roundId) : null,
-  ]);
-  const level = levelFor(points);
-  let daily: DailyGoal;
-  let justReached: boolean;
-  if (todos) {
-    daily = todos;
-    justReached = todos.reached && !!todosBefore && !todosBefore.reached;
-  } else {
-    const [goal, doneNow, doneBefore] = await Promise.all([getDailyGoal(db, kid), cardsOnDay(db, kid, t), cardsOnDay(db, kid, t, since)]);
-    daily = dailyGoal(doneNow, goal);
-    justReached = daily.reached && doneBefore < goal;
-  }
-  return {
-    gained,
-    points,
-    level,
-    levelUp: level.level > levelFor(points - gained).level,
-    newAchievements,
-    daily: { ...daily, justReached },
-    perfect,
-  };
+/** After a finished round: book it, then look for new badges. */
+export const finishRound = async (db: D1Database, kid: KidRef, r: RoundInput, t = now(), opts: { oral?: boolean } = {}): Promise<Celebration> => {
+  await recordRound(db, kid, r, t);
+  return { newAchievements: await evaluateAchievements(db, kid, t, opts.oral !== false) };
 };
 
-/** After a finished round: book it, then celebrate. */
-export const finishRound = async (db: D1Database, kid: KidRef, r: RoundInput, t = now(), opts: { oral?: boolean } = {}) => {
-  const { startedAt, perfect } = await recordRound(db, kid, r, t);
-  return celebrationSince(db, kid, startedAt, t, perfect, { ...opts, roundId: r.id });
-};
-
-/** After a finished written test (its points are booked by a trigger). */
-export const afterTest = async (db: D1Database, kid: KidRef, testId: string, t = now(), opts: { oral?: boolean } = {}) => {
-  const row = await db
-    .prepare(
-      `SELECT s.finished_at, (SELECT COUNT(*) FROM session_words w WHERE w.session_id = s.id) AS total,
-              (SELECT COUNT(*) FROM answers a WHERE a.session_id = s.id AND a.result <> 'wrong') AS score
-       FROM sessions s WHERE s.id = ? AND s.student_id = ?`,
-    )
-    .bind(testId, kid.id)
-    .first<{ finished_at: number | null; score: number; total: number }>();
-  const since = row?.finished_at ?? t;
-  return celebrationSince(db, kid, since, t, !!row && row.total > 0 && row.score >= row.total, opts);
-};
+/** After a finished written test. */
+export const afterTest = async (db: D1Database, kid: KidRef, t = now(), opts: { oral?: boolean } = {}): Promise<Celebration> => ({
+  newAchievements: await evaluateAchievements(db, kid, t, opts.oral !== false),
+});
 
 // ─────────────────────────────────── summary ──────────────────────────────────
 
-export interface BadgeView extends BadgeInfo {
-  hint: string;
-  unlockedAt: number | null;
-  /** Last time earned (= unlockedAt unless earned again). */
-  lastAt: number | null;
-  progress: { value: number; target: number } | null;
-}
-
-export interface KidGamification {
-  points: number;
-  level: LevelInfo;
-  daily: DailyGoal;
-  /** Mo–So of this week with the weekly goal. */
-  week: WeekView;
-  /** Rolling last 7 days (oldest first), for parents. */
-  last7: ReturnType<typeof lastDays>;
-  streak: Streak;
-  /** Friendly line about consistency for the kid. */
-  message: string;
-  /** All visible badges: unlocked ones (oldest first), then locked ones (of a
-   * series only the next one). */
-  badges: BadgeView[];
-  /** Distinct badges earned (a badge earned ×3 counts once). */
-  unlockedCount: number;
-  /** All badges there are (not secret). */
-  totalCount: number;
-  newest: BadgeView | null;
-}
-
-/** Just the streak ("Serie") of a kid – the same numbers as
- * kidGamification().streak (rules.ts#streakOf). */
-export const kidStreak = async (
-  db: D1Database,
-  kid: KidRef,
-  opts: { t?: number; oral?: boolean } = {},
-): Promise<Streak> => {
+/** The streak ("Serie") of a kid (rules.ts#streakOf). */
+export const kidStreak = async (db: D1Database, kid: KidRef, opts: { t?: number; oral?: boolean } = {}): Promise<Streak> => {
   const t = opts.t ?? now();
-  const goals = await getGoals(db, kid);
-  const stats = await loadStats(db, kid, goals.daily, goals.weekly, { oral: opts.oral !== false, t });
+  const stats = await loadStats(db, kid, { oral: opts.oral !== false, t });
   return streakOf(stats.streakDays, dayIndex(t));
 };
 
-/** Level, points, daily goal and badges for one kid. With `evaluate`, newly
- * earned achievements are unlocked first (kid pages); parent pages and MCP
- * only read. */
-export const kidGamification = async (
-  db: D1Database,
-  kid: KidRef,
-  opts: { evaluate?: boolean; t?: number; oral?: boolean } = {},
-): Promise<KidGamification> => {
-  const t = opts.t ?? now();
-  const oral = opts.oral !== false;
-  const goals = await getGoals(db, kid);
-  const goal = goals.daily;
-  const stats = await loadStats(db, kid, goal, goals.weekly, { oral, t });
-  if (opts.evaluate) await evaluateAchievements(db, kid, t, stats);
-  const [points, daily, unlocked] = await Promise.all([totalPoints(db, kid), kidDailyGoal(db, kid, t, oral), unlockedAchievements(db, kid)]);
-  const at = new Map(unlocked.map((u) => [u.code, u]));
-  const view = (a: Achievement): BadgeView => {
-    const u = at.get(a.code);
-    return {
-      ...badgeInfo(a, u?.times ?? 0),
-      hint: a.hint,
-      unlockedAt: u?.unlocked_at ?? null,
-      lastAt: u ? (u.last_at ?? u.unlocked_at) : null,
-      progress: a.progress && !u ? a.progress(stats) : null,
-    };
-  };
-  const earned = ACHIEVEMENTS.filter((a) => at.has(a.code))
-    .map(view)
-    .sort((a, b) => a.unlockedAt! - b.unlockedAt!);
-  // Of a series (streak, all-done) only the next locked step is shown.
-  const seriesShown = new Set<string>();
-  const locked = ACHIEVEMENTS.filter((a) => {
-    if (at.has(a.code) || a.secret || a.retired) return false;
-    if (!a.series) return true;
-    if (seriesShown.has(a.series)) return false;
-    seriesShown.add(a.series);
-    return true;
-  }).map(view);
-  const newest = earned.reduce<BadgeView | null>((n, b) => (!n || b.lastAt! >= n.lastAt! ? b : n), null);
-  const today = dayIndex(t);
-  // A streak day: at least one to-do of "Heute zu tun" done (streakOf).
-  const streak = streakOf(stats.streakDays, today);
-  const week = weekView(today, stats.practisedDays, stats.reviewDays, goals.weekly, streak.savedDays);
-  return {
-    points,
-    level: levelFor(points),
-    daily,
-    week,
-    last7: lastDays(today, stats.practisedDays, stats.reviewDays, 7, streak.savedDays),
-    streak,
-    message: encouragement({ today, reviewDays: stats.reviewDays, week, streak: streak.current }),
-    badges: [...earned, ...locked],
-    unlockedCount: earned.length,
-    totalCount: ACHIEVEMENTS.filter((a) => !a.secret && !a.retired).length,
-    newest,
-  };
-};
-
-/** Text block for the MCP tool kid_progress. */
+/** Text block for the MCP tool kid_progress: streak and earned badges. */
 export const gamificationLines = async (db: D1Database, kid: KidRef, t = now()) => {
-  const g = await kidGamification(db, kid, { t });
-  const day = (ms: number) => berlinDate(ms);
-  const unlocked = g.badges.filter((b) => b.unlockedAt);
+  const [streak, unlocked] = await Promise.all([kidStreak(db, kid, { t }), unlockedAchievements(db, kid)]);
+  const byCode = new Map(ACHIEVEMENTS.map((a) => [a.code, a]));
+  const earned = unlocked
+    .flatMap((u) => {
+      const a = byCode.get(u.code);
+      return a ? [{ a, u }] : [];
+    })
+    .sort((x, y) => x.u.unlocked_at - y.u.unlocked_at);
   return [
-    `Level ${g.level.level} „${g.level.name}“ ${g.level.emoji} · ${g.points} Punkte` +
-      (g.level.next ? ` (noch ${g.level.toNext} bis Level ${g.level.next.level} „${g.level.next.name}“)` : ''),
-    `Tagesziel: ${g.daily.done}/${g.daily.goal} ${g.daily.unit} heute${g.daily.reached ? ' – geschafft' : ''}${g.daily.unit === 'Aufgaben' ? ' (Heute zu tun: je Sprache ein schriftlicher Test, eine mündliche Runde und, wenn es neue Wörter gibt, eine Multiple-Choice-Runde)' : ''}`,
-    `Wochenziel: ${g.week.practised} von ${g.week.goal} Tagen diese Woche (Mo–So)${g.week.reached ? ' – geschafft' : ''}`,
-    `Letzte 7 Tage: ${g.last7.map((d) => `${d.label} ${d.practised ? '✔' : d.some ? '·' : d.saved ? '🛡' : '–'}`).join(', ')} (✔ alles von „Heute zu tun“ erledigt, · ein bisschen, 🛡 Serienschutz genutzt)`,
-    `Serie: aktuell ${tage(g.streak.current)}, beste ${tage(g.streak.best)} (zählt jeden Tag mit mindestens einer erledigten Aufgabe von „Heute zu tun“; ein verpasster Tag pro 7 Tage bricht sie nicht – Serienschutz)`,
-    `Abzeichen (${g.unlockedCount}/${g.totalCount}): ` +
-      (unlocked.length ? unlocked.map((b) => `${b.emoji} ${b.name}${b.times > 1 ? ` ×${b.times}` : ''} (${day(b.lastAt!)})`).join(', ') : 'noch keine'),
+    `Serie: aktuell ${tage(streak.current)}, beste ${tage(streak.best)} (zählt jeden Tag mit mindestens einer erledigten Aufgabe von „Heute zu tun“; ein verpasster Tag pro 7 Tage bricht sie nicht – Serienschutz)`,
+    `Abzeichen (${earned.length}): ` +
+      (earned.length
+        ? earned.map(({ a, u }) => `${a.emoji} ${a.name}${u.times > 1 ? ` ×${u.times}` : ''} (${berlinDate(u.last_at ?? u.unlocked_at)})`).join(', ')
+        : 'noch keine'),
   ];
 };
 
@@ -555,9 +271,8 @@ export interface KidOverview {
  * status and the next Vokabeltest. Read-only. */
 export const kidOverview = async (db: D1Database, kid: Kid, opts: { t?: number; oral?: boolean } = {}): Promise<KidOverview> => {
   const t = opts.t ?? now();
-  const goals = await getGoals(db, kid);
   const [stats, created, exams] = await Promise.all([
-    loadStats(db, kid, goals.daily, goals.weekly, { oral: opts.oral !== false, t }),
+    loadStats(db, kid, { oral: opts.oral !== false, t }),
     db.prepare('SELECT created_at FROM students WHERE id = ?').bind(kid.id).first<{ created_at: number }>(),
     kidExams(db, kid, { t }),
   ]);

@@ -65,7 +65,7 @@ export interface RecordingLimits {
   noSpeechMs?: number;
 }
 
-export const micOpen = () => !!stream && stream.getAudioTracks().some((t) => t.readyState === 'live');
+const micOpen = () => !!stream && stream.getAudioTracks().some((t) => t.readyState === 'live');
 
 /** Opens the microphone (and the AudioContext). Call it directly from a tap
  * the first time: the AudioContext must be created or resumed inside the

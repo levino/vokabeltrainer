@@ -5,7 +5,8 @@ import * as inv from '../src/lib/invites';
 import { handleMcp } from '../src/lib/mcp/handler';
 import { DAY } from '../src/lib/srs';
 import { updateVocabWithJobs } from '../src/lib/manage';
-import { answer, freshDb } from './helpers';
+import { applyGrantedClasses } from '../src/lib/class-sync';
+import { answer, freshDb, schoolClass } from './helpers';
 
 let db: D1Database;
 let dispose: () => Promise<void>;
@@ -19,15 +20,12 @@ const setup = async (sub: string, name = 'Anna Beispiel') => {
 };
 type Parent = Awaited<ReturnType<typeof setup>>;
 
-/** Family `owner` creates a class; family `joiner` joins it with a class invite link. */
+/** A class from the school login with two member families. */
 const classWithTwoFamilies = async (prefix: string) => {
   const a = await setup(`${prefix}-a`, 'Anna Admin');
   const b = await setup(`${prefix}-b`, 'Bert Mitglied');
-  const c = await cls.createClass(db, a.user, a.family, { name: `5a ${prefix}`, school: 'Gymnasium' });
-  const { token } = await inv.createInvite(db, a, { kind: 'class', cls: c });
-  const r = await inv.redeemInvite(db, token, b.user);
-  expect(r.ok).toBe(true);
-  return { a, b, c, token };
+  const c = await schoolClass(db, `5a ${prefix}`, [a.user, b.user]);
+  return { a, b, c };
 };
 
 describe('class lists: ownership and visibility', () => {
@@ -53,13 +51,12 @@ describe('class lists: ownership and visibility', () => {
   it('lets every member family change or delete a class list, but no outsider', async () => {
     const { a, b, c } = await classWithTwoFamilies('perm');
     const third = await setup('perm-c');
-    const { token } = await inv.createInvite(db, a, { kind: 'class', cls: c });
-    await inv.redeemInvite(db, token, third.user);
+    await schoolClass(db, c.name, [third.user]);
 
     const byB = await cls.createClassList(db, b.family.id, await cls.findClass(db, b.family.id, c.id), { name: 'Von B', foreign_lang: 'fr' });
     const { added } = await data.addVocab(db, byB, [{ foreign: 'le chat', native: 'die Katze' }]);
     const outsider = await setup('perm-x');
-    // creator (B), admin (A) and plain member (C) may – no admin layer
+    // creator (B) and every other member (A, C) may
     await data.assertCanModifyList(db, b.family.id, byB);
     await data.assertCanModifyList(db, a.family.id, byB);
     await data.assertCanModifyList(db, third.family.id, byB);
@@ -68,8 +65,8 @@ describe('class lists: ownership and visibility', () => {
     // an outsider may not (not even see it)
     await expect(data.assertCanModifyList(db, outsider.family.id, byB)).rejects.toThrow(/nicht \(mehr\)/);
     await expect(updateVocabWithJobs({ db, family: outsider.family }, added[0].id, { native: 'falsch' })).rejects.toThrow(data.UserError);
-    // a family that left the class loses the right
-    await cls.leaveClass(db, third.family.id, await cls.findClass(db, third.family.id, c.id));
+    // a family that lost the class in the school login loses the right
+    await applyGrantedClasses(db, third.user.id, []);
     await expect(data.assertCanModifyList(db, third.family.id, byB)).rejects.toThrow(/nicht \(mehr\)/);
     expect((await data.deleteVocab(db, a.family.id, [added[0].id])).length).toBe(1);
   });
@@ -118,7 +115,7 @@ describe('class lists: ownership and visibility', () => {
     expect((await data.findList(db, b.family.id, 'Tiere')).id).toBe(copy.id);
   });
 
-  it('adds kids to classes per kid and leaves classes cleanly', async () => {
+  it('adds kids to classes per kid; losing the class in the school login leaves it cleanly', async () => {
     const { a, b, c } = await classWithTwoFamilies('leave');
     const list = await cls.createClassList(db, a.family.id, c, { name: 'L1', foreign_lang: 'en' });
     const [ben, eva] = [await data.createKid(db, b.family.id, { name: 'Ben' }), await data.createKid(db, b.family.id, { name: 'Eva' })];
@@ -130,16 +127,15 @@ describe('class lists: ownership and visibility', () => {
     expect((await cls.findClass(db, a.family.id, c.id)).my_kids).toEqual([]);
     expect((await data.kidAssignments(db, eva.id)).length).toBe(0);
 
-    // The admin leaves: B becomes admin; A's list stays in the class.
-    expect(await cls.leaveClass(db, a.family.id, await cls.findClass(db, a.family.id, c.id))).toEqual({ deleted: false, promoted: true });
-    expect((await cls.findClass(db, b.family.id, c.id)).role).toBe('admin');
+    // A loses the class: A's list stays in the class.
+    expect(await applyGrantedClasses(db, a.user.id, [])).toMatchObject({ left: [c.name] });
     expect((await data.findList(db, b.family.id, list.id)).id).toBe(list.id);
     await expect(data.findList(db, a.family.id, list.id)).rejects.toThrow(data.UserError);
 
-    // The last family leaves: kids stop learning the lists, class is deleted.
-    expect((await cls.leaveClass(db, b.family.id, await cls.findClass(db, b.family.id, c.id))).deleted).toBe(true);
+    // B loses it too: B's kids leave the class and stop learning its lists.
+    await applyGrantedClasses(db, b.user.id, []);
     expect(await data.kidAssignments(db, ben.id)).toEqual([]);
-    expect(await db.prepare('SELECT 1 FROM lists WHERE id = ?').bind(list.id).first()).toBeNull();
+    await expect(cls.findClass(db, b.family.id, c.id)).rejects.toThrow(data.UserError);
   });
 
   it('makes class exams apply to the kids who learn their list, with readiness per kid, changes by every member family and per-kid hiding', async () => {
@@ -204,14 +200,6 @@ describe('class lists: ownership and visibility', () => {
     await data.deleteExam(db, exam, a.family.id);
     expect(await names(ben)).toEqual([]);
   });
-
-  it('allows only admins to rename a class and create class invites', async () => {
-    const { a, b, c } = await classWithTwoFamilies('admin');
-    const cb = await cls.findClass(db, b.family.id, c.id);
-    await expect(cls.updateClass(db, b.family.id, cb, { name: 'x' })).rejects.toThrow(/Admins/);
-    await expect(inv.createInvite(db, b, { kind: 'class', cls: cb })).rejects.toThrow(/Admins/);
-    expect((await cls.updateClass(db, a.family.id, c, { school: '' })).school).toBeNull();
-  });
 });
 
 describe('invite links', () => {
@@ -219,8 +207,7 @@ describe('invite links', () => {
 
   it('stores only a hash and reports status over the lifecycle', async () => {
     const a = await setup('inv-a');
-    const c = await cls.createClass(db, a.user, a.family, { name: 'Lifecycle' });
-    const { invite, token } = await inv.createInvite(db, a, { kind: 'class', cls: c, maxUses: 2 }, t0);
+    const { invite, token } = await inv.createInvite(db, a, { maxUses: 2 }, t0);
     expect(token).toMatch(/^[A-Za-z0-9_-]{32}$/);
     expect(await db.prepare('SELECT 1 FROM invite_links WHERE token_hash = ?').bind(token).first()).toBeNull();
     expect(invite.expires_at).toBe(t0 + 30 * DAY);
@@ -234,31 +221,29 @@ describe('invite links', () => {
     expect(await inv.redeemInvite(db, token, p3.user, t0 + 4)).toMatchObject({ ok: false, reason: 'aufgebraucht' });
     const listed = (await inv.listInvites(db, a.family.id)).find((i) => i.id === invite.id)!;
     expect([listed.uses, inv.inviteStatus(listed, t0)]).toEqual([2, 'aufgebraucht']);
-    expect((await cls.findClass(db, a.family.id, c.id)).family_count).toBe(3);
+    expect(await data.familyParents(db, a.family.id)).toHaveLength(3);
   });
 
   it('expires, can be unlimited, and can be revoked', async () => {
     const a = await setup('exp-a');
-    const c = await cls.createClass(db, a.user, a.family, { name: 'Expiry' });
-    const { token } = await inv.createInvite(db, a, { kind: 'class', cls: c, expiresInDays: 1 }, t0);
+    const { token } = await inv.createInvite(db, a, { expiresInDays: 1 }, t0);
     const late = await setup('exp-late');
     expect(await inv.redeemInvite(db, token, late.user, t0 + DAY + 1)).toMatchObject({ ok: false, reason: 'abgelaufen' });
 
-    const forever = await inv.createInvite(db, a, { kind: 'family', expiresInDays: 0 }, t0);
+    const forever = await inv.createInvite(db, a, { expiresInDays: 0 }, t0);
     expect(forever.invite.expires_at).toBeNull();
-    const revoked = await inv.revokeInvite(db, a.family.id, forever.invite.id);
-    expect(revoked.kind).toBe('family');
+    expect((await inv.revokeInvite(db, a.family.id, forever.invite.id)).id).toBe(forever.invite.id);
     expect(await inv.redeemInvite(db, forever.token, late.user)).toMatchObject({ ok: false, reason: 'widerrufen' });
     expect(await inv.redeemInvite(db, 'no-such-token-0123456789', late.user)).toMatchObject({ ok: false, reason: 'unknown' });
     // Someone else cannot revoke it.
     await expect(inv.revokeInvite(db, late.family.id, forever.invite.id)).rejects.toThrow(data.UserError);
-    await expect(inv.createInvite(db, a, { kind: 'family', expiresInDays: 400 })).rejects.toThrow(data.UserError);
+    await expect(inv.createInvite(db, a, { expiresInDays: 400 })).rejects.toThrow(data.UserError);
   });
 
   it('moves a new parent with an empty auto-created family into the inviting family', async () => {
     const a = await setup('fam-a');
     await data.createKid(db, a.family.id, { name: 'Mia' });
-    const { token } = await inv.createInvite(db, a, { kind: 'family' });
+    const { token } = await inv.createInvite(db, a, {});
     // New user logs in first (gets an empty own family), then the invite is applied.
     const n = await setup('fam-new');
     expect(n.family.id).not.toBe(a.family.id);
@@ -266,34 +251,27 @@ describe('invite links', () => {
     expect(r).toMatchObject({ ok: true, already: false });
     expect((await data.familyOf(db, n.user.id))!.id).toBe(a.family.id);
     expect(await db.prepare('SELECT 1 FROM families WHERE id = ?').bind(n.family.id).first()).toBeNull();
-    expect((await data.familyParents(db, a.family.id)).members).toHaveLength(2);
+    expect(await data.familyParents(db, a.family.id)).toHaveLength(2);
   });
 
   it('takes class memberships along when an empty family is dropped', async () => {
     const { b, c } = await classWithTwoFamilies('carry');
     // B (no kids yet) is invited into family D, which keeps B's class membership.
     const d = await setup('carry-d');
-    const { token } = await inv.createInvite(db, d, { kind: 'family' });
+    const { token } = await inv.createInvite(db, d, {});
     expect(await inv.redeemInvite(db, token, b.user)).toMatchObject({ ok: true });
     expect((await data.familyOf(db, b.user.id))!.id).toBe(d.family.id);
-    expect((await cls.findClass(db, d.family.id, c.id)).role).toBe('member');
+    expect((await cls.findClass(db, d.family.id, c.id)).id).toBe(c.id);
   });
 
   it('does not move a parent whose family has kids', async () => {
     const a = await setup('busy-a');
     const busy = await setup('busy-b');
     await data.createKid(db, busy.family.id, { name: 'Tom' });
-    const { invite, token } = await inv.createInvite(db, a, { kind: 'family' });
+    const { invite, token } = await inv.createInvite(db, a, {});
     expect(await inv.redeemInvite(db, token, busy.user)).toMatchObject({ ok: false, reason: 'family_not_empty' });
     expect((await data.familyOf(db, busy.user.id))!.id).toBe(busy.family.id);
     expect((await inv.listInvites(db, a.family.id)).find((i) => i.id === invite.id)!.uses).toBe(0);
-  });
-
-  it('keeps e-mail invitations working', async () => {
-    const a = await setup('mail-a');
-    expect(await data.inviteParent(db, a.family.id, 'mail-new@example.test')).toBe('invited');
-    const n = await setup('mail-new');
-    expect(n.family.id).toBe(a.family.id);
   });
 });
 
@@ -316,19 +294,14 @@ describe('mcp class tools', () => {
     return { text: body.result.content[0].text, isError: !!body.result.isError };
   };
 
-  it('runs the class workflow: create, invite, join, shared lists, permissions', async () => {
+  it('runs the class workflow: classes from the school login, shared lists, permissions', async () => {
     const a = await setup('mcp-a', 'Levin Keller');
     const b = await setup('mcp-b', 'Sara Schmidt');
     // A private list before joining a class stays in the family.
     expect((await call(a, 'create_list', { name: 'Französisch – 5a', foreign_lang: 'fr' })).text).toContain('privat');
-    expect((await call(a, 'create_class', { name: '5a Gruppe A', school: 'KGS' })).text).toContain('Admin');
-    const created = await call(a, 'create_invite', { kind: 'class', class: '5a gruppe a', max_uses: 30 });
-    const url = created.text.match(/https:\/\/vt\.example\/einladung\/(\S+)/)!;
-    expect(url).toBeTruthy();
-    expect(created.text).toContain('höchstens 30×');
-    expect((await call(b, 'create_invite', { kind: 'class', class: '5a Gruppe A' })).isError).toBe(true);
-
-    expect(await inv.redeemInvite(db, url[1], b.user)).toMatchObject({ ok: true });
+    // Classes come only from the school login: no tools to create or leave one.
+    for (const t of ['create_class', 'update_class', 'leave_class', 'invite_parent']) expect((await call(a, t, { name: 'x', class: 'x', email: 'x@y.z' })).isError).toBe(true);
+    await schoolClass(db, '5a Gruppe A', [a.user, b.user]);
 
     // With exactly one class, new lists go to the class by default.
     expect((await call(b, 'create_list', { name: 'Englisch Unit 1', foreign_lang: 'en' })).text).toContain('in der Klasse „5a Gruppe A“');
@@ -394,19 +367,20 @@ describe('mcp class tools', () => {
     expect(overview).not.toContain('Keller');
 
     // Two classes: create_list asks where the list belongs.
-    await call(b, 'create_class', { name: 'Latein AG' });
+    await schoolClass(db, 'Latein AG', [b.user]);
     const ask = await call(b, 'create_list', { name: 'Lektion 1', foreign_lang: 'la' });
     expect(ask.isError).toBe(true);
     expect(ask.text).toContain('mehreren Klassen');
     expect((await call(b, 'create_list', { name: 'Lektion 1', foreign_lang: 'la', class: 'Latein AG' })).text).toContain('Latein AG');
 
+    const created = await call(a, 'create_invite', { max_uses: 30 });
+    expect(created.text).toMatch(/https:\/\/vt\.example\/einladung\/\S+/);
+    expect(created.text).toContain('höchstens 30×');
     const invites = (await call(a, 'list_invites')).text;
-    expect(invites).toContain('Klasse „5a Gruppe A“ · aktiv · 1/30 genutzt');
+    expect(invites).toContain('aktiv · 0/30 genutzt');
     const id = invites.match(/\[id ([^\]]+)\]/)![1];
     expect((await call(a, 'revoke_invite', { id })).text).toContain('widerrufen');
     expect((await call(a, 'list_invites')).text).toContain('widerrufen');
 
-    expect((await call(b, 'leave_class', { class: 'Latein AG' })).text).toContain('letzte Familie');
-    expect((await call(b, 'leave_class', { class: 'Latein AG', confirm: true })).text).toContain('gelöscht');
   });
 });

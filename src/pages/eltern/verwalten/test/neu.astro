@@ -5,7 +5,7 @@ import Notice from '../../../../components/Notice.astro';
 import ExamWordPicker from '../../../../components/ExamWordPicker.astro';
 import { db } from '../../../../lib/config';
 import { findList, languageName, listKids, listLists, listTaggedVocab, listTags, UserError } from '../../../../lib/db';
-import { classLabel, classLists, myClasses } from '../../../../lib/classes';
+import { classLists, myClasses } from '../../../../lib/classes';
 import { berlinDate } from '../../../../lib/exam';
 import { pagePost, refill } from '../../../../lib/eltern-page';
 
@@ -48,7 +48,7 @@ const hasLists = ownLists.length > 0 || byClass.some((l) => l.length > 0);
           <label for="liste">Aus welcher Liste?</label>
           <select id="liste" name="liste">
             {classes.map((c, i) => byClass[i].length > 0 && (
-              <optgroup label={`Klasse ${classLabel(c)}`}>
+              <optgroup label={`Klasse ${c.name}`}>
                 {byClass[i].map((l) => <option value={l.id} selected={l.id === list?.id}>{l.name} ({languageName(l.foreign_lang)})</option>)}
               </optgroup>
             ))}

@@ -153,7 +153,7 @@ describe('day record (stored)', () => {
     await data.closeDays(db, NIGHT + 3_600_000);
     await playRound(kid, 'mc', 'en', { words: ids(words), startedAt: T + 5000, durationMs: 60_000 }, NIGHT + 3_600_000);
     expect(await record(kid.id, '2026-12-06')).toEqual(closed);
-    const stats = await g.loadStats(db, kid, 20, 5, { t: NIGHT });
+    const stats = await g.loadStats(db, kid, { t: NIGHT });
     expect(stats.practisedDays).toEqual([g.dateIndex('2026-12-06')]);
   });
 

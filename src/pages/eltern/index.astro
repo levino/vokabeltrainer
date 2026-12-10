@@ -2,7 +2,7 @@
 import Layout from '../../layouts/Layout.astro';
 import { db, speechFor } from '../../lib/config';
 import { languageName, listKids, listLists } from '../../lib/db';
-import { classLabel, classLists, myClasses } from '../../lib/classes';
+import { classLists, myClasses } from '../../lib/classes';
 import { kidOverview } from '../../lib/gamification';
 import KidStatus from '../../components/KidStatus.astro';
 
@@ -46,8 +46,8 @@ const overviews = await Promise.all(kids.map((k) => kidOverview(db(), k, { oral 
       classes.map((c, i) => (
         <div class="card stack classcard">
           <div class="row spread">
-            <a href={`/eltern/klasse/${c.id}`}><strong>🎒 {classLabel(c)}</strong></a>
-            <span class="pill">{c.role === 'admin' ? 'Admin' : 'Mitglied'} · {c.family_count} Familien · {c.kid_count} Kinder</span>
+            <a href={`/eltern/klasse/${c.id}`}><strong>🎒 {c.name}</strong></a>
+            <span class="pill">{c.family_count} Familien · {c.kid_count} Kinder</span>
           </div>
           <div class="small muted">Eure Kinder: {c.my_kids.length ? c.my_kids.map((k) => `${k.emoji} ${k.name}`).join(', ') : 'noch keins zugeordnet'}</div>
           {listsByClass[i].length === 0 ? (

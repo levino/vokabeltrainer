@@ -3,6 +3,7 @@ import * as data from './db';
 import { type ExamSelection, type User, UserError } from './db';
 import { findClass } from './classes';
 import { actorOf } from './audit';
+import { inviteUrl } from './invites';
 import {
   addKidToClassLogged,
   addVocabWithJobs,
@@ -15,7 +16,7 @@ import {
   deleteKidLogged,
   deleteListChecked,
   deleteVocabLogged,
-  inviteParentLogged,
+  createInviteLogged,
   type ManageCtx,
   removeKidFromClassLogged,
   setExamHiddenFor,
@@ -40,6 +41,8 @@ import {
  */
 export interface FormCtx extends ManageCtx {
   user: User;
+  /** Origin of the request, for links (invite URLs). */
+  origin: string;
 }
 export type FormResult = { ok: true; redirect: string; flash?: string } | { ok: false; error: string };
 
@@ -121,18 +124,12 @@ const handlers: Record<string, Handler> = {
   },
   'kid.update': async (ctx, f) => {
     const kid = await kidOf(ctx, f);
-    const weekly = int(f, 'weekly_goal', 'Wochenziel');
-    const { kid: next } = await updateKidLogged(
-      ctx,
-      kid,
-      {
-        name: opt(f, 'name'),
-        emoji: opt(f, 'emoji') || undefined,
-        color: opt(f, 'color') || undefined,
-        session_size: int(f, 'session_size', 'Aufgaben pro Runde'),
-      },
-      { weekly },
-    );
+    const { kid: next } = await updateKidLogged(ctx, kid, {
+      name: opt(f, 'name'),
+      emoji: opt(f, 'emoji') || undefined,
+      color: opt(f, 'color') || undefined,
+      session_size: int(f, 'session_size', 'Aufgaben pro Runde'),
+    });
     return { ok: true, redirect: kidPage(kid.id), flash: `${next.emoji} ${next.name}: gespeichert.` };
   },
   'kid.delete': async (ctx, f) => {
@@ -323,21 +320,12 @@ const handlers: Record<string, Handler> = {
   },
 
   // ─── family ───
-  'parent.invite': async (ctx, f) => {
-    const email = need(f, 'email', 'eine E-Mail-Adresse');
-    const r = await inviteParentLogged(ctx, email);
-    return {
-      ok: true,
-      redirect: '/eltern/familie',
-      flash:
-        r === 'added'
-          ? `${email} gehört jetzt zu „${ctx.family.name}“.`
-          : `${email} ist eingeladen und wird beim ersten Login mit dieser Adresse automatisch „${ctx.family.name}“ zugeordnet.`,
-    };
+  /** A new invite link for a second parent; shown once (only its hash is stored). */
+  'parent.link': async (ctx) => {
+    const { token } = await createInviteLogged(ctx);
+    return { ok: true, redirect: '/eltern/familie#einladungen', flash: `Neuer Einladungslink (nur jetzt sichtbar, bitte gleich weitergeben): ${inviteUrl(ctx.origin, token)}` };
   },
 };
-
-export const FORM_ACTIONS = Object.keys(handlers);
 
 /** Runs one form; user mistakes (UserError) come back as `error` for the page. */
 export const runFormAction = async (ctx: FormCtx, form: FormData): Promise<FormResult> => {
@@ -372,7 +360,7 @@ export const handlePagePost = async (
   if (astro.request.method !== 'POST') return { error: null, form: null, flash: takeFlash(astro.cookies) };
   const form = await astro.request.formData();
   const user = astro.locals.user!;
-  const r = await runFormAction({ db: deps.db, speechQueue: deps.speechQueue, user, family: astro.locals.family!, actor: actorOf(user, 'web') }, form);
+  const r = await runFormAction({ db: deps.db, speechQueue: deps.speechQueue, user, family: astro.locals.family!, actor: actorOf(user, 'web'), origin: astro.url.origin }, form);
   if (!r.ok) return { error: r.error, form, flash: null };
   if (r.flash) setFlash(astro.cookies, astro.url, r.flash);
   return { response: astro.redirect(r.redirect, 303), error: null, form: null, flash: null };

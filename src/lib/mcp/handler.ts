@@ -20,15 +20,15 @@ export const handleMcp = async (
   db: D1Database,
   userId: string,
   speechQueue: JobQueue | null = null,
-  opts: { adminEmails?: string[]; /** @deprecated use adminEmails */ reportAdminEmails?: string[]; classSync?: ClassSyncConfig | null } = {},
+  opts: { adminEmails?: string[]; classSync?: ClassSyncConfig | null } = {},
 ) => {
   const user = await getUser(db, userId);
   const family = user ? await familyOf(db, user.id) : null;
   if (!user || !family) return new Response('Unknown user', { status: 403 });
   const classSync = opts.classSync ?? null;
   await maybeSyncUserClasses(db, user, classSync);
-  const appAdmin = isAppAdmin(user, opts.adminEmails ?? opts.reportAdminEmails ?? []);
-  const server = buildServer({ db, user, family, speechQueue, reportAdmin: appAdmin, appAdmin, classSync, origin: new URL(request.url).origin });
+  const appAdmin = isAppAdmin(user, opts.adminEmails ?? []);
+  const server = buildServer({ db, user, family, speechQueue, appAdmin, classSync, origin: new URL(request.url).origin });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   return transport.handleRequest(request);

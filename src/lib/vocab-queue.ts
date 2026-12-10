@@ -165,10 +165,6 @@ export const queueWordChange = async (
 export const queuedWords = async (db: D1Database, listId: string) =>
   (await db.prepare('SELECT * FROM vocab_queue WHERE list_id = ? ORDER BY position, created_at').bind(listId).all<QueuedWord>()).results;
 
-/** Open entries of several lists (counts for overviews). */
-export const queuedCount = async (db: D1Database, listId: string) =>
-  (await db.prepare('SELECT COUNT(*) AS n FROM vocab_queue WHERE list_id = ?').bind(listId).first<{ n: number }>())?.n ?? 0;
-
 // ─────────────────────────────── clips ───────────────────────────────
 
 interface ClipToMake {
@@ -293,13 +289,6 @@ const adopt = async (db: D1Database, deps: QueueDeps, e: QueuedWord, t: number) 
       db.prepare(`INSERT INTO distractors (id, vocab_id, position, text, model) SELECT ?, ?, ?, ?, ? WHERE ${live}`).bind(optionIds[i], vocabId, i, text, model),
     ),
     ...clips.map((c) => clipInsert(db, c, c.side === 'option' ? { vocabId: null, distractorId: optionIds[c.option!] } : { vocabId, distractorId: null }, t, live)),
-    // Verb forms entered with a new verb (add_conjugation).
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO verb_forms (vocab_id, tense, row, position, text, cue, source, verified_at, notes, created_at)
-         SELECT ?, tense, row, position, text, cue, source, verified_at, notes, created_at FROM vocab_queue_verb_forms WHERE queue_id = ? AND ${live}`,
-      )
-      .bind(vocabId, e.id),
     db.prepare('DELETE FROM vocab_queue WHERE id = ?').bind(e.id),
   );
   await db.batch(stmts);

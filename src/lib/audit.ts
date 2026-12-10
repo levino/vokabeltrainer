@@ -24,7 +24,7 @@ export const actorOf = (user: User, via: AuditVia): AuditActor => ({ userId: use
 export interface AuditEntry {
   /** e.g. create_list, update_vocab, delete_exam, hide_exam */
   action: string;
-  target: { type: 'kid' | 'list' | 'vocab' | 'exam' | 'class' | 'family' | 'invite' | 'report' | 'conjugation'; id?: string | null; label?: string | null };
+  target: { type: 'kid' | 'list' | 'vocab' | 'exam' | 'class' | 'family' | 'invite' | 'report'; id?: string | null; label?: string | null };
   /** The class when class content changes (class list, its words, class test). */
   classId?: string | null;
   kidId?: string | null;

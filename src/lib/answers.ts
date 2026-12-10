@@ -15,10 +15,6 @@ export type AnswerFormat = 'mc' | 'typed' | 'oral' | 'handwritten' | 'written';
 export type AnswerResult = 'correct' | 'almost' | 'wrong';
 export const ANSWER_FORMATS: readonly AnswerFormat[] = ['mc', 'typed', 'oral', 'handwritten', 'written'];
 
-/** The style of a client (learn.ts, older rounds) as stored format. */
-export const formatOfStyle = (style: string | null | undefined): AnswerFormat | null =>
-  style === 'mc' ? 'mc' : style === 'oral' ? 'oral' : style === 'photo' ? 'handwritten' : style === 'written' ? 'written' : style === 'typed' ? 'typed' : null;
-
 /** The result of a grade (the learning screen sends grades). A right
  * multiple-choice answer is graded "hard" (recognition only) – it is correct. */
 export const resultOf = (grade: Grade, format: AnswerFormat | null): AnswerResult =>

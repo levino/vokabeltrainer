@@ -1,60 +1,23 @@
 ---
 import Layout from '../../layouts/Layout.astro';
 import { forgetInvite } from '../../lib/auth/invite-cookie';
-import { addKidToClass, classLabel, classLists, findClass } from '../../lib/classes';
 import { db } from '../../lib/config';
-import { findKid, languageName, listKids, UserError } from '../../lib/db';
 import { redeemInvite } from '../../lib/invites';
 
-// Landing page of an invite link (logged-out visitors are sent through the
-// login by the middleware, which keeps the token in a cookie). Opening the
-// link applies the invite; opening it again changes nothing.
-//
-// Exception to the read-only parent area: after joining a class, the one
-// form below lets a parent put their kids into the class (and assign its
-// lists) – new parents usually have no MCP connector yet. Same as the MCP
-// tool add_kid_to_class; nothing else is writable here.
+// Landing page of an invite link into a family (logged-out visitors are sent
+// through the login by the middleware, which keeps the token in a cookie).
+// Opening the link applies the invite; opening it again changes nothing.
 const user = Astro.locals.user!;
 const token = Astro.params.token ?? '';
 forgetInvite(Astro.cookies);
 const result = await redeemInvite(db(), token, user);
-
-let lists: Awaited<ReturnType<typeof classLists>> = [];
-let kids: Awaited<ReturnType<typeof listKids>> = [];
-let inClass = new Set<string>();
-let saved: string | null = null;
-let formError: string | null = null;
-if (result.ok && result.cls) {
-  const family = result.family;
-  const cls = await findClass(db(), family.id, result.cls.id);
-  if (Astro.request.method === 'POST') {
-    const form = await Astro.request.formData();
-    const assign = form.get('assign_lists') === '1';
-    try {
-      const chosen = await Promise.all(form.getAll('kid').map((k) => findKid(db(), family.id, String(k))));
-      if (!chosen.length) throw new UserError('Bitte mindestens ein Kind auswählen.');
-      let assigned = 0;
-      for (const kid of chosen) assigned += (await addKidToClass(db(), kid, cls, { assignLists: assign })).assigned;
-      saved = `${chosen.map((k) => k.name).join(' und ')} ${chosen.length === 1 ? 'ist' : 'sind'} jetzt in der Klasse.${assign ? ` ${listsWord(assigned)} zum Lernen zugewiesen.` : ''}`;
-    } catch (e) {
-      if (!(e instanceof UserError)) throw e;
-      formError = e.message;
-    }
-  }
-  const after = await findClass(db(), family.id, cls.id);
-  inClass = new Set(after.my_kids.map((k) => k.id));
-  [lists, kids] = await Promise.all([classLists(db(), cls.id, family.id), listKids(db(), family.id)]);
-}
-function listsWord(n: number) {
-  return n === 1 ? '1 Liste' : `${n} Listen`;
-}
 const REASON: Record<string, string> = {
   unknown: 'Diesen Einladungslink gibt es nicht. Bitte prüfe, ob er vollständig kopiert wurde.',
   abgelaufen: 'Dieser Einladungslink ist abgelaufen. Bitte um einen neuen.',
   aufgebraucht: 'Dieser Einladungslink wurde schon so oft benutzt wie erlaubt. Bitte um einen neuen.',
   widerrufen: 'Dieser Einladungslink wurde zurückgezogen. Bitte um einen neuen.',
 };
-const title = result.ok ? (result.cls ? `Willkommen in der Klasse ${result.cls.name}` : `Willkommen in der ${result.family.name}`) : 'Einladung';
+const title = result.ok ? `Willkommen in der ${result.family.name}` : 'Einladung';
 ---
 <Layout title={title}>
   <main style="max-width:720px">
@@ -65,70 +28,11 @@ const title = result.ok ? (result.cls ? `Willkommen in der Klasse ${result.cls.n
           <div class="card stack">
             <p>Du gehörst schon zur Familie <strong>{result.current.name}</strong> mit Kindern oder Listen. Damit dort nichts verloren geht,
               wechselst du nicht automatisch in die Familie <strong>{result.invite.family_name}</strong>.</p>
-            <p class="small muted">Alternativ kann dich die andere Familie per E-Mail einladen, oder ihr nutzt beide eine gemeinsame Klasse.</p>
           </div>
         ) : (
           <div class="card"><p>{REASON[result.reason]}</p></div>
         )}
         <p><a class="btn" href="/">Zur Startseite</a></p>
-      </>
-    ) : result.cls ? (
-      <>
-        <h1>🎒 Willkommen in der Klasse {classLabel(result.cls)}!</h1>
-        <div class="card stack">
-          <p>{result.already ? 'Eure Familie ist schon Mitglied dieser Klasse.' : `Eure Familie „${result.family.name}“ ist jetzt Mitglied.`}{' '}
-            Ihr seht alle Vokabellisten der Klasse und könnt sie euren Kindern zuweisen. Der Lernstand eurer Kinder bleibt privat –
-            andere Familien sehen nur, wie viele Familien und Kinder in der Klasse sind.</p>
-        </div>
-
-        <h2>Nächster Schritt: Ordne dein Kind der Klasse zu</h2>
-        {saved && <div class="card ok">✅ {saved}</div>}
-        {formError && <div class="card err">{formError}</div>}
-        {kids.length === 0 ? (
-          <div class="card stack">
-            <p>Ihr habt noch kein Kind angelegt. Das geht über Claude mit dem Vokabeltrainer-Connector
-              (<a href="/eltern/familie#ki">so verbindest du ihn</a>), z. B.: „Lege das Kind Mia an und ordne es der Klasse {result.cls.name} zu.“</p>
-            <p class="small muted">Danach diesen Link einfach noch einmal öffnen.</p>
-          </div>
-        ) : kids.every((k) => inClass.has(k.id)) ? (
-          <div class="card">{kids.map((k) => `${k.emoji} ${k.name}`).join(', ')} {kids.length === 1 ? 'ist' : 'sind'} in der Klasse. Fertig – los geht's in der Kinderansicht!</div>
-        ) : (
-          <form method="post" class="card stack" id="assign-kids">
-            {kids.map((k) => (
-              <label class="row">
-                <input type="checkbox" name="kid" value={k.id} checked={inClass.has(k.id) || kids.length === 1} disabled={inClass.has(k.id)} />
-                <span>{k.emoji} {k.name}{inClass.has(k.id) && <span class="small muted"> · schon in der Klasse</span>}</span>
-              </label>
-            ))}
-            <label class="row">
-              <input type="checkbox" name="assign_lists" value="1" checked />
-              <span>{lists.length === 1 ? 'Die Liste' : `Alle ${lists.length} Listen`} der Klasse zum Lernen zuweisen (beide Richtungen)</span>
-            </label>
-            <div><button type="submit">Kind zuordnen</button></div>
-            <p class="small muted">Das ist die einzige Änderung, die hier im Web geht. Alles andere (Listen, Wörter, Einstellungen) machst du über Claude.</p>
-          </form>
-        )}
-
-        <h2>Listen der Klasse ({lists.length})</h2>
-        {lists.length === 0 ? (
-          <div class="card muted">Noch keine Listen. Jede Familie der Klasse kann über Claude welche anlegen.</div>
-        ) : (
-          <div class="card">
-            <table>
-              <thead><tr><th>Liste</th><th>Sprache</th><th>Wörter</th></tr></thead>
-              <tbody>
-                {lists.map((l) => (
-                  <tr>
-                    <td><a href={`/eltern/liste/${l.id}`}><strong>{l.name}</strong></a></td>
-                    <td>{languageName(l.foreign_lang)}</td>
-                    <td>{l.word_count}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <p class="row"><a class="btn" href="/">Zur Kinderansicht</a> <a class="btn btn-ghost" href="/eltern">Elternbereich</a></p>
       </>
     ) : (
       <>
@@ -142,9 +46,3 @@ const title = result.ok ? (result.cls ? `Willkommen in der Klasse ${result.cls.n
     )}
   </main>
 </Layout>
-<style>
-  label.row { gap: 0.6rem; font-size: 1.1rem; }
-  input[type='checkbox'] { width: 1.4rem; height: 1.4rem; }
-  .ok { border-left: 6px solid var(--good); }
-  .err { border-left: 6px solid #ef4444; }
-</style>

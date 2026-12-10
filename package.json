@@ -14,7 +14,7 @@
     "deploy:preview": "wrangler d1 migrations apply DB --remote -c scripts/preview-db.wrangler.jsonc && wrangler d1 execute DB --remote -c scripts/preview-db.wrangler.jsonc --yes --file scripts/seed-preview.sql && wrangler preview",
     "check": "wrangler types && astro check",
     "test": "vitest run",
-    "e2e": "node tests/e2e.mjs && node tests/e2e-classes.mjs"
+    "e2e": "node tests/e2e.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",

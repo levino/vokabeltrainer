@@ -4,9 +4,9 @@ import { db } from '../../lib/config';
 import { familyParents } from '../../lib/db';
 import { inviteStatus, listInvites } from '../../lib/invites';
 import Notice from '../../components/Notice.astro';
-import { pagePost, refill } from '../../lib/eltern-page';
+import { pagePost } from '../../lib/eltern-page';
 
-// Second parent by e-mail (form, like invite_parent); invite links through Claude (MCP).
+// Second parent: only by invite link (form below or create_invite via MCP).
 const post = await pagePost(Astro);
 if (post.response) return post.response;
 const family = Astro.locals.family!;
@@ -27,31 +27,24 @@ const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeZone
     <h2>Eltern</h2>
     <div class="card stack">
       <ul>
-        {parents.members.map((p) => <li>{p.name ?? p.email}{p.email && p.name && <span class="muted small"> · {p.email}</span>}{p.id === user.id && ' (du)'}</li>)}
-        {parents.invites.map((e) => <li class="muted">{e} – eingeladen</li>)}
+        {parents.map((p) => <li>{p.name ?? p.email}{p.email && p.name && <span class="muted small"> · {p.email}</span>}{p.id === user.id && ' (du)'}</li>)}
       </ul>
-      <form method="post" class="form-grid" data-astro-reload>
-        <input type="hidden" name="action" value="parent.invite" />
-        <div>
-          <label for="email">Weiteres Elternteil einladen</label>
-          <input id="email" name="email" type="email" required autocomplete="off" placeholder="papa@example.org" value={refill(post.form, 'email')} />
-        </div>
-        <div><button>Einladen</button></div>
-      </form>
-      <p class="small muted">Die Person meldet sich mit genau dieser E-Mail-Adresse beim Schul-Login an und landet dann automatisch in eurer Familie.</p>
     </div>
 
-    <h2 id="einladungen">Einladungslinks</h2>
+    <h2 id="einladungen">Weiteres Elternteil einladen</h2>
     <div class="card stack">
-      {invites.length === 0 ? (
-        <p class="muted">Keine Einladungslinks.</p>
-      ) : (
+      <form method="post" data-astro-reload>
+        <input type="hidden" name="action" value="parent.link" />
+        <button>Einladungslink erstellen</button>
+      </form>
+      <p class="small muted">Wer den Link öffnet und sich anmeldet, gehört danach zu eurer Familie. Der Link ist 30 Tage gültig und wird nur einmal angezeigt.</p>
+      {invites.length > 0 && (
         <table>
-          <thead><tr><th>Wohin</th><th>Status</th><th>Genutzt</th><th>Gültig bis</th></tr></thead>
+          <thead><tr><th>Erstellt</th><th>Status</th><th>Genutzt</th><th>Gültig bis</th></tr></thead>
           <tbody>
             {invites.map((i) => (
               <tr class="invite">
-                <td>{i.kind === 'class' ? `Klasse ${i.class_name}` : `Familie ${i.family_name}`}</td>
+                <td class="small">{dateFmt.format(i.created_at)}</td>
                 <td><span class="pill">{inviteStatus(i)}</span></td>
                 <td>{i.uses}{i.max_uses ? ` von ${i.max_uses}` : ''}</td>
                 <td class="small">{i.expires_at ? dateFmt.format(i.expires_at) : 'unbegrenzt'}</td>
@@ -60,12 +53,12 @@ const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeZone
           </tbody>
         </table>
       )}
-      <p class="small muted">Neuen Link erstellen oder einen zurückziehen: in Claude „Erstelle einen Einladungslink für Oma in unsere Familie“ bzw. „Ziehe die Einladung … zurück“. Der Link selbst wird nur einmal angezeigt und nicht gespeichert.</p>
+      {invites.length > 0 && <p class="small muted">Einen Link zurückziehen: in Claude „Ziehe die Einladung … zurück“.</p>}
     </div>
 
     <h2 id="ki">KI-Zugang (MCP)</h2>
     <div class="card stack">
-      <p>Alles Wichtige geht auch ohne KI unter <a href="/eltern/verwalten">Verwalten</a>. Bequemer – z. B. Wörter aus einem Foto der Vokabelliste übernehmen oder Verben zum Konjugieren anlegen – geht es mit Claude (oder jedem anderen MCP-Client).
+      <p>Alles Wichtige geht auch ohne KI unter <a href="/eltern/verwalten">Verwalten</a>. Bequemer – z. B. Wörter aus einem Foto der Vokabelliste übernehmen – geht es mit Claude (oder jedem anderen MCP-Client).
         In Claude unter <strong>Einstellungen → Connectors → Benutzerdefinierten Connector hinzufügen</strong> diese URL eintragen:</p>
       <p><code class="url">{mcpUrl}</code></p>
       <p class="small muted">Beim Verbinden öffnet sich ein Fenster, in dem du den Zugriff erlaubst. Danach z. B.: „Hier ist ein Foto von Unit 4 – lege die Liste an und weise sie Mia zu.“</p>

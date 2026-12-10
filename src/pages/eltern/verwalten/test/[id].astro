@@ -5,7 +5,7 @@ import Notice from '../../../../components/Notice.astro';
 import ExamWordPicker from '../../../../components/ExamWordPicker.astro';
 import { db } from '../../../../lib/config';
 import { canModifyOwned, examWords, findExam, findKid, findList, languageName, listLists, listTaggedVocab, listTags, UserError } from '../../../../lib/db';
-import { classLabel, classLists, findClass, myClasses } from '../../../../lib/classes';
+import { classLists, findClass, myClasses } from '../../../../lib/classes';
 import { shortDate, weekdayOf } from '../../../../lib/exam';
 import { examLists } from '../../../../lib/manage';
 import { pagePost, refill } from '../../../../lib/eltern-page';
@@ -43,7 +43,7 @@ const self = `/eltern/verwalten/test/${exam.id}`;
     <h1>{exam.name}</h1>
     <Notice flash={post.flash} error={post.error} />
     <div class="card stack">
-      <p><strong>{weekdayOf(exam.date)}, {shortDate(exam.date)}{exam.date.slice(0, 4)}</strong> · {cls ? `🎒 Klassentest ${classLabel(cls)}` : kid ? `für ${kid.emoji} ${kid.name}` : ''}</p>
+      <p><strong>{weekdayOf(exam.date)}, {shortDate(exam.date)}{exam.date.slice(0, 4)}</strong> · {cls ? `🎒 Klassentest ${cls.name}` : kid ? `für ${kid.emoji} ${kid.name}` : ''}</p>
       <p class="small">{words.length} Wörter aus {lists.map((l) => `„${l.name}“`).join(', ') || '–'}</p>
       <details>
         <summary class="small">Wörter anzeigen</summary>

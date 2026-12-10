@@ -3,7 +3,7 @@ import Layout from '../../../../layouts/Layout.astro';
 import Notice from '../../../../components/Notice.astro';
 import { db } from '../../../../lib/config';
 import { LANGUAGES } from '../../../../lib/db';
-import { classLabel, myClasses } from '../../../../lib/classes';
+import { myClasses } from '../../../../lib/classes';
 import { pagePost, refill } from '../../../../lib/eltern-page';
 
 const post = await pagePost(Astro);
@@ -35,7 +35,7 @@ const langs = Object.entries(LANGUAGES).filter(([code]) => code !== 'de');
         <fieldset class="field target">
           <legend>Für wen?</legend>
           {classes.map((c) => (
-            <label><input type="radio" name="target" value={c.id} checked={target === c.id} /> 🎒 Klasse {classLabel(c)} <span class="small muted">– alle Familien der Klasse sehen sie</span></label>
+            <label><input type="radio" name="target" value={c.id} checked={target === c.id} /> 🎒 Klasse {c.name} <span class="small muted">– alle Familien der Klasse sehen sie</span></label>
           ))}
           <label><input type="radio" name="target" value="family" checked={target === 'family'} /> Nur für unsere Familie</label>
         </fieldset>

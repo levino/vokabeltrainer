@@ -30,7 +30,7 @@
     "AZURE_SPEECH_REGION": "germanywestcentral",
     // App admins (src/lib/admin.ts), comma-separated: see the problem reports
     // of all families (list_problem_reports all=true) and the audit log
-    // (MCP audit_log). Older name REPORT_ADMIN_EMAILS still works as fallback.
+    // (MCP audit_log).
     "ADMIN_EMAILS": "post@levinkeller.de",
     // Classes are managed in Zitadel (src/lib/class-sync.ts): projects named
     // klasse-<name> with roles mitglied/admin. Active only with the secret

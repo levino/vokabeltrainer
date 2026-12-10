@@ -123,17 +123,6 @@ export const upsertUserFromOidc = async (
     )
     .bind(user.id, user.oidc_sub, user.email, user.name, t)
     .run();
-  if (user.email) {
-    await db.batch([
-      db
-        .prepare(
-          `INSERT OR IGNORE INTO family_members (family_id, user_id, created_at)
-           SELECT family_id, ?, ? FROM family_invites WHERE email = ?`,
-        )
-        .bind(user.id, t, user.email),
-      db.prepare('DELETE FROM family_invites WHERE email = ?').bind(user.email),
-    ]);
-  }
   if (!(await familyOf(db, user.id))) {
     const fid = newId();
     const name = user.name ? `Familie ${user.name.split(' ').slice(-1)[0]}` : 'Meine Familie';
@@ -158,38 +147,16 @@ export const familyOf = (db: D1Database, userId: string) =>
     .bind(userId)
     .first<Family>();
 
-export const familyParents = async (db: D1Database, familyId: string) => {
-  const members = await db
-    .prepare(
-      `SELECT u.id, u.email, u.name FROM users u JOIN family_members m ON m.user_id = u.id
-       WHERE m.family_id = ? ORDER BY m.created_at`,
-    )
-    .bind(familyId)
-    .all<{ id: string; email: string | null; name: string | null }>();
-  const invites = await db
-    .prepare('SELECT email FROM family_invites WHERE family_id = ? ORDER BY created_at')
-    .bind(familyId)
-    .all<{ email: string }>();
-  return { members: members.results, invites: invites.results.map((r) => r.email) };
-};
-
-export const inviteParent = async (db: D1Database, familyId: string, email: string) => {
-  const e = email.trim().toLowerCase();
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) throw new UserError(`"${email}" ist keine E-Mail-Adresse.`);
-  const t = now();
-  const user = await db.prepare('SELECT id FROM users WHERE email = ?').bind(e).first<{ id: string }>();
-  if (user) {
-    // The person may already have an (auto-created, still empty) family of
-    // their own; it is dropped so they act in the family they were invited to.
-    await moveUserToFamily(db, user.id, familyId, t);
-    return 'added' as const;
-  }
-  await db
-    .prepare('INSERT OR IGNORE INTO family_invites (family_id, email, created_at) VALUES (?, ?, ?)')
-    .bind(familyId, e, t)
-    .run();
-  return 'invited' as const;
-};
+export const familyParents = async (db: D1Database, familyId: string) =>
+  (
+    await db
+      .prepare(
+        `SELECT u.id, u.email, u.name FROM users u JOIN family_members m ON m.user_id = u.id
+         WHERE m.family_id = ? ORDER BY m.created_at`,
+      )
+      .bind(familyId)
+      .all<{ id: string; email: string | null; name: string | null }>()
+  ).results;
 
 /** SQL for the user's (?1) families other than ?2 that are "empty": the user
  * is the only parent, there are no kids and no private lists. That is the
@@ -213,37 +180,23 @@ export const canLeaveFamily = async (db: D1Database, userId: string) => {
 };
 
 /** Adds the user to `familyId` and drops their empty other families. Class
- * memberships, class lists and class invites of a dropped family move along
- * to the new family (an admin role wins). */
+ * memberships and class lists of a dropped family move along to the new family. */
 export const moveUserToFamily = async (db: D1Database, userId: string, familyId: string, t = now()) => {
   await db.batch([
     db
       .prepare(
-        `INSERT INTO class_members (class_id, family_id, role, created_at)
-         SELECT class_id, ?2, role, created_at FROM class_members WHERE family_id IN (${EMPTY_OTHER_FAMILIES})
-         ON CONFLICT(class_id, family_id) DO UPDATE SET
-           role = CASE WHEN excluded.role = 'admin' THEN 'admin' ELSE class_members.role END`,
+        `INSERT OR IGNORE INTO class_members (class_id, family_id, created_at)
+         SELECT class_id, ?2, created_at FROM class_members WHERE family_id IN (${EMPTY_OTHER_FAMILIES})`,
       )
       .bind(userId, familyId),
     db
       .prepare(`UPDATE lists SET family_id = ?2 WHERE class_id IS NOT NULL AND family_id IN (${EMPTY_OTHER_FAMILIES})`)
-      .bind(userId, familyId),
-    db
-      .prepare(`UPDATE invite_links SET family_id = ?2 WHERE kind = 'class' AND family_id IN (${EMPTY_OTHER_FAMILIES})`)
       .bind(userId, familyId),
     db.prepare(`DELETE FROM families WHERE id IN (${EMPTY_OTHER_FAMILIES})`).bind(userId, familyId),
     db
       .prepare('INSERT OR IGNORE INTO family_members (family_id, user_id, created_at) VALUES (?, ?, ?)')
       .bind(familyId, userId, t),
   ]);
-};
-
-export const updateFamily = async (db: D1Database, familyId: string, patch: { name?: string }) => {
-  if (patch.name !== undefined) {
-    const name = patch.name.trim();
-    if (!name) throw new UserError('Der Familienname darf nicht leer sein.');
-    await db.prepare('UPDATE families SET name = ? WHERE id = ?').bind(name, familyId).run();
-  }
 };
 
 /** An error whose message is meant for the person (or AI) using the app. */
@@ -1857,20 +1810,6 @@ export const kidExams = async (
     }),
   );
 };
-
-/** Test days of a kid with their languages: on a test day the language's
- * to-dos count as done ("Heute zu tun", daily goal, streak). */
-export const kidExamDays = async (db: D1Database, kidId: string) =>
-  (
-    await db
-      .prepare(
-        `SELECT DISTINCT e.date, l.foreign_lang AS lang FROM exams e JOIN exam_vocab ev ON ev.exam_id = e.id
-         JOIN vocab v ON v.id = ev.vocab_id JOIN lists l ON l.id = v.list_id WHERE ${examForKidSql('e', '?1')}`,
-      )
-      .bind(kidId)
-      .all<{ date: string; lang: string }>()
-      .catch(() => ({ results: [] as { date: string; lang: string }[] }))
-  ).results;
 
 /** The words of an exam (for MCP list_exams). */
 export const examWords = async (db: D1Database, examId: string) =>

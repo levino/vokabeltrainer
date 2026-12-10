@@ -3,7 +3,7 @@ import type { List } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
 import { db } from '../../../lib/config';
 import { canModifyOwned, findList, languageName, listAssignments, listTaggedVocab, listTags, tagKey, UserError } from '../../../lib/db';
-import { classLabel, findClass } from '../../../lib/classes';
+import { findClass } from '../../../lib/classes';
 
 // Read-only; changes: /eltern/verwalten/liste/[id] or Claude (MCP).
 const family = Astro.locals.family!;
@@ -29,7 +29,7 @@ const canModify = await canModifyOwned(db(), family.id, list);
       <a class="btn btn-ghost btn-small" href={`/eltern/verwalten/liste/${list.id}`}>✏️ Bearbeiten</a>
     </div>
     {cls && (
-      <p class="card small">🎒 Klassenliste von <a href={`/eltern/klasse/${cls.id}`}>{classLabel(cls)}</a> – alle Familien der Klasse sehen sie und können Wörter ergänzen.
+      <p class="card small">🎒 Klassenliste von <a href={`/eltern/klasse/${cls.id}`}>{cls.name}</a> – alle Familien der Klasse sehen sie und können Wörter ergänzen.
         {canModify ? ' Ihr dürft sie ändern und löschen.' : ' Ändern und löschen dürfen nur die anlegende Familie und die Admins; für eigene Änderungen unter „Bearbeiten“ eine Kopie für eure Familie anlegen.'}
         Der Lernstand bleibt pro Kind privat.</p>
     )}

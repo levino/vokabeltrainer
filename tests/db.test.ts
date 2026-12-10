@@ -21,20 +21,6 @@ describe('families', () => {
     const again = await setup('p1');
     expect(again.family.id).toBe(a.family.id);
   });
-
-  it('lets an invited parent join on first login', async () => {
-    const { family } = await setup('p2');
-    expect(await data.inviteParent(db, family.id, 'Partner@Example.test')).toBe('invited');
-    const partner = await data.upsertUserFromOidc(db, { sub: 'partner', email: 'partner@example.test' });
-    expect((await data.familyOf(db, partner.id))!.id).toBe(family.id);
-  });
-
-  it('moves an existing parent with an empty own family into the inviting family', async () => {
-    const { family } = await setup('p3');
-    const other = await setup('p4');
-    expect(await data.inviteParent(db, family.id, 'p4@example.test')).toBe('added');
-    expect((await data.familyOf(db, other.user.id))!.id).toBe(family.id);
-  });
 });
 
 describe('vocabulary and sessions', () => {

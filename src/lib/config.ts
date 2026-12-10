@@ -4,8 +4,6 @@ import { randomToken } from './crypto';
 import type { TestItem } from './db';
 import { claudeCommenter, type Commenter, stubCommenter } from './feedback';
 import { type AudioStore, azureRecognizer, azureSynthesizer, type Recognizer, stubRecognizer, stubSynthesizer, type Synthesizer } from './speech';
-import { adminEmailsFrom, type AdminVars } from './admin';
-import { claudeSummarizer, recognizerTranscriber, type ReportAudioStore, type ReportDeps, stubSummarizer, stubVoiceTranscriber } from './reports';
 import { claudeTranscriber, stubTranscriber, type Transcriber } from './transcribe';
 import type { JobQueue } from './tts-queue';
 
@@ -124,36 +122,7 @@ export const audioStore = (): AudioStore | null => (env as unknown as { AUDIO?: 
 /** Queue for pre-generating clips (TTS_QUEUE); not bound on previews. */
 export const speechQueue = (): JobQueue | null => (env as unknown as { TTS_QUEUE?: JobQueue }).TTS_QUEUE ?? null;
 
-/** "Problem melden" (src/lib/reports.ts): the voice note is transcribed by
- * the Azure recogniser (de-DE) and summarised by Claude. With SPEECH_STUB=1
- * or TRANSCRIBE_STUB=1 on localhost both are stubs; without keys they are
- * skipped and the report is stored all the same. */
-export const reportServices = (vars: SpeechVars & { TRANSCRIBE_STUB?: string }, url: URL): Omit<ReportDeps, 'db' | 'store'> => {
-  const stub = (vars.SPEECH_STUB === '1' || vars.TRANSCRIBE_STUB === '1') && isLocalhost(url);
-  if (stub) return { transcribe: stubVoiceTranscriber, summarize: stubSummarizer };
-  const { recognize } = speechServices(vars, url);
-  return {
-    transcribe: recognize ? recognizerTranscriber(recognize) : null,
-    summarize: vars.ANTHROPIC_API_KEY ? claudeSummarizer(vars.ANTHROPIC_API_KEY) : null,
-  };
-};
-
-export const reportDeps = (url: URL): ReportDeps => ({
-  db: db(),
-  store: (env as unknown as { AUDIO?: ReportAudioStore }).AUDIO ?? null,
-  ...reportServices(env as unknown as SpeechVars, url),
-});
-
-/** App admins (src/lib/admin.ts): var ADMIN_EMAILS, falling back to REPORT_ADMIN_EMAILS. */
-export const appAdminEmails = (vars: AdminVars = env as unknown as AdminVars): string[] => adminEmailsFrom(vars);
-/** @deprecated same as appAdminEmails. */
-export const reportAdminEmails = appAdminEmails;
-
 /** Zitadel class sync (src/lib/class-sync.ts); null unless the secret
  * ZITADEL_SYNC_TOKEN is set. */
 export const classSync = (): ClassSyncConfig | null => classSyncConfigFrom(env as unknown as ClassSyncVars);
 
-/** Verbformen üben (experimentell, docs/plans/konjugation.md). On unless the
- * var CONJUGATION is "off"; kids only see it once a parent entered verb forms
- * (add_conjugation) for one of their active lists. */
-export const conjugationEnabled = (): boolean => (env as unknown as { CONJUGATION?: string }).CONJUGATION !== 'off';

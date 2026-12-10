@@ -4,7 +4,7 @@ import { addKidToClass, classListImpact, copyList, type MyClass, myClasses, remo
 import { type JobQueue, kickVocabQueue } from './tts-queue';
 import { NO_DEPS, processVocabQueue, type QueueDeps, queueNewWords, queueWordChange } from './vocab-queue';
 import { audit, type AuditActor, changes } from './audit';
-import { getGoals, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from './gamification';
+import { createInvite } from './invites';
 
 /**
  * Parent actions shared by the MCP tools (src/lib/mcp/tools.ts) and the web
@@ -273,24 +273,19 @@ export const createKidLogged = async (ctx: ManageCtx, input: data.KidInput & { n
   return kid;
 };
 
-/** Changes a kid and optionally its daily/weekly goal (validated before anything is stored). */
-export const updateKidLogged = async (ctx: ManageCtx, kid: Kid, patch: data.KidInput, goals: { daily?: number; weekly?: number } = {}) => {
+/** Changes a kid (and the settings of "Heute zu tun"), logged. */
+export const updateKidLogged = async (ctx: ManageCtx, kid: Kid, patch: data.KidInput) => {
   const { db } = ctx;
-  if (goals.daily !== undefined) validateDailyGoal(goals.daily);
-  if (goals.weekly !== undefined) validateWeeklyGoal(goals.weekly);
-  const [oldGoals, oldPlan] = await Promise.all([getGoals(db, kid), data.kidSettings(db, kid.id)]);
+  const oldPlan = await data.kidSettings(db, kid.id);
   const next = await data.updateKid(db, kid, patch);
-  if (goals.daily !== undefined) await setDailyGoal(db, kid, goals.daily);
-  if (goals.weekly !== undefined) await setWeeklyGoal(db, kid, goals.weekly);
-  const [newGoals, newPlan] = await Promise.all([getGoals(db, kid), data.kidSettings(db, kid.id)]);
+  const newPlan = await data.kidSettings(db, kid.id);
   const plan = (p: typeof oldPlan) => ({ plan_langs: p.langs?.join(', ') ?? 'alle', plan_styles: p.styles.join(', ') });
   const diff = {
     ...changes(kid, next, ['name', 'emoji', 'color', 'daily_new_limit', 'session_size']),
     ...changes(plan(oldPlan), plan(newPlan), ['plan_langs', 'plan_styles']),
-    ...changes(oldGoals, newGoals, ['daily', 'weekly']),
   };
   if (Object.keys(diff).length) await audit(ctx, { action: 'update_kid', target: { type: 'kid', id: kid.id, label: next.name }, kidId: kid.id, summary: diff });
-  return { kid: next, goals: newGoals };
+  return { kid: next };
 };
 
 export const deleteKidLogged = async (ctx: ManageCtx, kid: Kid) => {
@@ -352,9 +347,10 @@ export const tagVocabLogged = async (ctx: ManageCtx, list: List, input: { words:
   return r;
 };
 
-export const inviteParentLogged = async (ctx: ManageCtx, email: string) => {
-  const r = await data.inviteParent(ctx.db, ctx.family.id, email);
-  await audit(ctx, { action: 'invite_parent', target: { type: 'family', id: ctx.family.id, label: ctx.family.name }, summary: { email: email.trim().toLowerCase(), result: r } });
+/** A new invite link into the family (src/lib/invites.ts), logged. */
+export const createInviteLogged = async (ctx: ManageCtx & { user: data.User }, input: { expiresInDays?: number; maxUses?: number } = {}) => {
+  const r = await createInvite(ctx.db, ctx, input);
+  await audit(ctx, { action: 'create_invite', target: { type: 'invite', id: r.invite.id }, summary: { expires_at: r.invite.expires_at, max_uses: r.invite.max_uses } });
   return r;
 };
 

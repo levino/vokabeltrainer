@@ -67,7 +67,7 @@ describe('zitadel class sync', () => {
     const r = await sync.syncUserClasses(db, a.user, z.cfg);
     expect(r).toMatchObject({ ok: true, joined: ['Klasse Wiesen'], left: [] });
     const mine = await cls.myClasses(db, a.family.id);
-    expect(mine.map((c) => [c.name, c.role, c.idp_project_id])).toEqual([['Klasse Wiesen', 'member', 'p-wiesen']]);
+    expect(mine.map((c) => [c.name, c.idp_project_id])).toEqual([['Klasse Wiesen', 'p-wiesen']]);
 
     // The request: grants search for the OIDC sub, Bearer token, org header.
     expect(z.calls[0].url).toBe('https://id.example.test/management/v1/users/grants/_search');
@@ -93,17 +93,6 @@ describe('zitadel class sync', () => {
     z.grants.set('zs-name', [{ projectId: 'p-chr', projectName: 'klasse-christophers-5', roleKeys: ['mitglied'] }]);
     await sync.syncUserClasses(db, a.user, z.cfg);
     expect((await cls.myClasses(db, a.family.id)).map((c) => c.name)).toEqual(['Klasse Christophers 5']);
-  });
-
-  it('makes the family admin when the grant has the role admin', async () => {
-    const z = zitadel();
-    const a = await parent('zs-admin');
-    z.grants.set('zs-admin', [{ projectId: 'p-admin', projectName: 'klasse-admin', roleKeys: ['mitglied', 'admin'] }]);
-    await sync.syncUserClasses(db, a.user, z.cfg);
-    expect((await cls.myClasses(db, a.family.id))[0].role).toBe('admin');
-    z.grants.set('zs-admin', [{ projectId: 'p-admin', projectName: 'klasse-admin', roleKeys: ['mitglied'] }]);
-    await sync.syncUserClasses(db, a.user, z.cfg);
-    expect((await cls.myClasses(db, a.family.id))[0].role).toBe('member');
   });
 
   it('removes the family (and its kids and their class lists) when the grant is gone', async () => {
@@ -137,18 +126,14 @@ describe('zitadel class sync', () => {
     z.grants.set('zs-mum', [{ projectId: 'p-fam', projectName: 'klasse-fam', roleKeys: ['mitglied'] }]);
     z.grants.set('zs-dad', [{ projectId: 'p-fam', projectName: 'klasse-fam', roleKeys: ['admin'] }]);
     await sync.syncUserClasses(db, mum.user, z.cfg);
-    expect((await cls.myClasses(db, mum.family.id))[0].role).toBe('member');
     await sync.syncUserClasses(db, dad, z.cfg);
-    expect((await cls.myClasses(db, mum.family.id))[0].role).toBe('admin');
+    expect((await cls.myClasses(db, mum.family.id)).map((c) => c.name)).toEqual(['Klasse Fam']);
 
-    // Mum loses her grant: dad's grant keeps the family in (as admin).
+    // Mum loses her grant: dad's grant keeps the family in.
     z.grants.set('zs-mum', []);
     expect(await sync.syncUserClasses(db, mum.user, z.cfg)).toMatchObject({ ok: true, left: [] });
-    expect((await cls.myClasses(db, mum.family.id)).map((c) => c.role)).toEqual(['admin']);
-    // Dad's admin role is taken away, then his grant: the family leaves.
-    z.grants.set('zs-dad', [{ projectId: 'p-fam', projectName: 'klasse-fam', roleKeys: ['mitglied'] }]);
-    await sync.syncUserClasses(db, dad, z.cfg);
-    expect((await cls.myClasses(db, mum.family.id)).map((c) => c.role)).toEqual(['member']);
+    expect((await cls.myClasses(db, mum.family.id)).map((c) => c.name)).toEqual(['Klasse Fam']);
+    // Dad loses his grant too: the family leaves.
     z.grants.set('zs-dad', []);
     await sync.syncUserClasses(db, dad, z.cfg);
     expect(await cls.myClasses(db, mum.family.id)).toEqual([]);
@@ -176,18 +161,6 @@ describe('zitadel class sync', () => {
     expect((await cls.myClasses(db, a.family.id)).map((c) => c.name)).toEqual(['Klasse Fail']);
   });
 
-  it('never touches classes created in the app', async () => {
-    const z = zitadel();
-    const a = await parent('zs-manual');
-    const manual = await cls.createClass(db, a.user, a.family, { name: 'Latein AG' });
-    z.grants.set('zs-manual', [{ projectId: 'p-man', projectName: 'klasse-man', roleKeys: ['mitglied'] }]);
-    await sync.syncUserClasses(db, a.user, z.cfg);
-    z.grants.set('zs-manual', []);
-    await sync.syncUserClasses(db, a.user, z.cfg);
-    const mine = await cls.myClasses(db, a.family.id);
-    expect(mine.map((c) => [c.id, c.role, c.idp_project_id])).toEqual([[manual.id, 'admin', null]]);
-  });
-
   it('syncs at most every 15 minutes per user', async () => {
     const z = zitadel();
     const a = await parent('zs-throttle');
@@ -202,10 +175,9 @@ describe('zitadel class sync', () => {
 });
 
 describe('mcp with zitadel classes', () => {
-  it('syncs on MCP calls, marks synced classes and disables in-app class management', async () => {
+  it('syncs on MCP calls and has no in-app class management', async () => {
     const z = zitadel();
     const a = await parent('zs-mcp');
-    const manual = await cls.createClass(db, a.user, a.family, { name: 'Latein AG' });
     z.grants.set('zs-mcp', [{ projectId: 'p-mcp', projectName: 'klasse-wiesen-mcp', roleKeys: ['admin'] }]);
     let id = 0;
     const rpc = async (method: string, params: Record<string, unknown> = {}) => {
@@ -229,28 +201,15 @@ describe('mcp with zitadel classes', () => {
 
     const tools = ((await rpc('tools/list')).tools as { name: string }[]).map((t) => t.name);
     expect(tools).toContain('sync_classes');
-    expect(tools).not.toContain('create_class');
+    for (const t of ['create_class', 'update_class', 'leave_class', 'invite_parent']) expect(tools).not.toContain(t);
     expect(tools).toContain('add_kid_to_class');
 
     // The first MCP call already synced (throttled sync).
     const list = await call('list_classes');
     expect(list.text).toContain('Klasse Wiesen Mcp (id');
-    expect(list.text).toContain('aus dem Schul-Login (Zitadel)');
-    expect(list.text).toMatch(/Latein AG \(id [^)]+\)\n/);
 
-    const synced = (await cls.myClasses(db, a.family.id)).find((c) => c.idp_project_id)!;
-    for (const [name, args] of [
-      ['create_invite', { kind: 'class', class: synced.id }],
-      ['create_invite', { kind: 'class', class: manual.id }],
-      ['leave_class', { class: synced.id, confirm: true }],
-      ['update_class', { class: synced.id, name: 'Anders' }],
-    ] as const) {
-      const r = await call(name, args);
-      expect(r.isError).toBe(true);
-      expect(r.text).toContain('Klassen werden im Schul-Login (Zitadel) verwaltet.');
-    }
-    expect((await call('create_invite', { kind: 'family' })).isError).toBe(false);
-    expect((await call('leave_class', { class: manual.id })).text).toContain('Vorschau');
+    const [synced] = await cls.myClasses(db, a.family.id);
+    expect((await call('create_invite')).isError).toBe(false);
 
     const kid = await data.createKid(db, a.family.id, { name: 'Ole' });
     expect((await call('add_kid_to_class', { kid: kid.id, class: synced.id })).text).toContain('Ole ist jetzt in der Klasse');

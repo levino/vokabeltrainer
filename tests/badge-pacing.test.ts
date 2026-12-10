@@ -4,7 +4,7 @@ import * as g2 from '../src/lib/gamification/status';
 
 /**
  * Badge pacing: simulates a kid who practises (almost) every day with 2–4
- * rounds and records when each badge and level unlocks. Run with
+ * rounds and records when each badge unlocks. Run with
  * `npx vitest run tests/badge-pacing.test.ts` to see the timeline.
  *
  * Model (deterministic pseudo-random, one language, speech recognition on):
@@ -14,19 +14,19 @@ import * as g2 from '../src/lib/gamification/status';
  * - ~6 new cards per practised day (10 on day 1), 70 % of the cards seen three
  *   weeks earlier are "sicher";
  * - a written test every 14 days (every third without a mistake), a
- *   Vokabeltest every 21 days, 80 % of them fully prepared;
- * - points: 8.5 per answer on average + the round/test/badge bonuses.
+ *   Vokabeltest every 21 days, 80 % of them fully prepared.
  */
 export const simulateDailyKid = (days = 365) => {
   let seed = 7;
   const rnd = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
   const MON = Math.floor(Date.UTC(2026, 2, 2) / (24 * 3600 * 1000));
-  const s: g.KidStats = { ...g.emptyStats(), weeklyGoal: 5 };
+  const s: g.KidStats = {
+    cardsSeen: 0, cardsMastered: 0, totalReviews: 0, reviewDays: [], maxReviewsInDay: 0, localHours: [], languages: [], answerModes: [],
+    pronunciationGood: 0, rounds: 0, perfectRounds: 0, testsFinished: 0, perfectTests: 0, practisedDays: [], streakDays: [], examsPrepared: 0,
+  };
   const seenAt: number[] = [];
   const have = new Map<string, number>();
   const events: { day: number; what: string }[] = [];
-  let points = 0;
-  let level = 1;
   for (let d = 0; d < days; d++) {
     const day = MON + d;
     const roll = rnd();
@@ -41,19 +41,16 @@ export const simulateDailyKid = (days = 365) => {
       const answers = rounds * 12;
       s.totalReviews += answers;
       s.maxReviewsInDay = Math.max(s.maxReviewsInDay, answers);
-      if (rounds * 9 >= g.DEFAULT_DAILY_GOAL) s.goalDays++;
       s.pronunciationGood += Math.ceil(rounds / 2) * 4;
       s.answerModes = rounds >= 2 ? ['oral', 'written'] : s.answerModes.length ? s.answerModes : ['written'];
       s.localHours = d >= 4 ? [16, 17, 19] : [16, 17];
       s.languages = ['en'];
-      points += answers * 8.5 + rounds * g.POINTS.round;
     }
     seenAt[d] = s.cardsSeen;
     s.cardsMastered = Math.floor(0.7 * (seenAt[d - 21] ?? 0));
     if (d % 14 === 13) {
       s.testsFinished++;
       if (s.testsFinished % 3 === 0) s.perfectTests++;
-      points += g.POINTS.test;
     }
     if (d % 21 === 20 && rnd() < 0.8) s.examsPrepared++;
     for (const a of g.ACHIEVEMENTS) {
@@ -62,24 +59,20 @@ export const simulateDailyKid = (days = 365) => {
       if (times > had) {
         events.push({ day: d + 1, what: times > 1 ? `${a.code} ×${times}` : a.code });
         have.set(a.code, times);
-        points += (times - had) * g.POINTS.achievement;
       }
     }
-    const lv = g.levelFor(points).level;
-    if (lv > level) events.push({ day: d + 1, what: `Level ${lv}` });
-    level = lv;
   }
-  return { events, points, badges: events.filter((e) => !e.what.startsWith('Level ') && !e.what.includes('×')) };
+  return { events, badges: events.filter((e) => !e.what.includes('×')) };
 };
 
 describe('badge pacing (a kid practising daily for a year)', () => {
-  const { events, badges, points } = simulateDailyKid();
+  const { events, badges } = simulateDailyKid();
   const upTo = (d: number) => badges.filter((e) => e.day <= d).length;
 
   it('prints the timeline', () => {
     const lines = events.map((e) => `day ${String(e.day).padStart(3)}: ${e.what}`);
     const summary = [1, 3, 7, 14, 30, 60, 90, 180, 270, 365].map((d) => `≤ day ${d}: ${upTo(d)} badges`);
-    console.log([...lines, '', ...summary, `points after a year: ${Math.round(points)}`].join('\n'));
+    console.log([...lines, '', ...summary].join('\n'));
   });
 
   it('gives a few quick wins in the first days, but not everything at once', () => {
@@ -94,9 +87,9 @@ describe('badge pacing (a kid practising daily for a year)', () => {
     expect(between(90, 180)).toBeGreaterThanOrEqual(3);
     expect(between(180, 365)).toBeGreaterThanOrEqual(4);
     expect(between(180, 365)).toBeLessThan(upTo(30));
-    // Something new (badge or level) at least every ~6 weeks.
+    // A new badge at least every ~2 months (no levels in between any more).
     const days = [0, ...events.filter((e) => !e.what.includes('×')).map((e) => e.day), 365];
-    for (let i = 1; i < days.length; i++) expect(days[i] - days[i - 1]).toBeLessThanOrEqual(45);
+    for (let i = 1; i < days.length; i++) expect(days[i] - days[i - 1]).toBeLessThanOrEqual(60);
   });
 
   it('never unlocks a retired badge', () => {
