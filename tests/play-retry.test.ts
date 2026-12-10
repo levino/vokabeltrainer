@@ -33,6 +33,6 @@ describe('playing a clip with retries', () => {
   });
   it('reports each text once per page, at most max', () => {
     const may = reportGate(2);
-    expect([may('fr', 'le chat'), may('fr', 'le chat'), may('en', 'cat'), may('en', 'dog')]).toEqual([true, false, true, false]);
+    expect([may('/api/audio/a/foreign'), may('/api/audio/a/foreign'), may('/api/audio/b/foreign'), may('/api/audio/c/foreign')]).toEqual([true, false, true, false]);
   });
 });

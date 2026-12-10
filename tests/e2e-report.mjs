@@ -116,7 +116,7 @@ assert(list.includes('[Stub] Wort falsch vorgelesen'), 'stored with the stub sum
 assert(list.includes('Das klingt wie porteur'), 'stored with the typed text');
 assert(list.includes('(Stub)'), 'stored with the stub transcript of the voice note');
 assert(list.includes('"foreign":"porter"') || list.includes('"foreign":"la maison"'), 'context includes the word (consent given)');
-assert(list.includes('"appBuild"') && list.includes('/api/audio/fr/'), 'context includes build id and the read-aloud clip URL');
+assert(list.includes('"appBuild"') && /\/api\/audio\/[\w-]+\/foreign\?v=/.test(list), 'context includes build id and the read-aloud clip URL');
 assert(list.includes('Audio: /api/reports/'), 'voice note audio stored (consent given)');
 
 // ── offline: queued and sent when the network is back

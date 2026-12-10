@@ -1,8 +1,10 @@
 // Pure caching rules for the service worker (src/pwa/sw.ts). No DOM / SW globals
 // here so they can be unit-tested (tests/pwa-rules.test.ts).
 
-/** TTS audio GET route (served from R2, authenticated). Cached cache-first in a
- * bounded runtime cache. Align with the speech feature's route if it differs. */
+/** TTS clip route /api/audio/<vocabId>/<side>?v=<hash> (served from R2,
+ * authenticated; src/pages/api/audio/[vocabId]/[side].ts). Cached cache-first
+ * in a bounded runtime cache, keyed by the full URL: `v` changes with the
+ * spoken text, so a corrected word never plays its old clip. */
 export const AUDIO_PATH_PREFIX = '/api/audio/';
 
 /** Max. entries per runtime cache (oldest are evicted first). */

@@ -1,11 +1,11 @@
 import { judgeAnswer } from './match';
 import { ttsText } from './tts-text';
-import { hasPronunciation, type Voice, voiceFor } from './voices';
+import { baseLang, hasPronunciation, TTS_VERSION, type Voice, voiceFor } from './voices';
 import { silentWav } from './wav';
 
 /** Azure AI Speech over REST: neural text-to-speech (cached in R2) and
  * short-audio recognition with pronunciation assessment. The key stays on
- * the server; the browser talks to /api/audio/… and /api/speech. Everything is
+ * the server; the browser talks to /api/audio/<vocabId>/<side> and /api/speech. Everything is
  * injectable so tests and local development run without Azure. */
 
 export class SpeechError extends Error {
@@ -33,20 +33,20 @@ export interface Synthesizer {
   synthesize(text: string, voice: Voice): Promise<ArrayBuffer>;
 }
 
-/** Slightly slower than normal: the listeners are learning the word. Only
- * for the standard neural voices: DragonHD voices ignore <prosody> (Azure
- * lists it as unsupported for them). */
-export const SPEAK_RATE = '-10%';
+/** Clearly slower than normal: the listeners are kids learning the word.
+ * Standard neural voices honour it; DragonHD voices ignore <prosody> (Azure
+ * lists it as unsupported for them), which is why VOICES has none of them. */
+export const SPEAK_RATE = '-20%';
 
-/** Bumped when the SSML or the text normalisation changes: new R2 keys, so
- * clips made the old way are never served again. v2: <lang> pins the
- * speaking language of the multilingual DragonHD voices (before, they
- * auto-detected it and read short German words with an English accent, and
- * got the unsupported <prosody rate="-10%">); ttsText normalisation. */
-const SSML_VERSION = 'v2';
+/** Bumped when the voices, the SSML or the text normalisation change: new R2
+ * keys (and new clip URLs, see TTS_VERSION), so clips made the old way are
+ * never served again. v2: <lang> for DragonHD, ttsText normalisation.
+ * v3: standard neural voices at SPEAK_RATE, phoneme hints, "?" kept. */
+const SSML_VERSION = TTS_VERSION;
 
 /** What gets read: the card text, normalised for speech in `lang` (tts-text.ts).
- * Used for the cache key, so the queue (pre-generation) and the play route agree. */
+ * Computed on the fly from the card text in D1 (speech-texts.ts) by the play
+ * route, the queue and the page that makes clip URLs – never text from a URL. */
 export const speakableText = (text: string, lang: string): string => ttsText(text, lang);
 
 /** DragonHD (and other HD) voices are multilingual and guess the language of
@@ -56,12 +56,35 @@ export const isHdVoice = (voice: Voice): boolean => voice.voice.includes(':');
 export const escapeXml = (s: string): string =>
   s.replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c]!);
 
+/** French words that are also English loanwords: the standard voice reads
+ * a lone „porter“ as the beer (/pɔʁtɛʁ/). Outside a noun phrase („le porter“)
+ * they are the verb, so the voice gets its IPA. */
+export const FR_PHONEMES: Record<string, string> = {
+  porter: 'pɔʁte',
+  reporter: 'ʁəpɔʁte',
+  supporter: 'sypɔʁte',
+  poster: 'pɔste',
+  tester: 'tɛste',
+};
+const FR_WORD = new RegExp(
+  `(?<!(?<![\\p{L}])(?:le|un|du|au|ce|cet|mon|ton|son|notre|votre|leur)\\s+)(?<![\\p{L}])(${Object.keys(FR_PHONEMES).join('|')})(?![\\p{L}])`,
+  'giu',
+);
+
+/** Pronunciation hints (<phoneme>) for the escaped text. */
+export const phonemeHints = (escaped: string, voice: Voice): string =>
+  baseLang(voice.locale) === 'fr'
+    ? escaped.replace(FR_WORD, (w: string) => `<phoneme alphabet="ipa" ph="${FR_PHONEMES[w.toLowerCase()]}">${w}</phoneme>`)
+    : escaped;
+
+/** SSML for one clip. Standard voices: slower (<prosody rate>); a "?" stays in
+ * the text and gives the question its rising intonation. */
 export const ssml = (text: string, voice: Voice): string =>
   `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${voice.locale}">` +
   `<voice name="${voice.voice}">` +
   (isHdVoice(voice)
     ? `<lang xml:lang="${voice.locale}">${escapeXml(text)}</lang>`
-    : `<prosody rate="${SPEAK_RATE}">${escapeXml(text)}</prosody>`) +
+    : `<prosody rate="${SPEAK_RATE}">${phonemeHints(escapeXml(text), voice)}</prosody>`) +
   `</voice></speak>`;
 
 /** Tries per clip: a transient Azure error (5xx, 429, timeout, network) gets
@@ -129,11 +152,19 @@ const sha256Hex = async (s: string) =>
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
 
-/** R2 key of a clip: synthesizer / voice / sha256(version, voice, rate, spoken
- * text). A changed voice, speaking rate, SSML or normalisation gives new keys,
- * so stale clips are never served. `text` is the spoken text (speakableText). */
-export const speechCacheKey = async (synthId: string, voice: Voice, text: string): Promise<string> =>
-  `tts/${synthId}/${voice.voice}/${await sha256Hex(`${SSML_VERSION}\n${voice.voice}\n${SPEAK_RATE}\n${text}`)}`;
+/** Hash of a clip: version, voice, speaking rate and spoken text. A changed
+ * voice, speaking rate, SSML or normalisation gives a new hash, so stale clips
+ * are never served. Part of the R2 key and (shortened) of the clip URL. */
+export const clipHash = (voice: Voice, spoken: string): Promise<string> =>
+  sha256Hex(`${SSML_VERSION}\n${voice.voice}\n${SPEAK_RATE}\n${spoken}`);
+
+/** The `v` of a clip URL (voices.ts#clipUrl): short, changes with the text. */
+export const clipVersion = async (voice: Voice, spoken: string): Promise<string> => (await clipHash(voice, spoken)).slice(0, 16);
+
+/** R2 key of a clip: synthesizer / voice / clipHash. `spoken` is the stored
+ * spoken text (speakableText). */
+export const speechCacheKey = async (synthId: string, voice: Voice, spoken: string): Promise<string> =>
+  `tts/${synthId}/${voice.voice}/${await clipHash(voice, spoken)}`;
 
 /** The part of R2Bucket the cache needs (a Map-backed fake in tests). */
 export interface AudioStore {
@@ -142,11 +173,11 @@ export interface AudioStore {
   put(key: string, value: ArrayBuffer, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
 }
 
-/** The clip for `text` in `lang`: from the store, else synthesized and stored. */
-export const cachedSpeech = async (store: AudioStore | null, synth: Synthesizer, text: string, lang: string) => {
+/** The clip of a stored spoken text in `lang`: from the store, else
+ * synthesized and stored. Same text and voice → same key (shared by words). */
+export const cachedSpeech = async (store: AudioStore | null, synth: Synthesizer, spoken: string, lang: string) => {
   const voice = voiceFor(lang);
   if (!voice) throw new SpeechError('Für diese Sprache gibt es keine Stimme.', 'nothing');
-  const spoken = speakableText(text, lang);
   if (!spoken) throw new SpeechError('Hier gibt es nichts vorzulesen.', 'nothing');
   const key = await speechCacheKey(synth.id, voice, spoken);
   const hit = await store?.get(key);
@@ -156,11 +187,10 @@ export const cachedSpeech = async (store: AudioStore | null, synth: Synthesizer,
   return { audio, cached: false };
 };
 
-/** Pre-generation (queue consumer): makes sure the clip exists, without
- * downloading it. Returns false when it was already there. */
-export const ensureSpeech = async (store: AudioStore, synth: Synthesizer, text: string, lang: string) => {
+/** Pre-generation (queue consumer): makes sure the clip of a stored spoken
+ * text exists, without downloading it. Returns false when it was already there. */
+export const ensureSpeech = async (store: AudioStore, synth: Synthesizer, spoken: string, lang: string) => {
   const voice = voiceFor(lang);
-  const spoken = speakableText(text, lang);
   if (!voice || !spoken) return false;
   const key = await speechCacheKey(synth.id, voice, spoken);
   if (await store.head(key)) return false;

@@ -5,8 +5,9 @@ import { mcpHandler } from './lib/mcp/handler';
 import { providerOptions } from './lib/mcp/provider';
 import { claudeDistractors } from './lib/distractors';
 import { closeDays, makeDistractors } from './lib/db';
+import { clipsOfWord } from './lib/speech-texts';
 import { localHour } from './lib/gamification/store';
-import { consumeDistractors, consumeSpeech, isDistractorJob, type JobQueue } from './lib/tts-queue';
+import { consumeClips, consumeDistractors, isDistractorJob, type JobQueue } from './lib/tts-queue';
 import { failureDetail, logTtsFailure, resolveTtsFailure } from './lib/tts-failures';
 
 const providers = new Map<string, OAuthProvider>();
@@ -26,11 +27,24 @@ export default {
     const speech = batch.messages.filter((m) => !isDistractorJob(m.body));
     const distractors = batch.messages.filter((m) => isDistractorJob(m.body));
     const synth = backgroundSynthesizer(env as unknown as SpeechVars);
-    const stats = await consumeSpeech(speech, {
+    const stats = await consumeClips(speech, {
       store: env.AUDIO,
       synth,
-      failed: (job, e) => logTtsFailure(env.DB, { lang: job.lang, text: job.text, source: 'queue', synthId: synth?.id, ...failureDetail(e) }),
-      made: (job) => resolveTtsFailure(env.DB, job.lang, job.text),
+      clips: (vocabId) => clipsOfWord(env.DB, vocabId),
+      failed: (c, e) =>
+        logTtsFailure(env.DB, {
+          lang: c.lang,
+          spoken: c.spoken,
+          text: c.text,
+          side: c.side,
+          vocabId: c.vocabId,
+          distractorId: c.distractorId,
+          listId: c.listId,
+          source: 'queue',
+          synthId: synth?.id,
+          ...failureDetail(e),
+        }),
+      made: (c) => resolveTtsFailure(env.DB, c.lang, c.spoken),
     });
     const ttsQueue = (env as unknown as { TTS_QUEUE?: JobQueue }).TTS_QUEUE ?? null;
     // Multiple-choice distractors (src/lib/distractors.ts), made by Claude.

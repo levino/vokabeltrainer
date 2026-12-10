@@ -1,4 +1,4 @@
-import { audioUrl, voiceFor } from '../lib/voices';
+import { clipLabel, parseClipPath, voiceFor } from '../lib/voices';
 import { MicError, micOpen, micSupported, type Recording, releaseMic, startRecording } from './recorder';
 
 /** "Problem melden" sheet (src/components/ReportProblem.astro, which
@@ -13,7 +13,11 @@ export interface CardClip {
   side: 'prompt' | 'answer';
   text: string;
   lang: string;
-  url: string;
+  /** The clip URL the card played (/api/audio/<vocabId>/<side>?v=… or
+   * /api/audio/d/<distractorId>?v=…), null if it had none. Older reports: /api/audio/<lang>/<text>. */
+  url: string | null;
+  /** Which card text the clip reads: "<vocabId>/foreign", "<vocabId>/native" or "d/<distractorId>". */
+  stored?: string | null;
   voice: string | null;
   /** Always 'azure' now; 'browser' only in reports from before the browser voice was removed. */
   engine: 'azure' | 'browser';
@@ -35,6 +39,8 @@ export interface CardContext {
   /** Answer mode: learn | practice | extra | exam (formerly cram). */
   mode?: string;
   serverVoices?: boolean;
+  /** The card's clip URLs from the server (speech-texts.ts#withAudio). */
+  audio?: { prompt: string | null; answer: string | null } | null;
   clips?: CardClip[];
   answerGiven?: string | null;
   grade?: 'again' | 'good' | null;
@@ -66,15 +72,17 @@ interface QueuedReport {
 
 export const appBuild = (): string => (typeof __APP_BUILD__ === 'string' ? __APP_BUILD__ : 'dev');
 
-/** The read-aloud clips of a card: the same URL and Azure voice the learning screen plays. */
+/** The read-aloud clips of a card: the URL (from the server) and Azure voice the learning screen plays. */
 export const clipsOf = (c: CardContext): CardClip[] =>
   c.clips ??
   (['prompt', 'answer'] as const).flatMap((side) => {
     const text = side === 'prompt' ? c.prompt : c.answer;
     const lang = side === 'prompt' ? c.promptLang : c.answerLang;
+    const url = (side === 'prompt' ? c.audio?.prompt : c.audio?.answer) ?? null;
     const v = voiceFor(lang);
-    if (!v || !text?.trim() || c.serverVoices === false) return [];
-    return [{ side, text, lang, url: audioUrl(text, lang), voice: v.voice, engine: 'azure' } as CardClip];
+    if (!v || !text?.trim() || c.serverVoices === false || url === '') return [];
+    const ref = url ? parseClipPath(new URL(url, 'https://x').pathname) : null;
+    return [{ side, text, lang, url, stored: ref ? clipLabel(ref) : null, voice: v.voice, engine: 'azure' } as CardClip];
   });
 
 /** What goes to the server: the card context only with consent; kidId always. */

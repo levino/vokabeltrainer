@@ -9,6 +9,7 @@ import {
   parsePronunciation,
   parseRecognition,
   pronunciationHeader,
+  isHdVoice,
   speakableText,
   speechCacheKey,
   SpeechError,
@@ -16,7 +17,7 @@ import {
   stubRecognizer,
   type Synthesizer,
 } from '../src/lib/speech';
-import { audioUrl, hasPronunciation, voiceFor, VOICES } from '../src/lib/voices';
+import { clipUrl, hasPronunciation, parseClipPath, voiceFor, VOICES } from '../src/lib/voices';
 import { downsample, encodeWav, pcmWavDuration, silentWav } from '../src/lib/wav';
 
 // Real responses (Azure germanywestcentral, 2026-12), shortened.
@@ -52,15 +53,20 @@ const en = voiceFor('en')!;
 
 describe('voices', () => {
   it('has a neural voice per language, none for Latin', () => {
-    expect(en).toEqual({ locale: 'en-GB', voice: 'en-GB-Sonia:DragonHDLatestNeural' });
-    expect(voiceFor('fr')?.voice).toBe('fr-FR-Vivienne:DragonHDLatestNeural');
+    expect(en).toEqual({ locale: 'en-GB', voice: 'en-GB-SoniaNeural' });
+    expect(voiceFor('fr')?.voice).toBe('fr-FR-DeniseNeural');
+    // Standard neural voices only: DragonHD ignores <prosody>, so it cannot read slower.
+    for (const v of Object.values(VOICES)) expect(isHdVoice(v)).toBe(false);
     expect(voiceFor('la')).toBeNull();
     for (const v of Object.values(VOICES)) expect(v.voice.startsWith(v.locale)).toBe(true);
   });
-  it('gives each clip one stable URL under /api/audio/ (cached by the service worker)', () => {
-    expect(audioUrl(' the  dog ', 'en')).toBe('/api/audio/en/the%20dog');
-    expect(audioUrl('dog / hound', 'en')).toBe('/api/audio/en/dog%20%2F%20hound');
-    expect(audioUrl('l’été', 'fr')).toBe(`/api/audio/fr/${encodeURIComponent('l’été')}`);
+  it('gives each clip a URL by word and side, never with text (cached by the service worker)', () => {
+    expect(clipUrl({ vocabId: 'abc-1', side: 'foreign' }, 'h1')).toBe('/api/audio/abc-1/foreign?v=h1');
+    expect(clipUrl({ distractorId: 'd-9' }, 'h2')).toBe('/api/audio/d/d-9?v=h2');
+    expect(parseClipPath('/api/audio/abc-1/foreign')).toEqual({ vocabId: 'abc-1', side: 'foreign' });
+    expect(parseClipPath('/api/audio/d/d-9')).toEqual({ distractorId: 'd-9' });
+    for (const p of ['/api/audio/en/the%20dog', '/api/audio/abc', '/api/audio/abc/foreign/x', '/api/audio/a%20b/foreign', '/api/speech', '/api/audio/abc/foreign.x'])
+      expect(parseClipPath(p)).toBeNull();
   });
   it('knows where pronunciation assessment exists', () => {
     expect(hasPronunciation('en')).toBe(true);
@@ -179,18 +185,25 @@ describe('judging a spoken answer', () => {
 });
 
 describe('text to speech', () => {
-  it('pins the language of HD voices with <lang> (no unsupported <prosody>) and escapes the text', () => {
+  it('reads slower (<prosody rate>) and escapes the text', () => {
     expect(ssml('rock & roll <3', en)).toBe(
-      '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-GB"><voice name="en-GB-Sonia:DragonHDLatestNeural"><lang xml:lang="en-GB">rock &amp; roll &lt;3</lang></voice></speak>',
+      '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-GB"><voice name="en-GB-SoniaNeural"><prosody rate="-20%">rock &amp; roll &lt;3</prosody></voice></speak>',
     );
-    const de = ssml('laufen, rennen', voiceFor('de')!);
-    expect(de).toContain('<voice name="de-DE-Seraphina:DragonHDLatestNeural"><lang xml:lang="de-DE">laufen, rennen</lang>');
-    expect(de).not.toContain('%');
+    expect(ssml('laufen, rennen', voiceFor('de')!)).toContain('<voice name="de-DE-KatjaNeural"><prosody rate="-20%">laufen, rennen</prosody>');
+    expect(ssml('hallo', voiceFor('nl')!)).toContain('<prosody rate="-20%">hallo</prosody>');
   });
-  it('gives standard neural voices the slower rate', () => {
-    expect(ssml('hallo', voiceFor('nl')!)).toBe(
-      '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="nl-NL"><voice name="nl-NL-FennaNeural"><prosody rate="-10%">hallo</prosody></voice></speak>',
-    );
+  it('keeps the question mark (question intonation)', () => {
+    expect(ssml(speakableText("What's the matter?", 'en'), en)).toContain('What&apos;s the matter?</prosody>');
+  });
+  it('gives French loanword-verbs their verb pronunciation, not inside a noun phrase', () => {
+    const fr = voiceFor('fr')!;
+    expect(ssml('porter', fr)).toContain('<prosody rate="-20%"><phoneme alphabet="ipa" ph="pɔʁte">porter</phoneme></prosody>');
+    expect(ssml('porter qc', fr)).toContain('<phoneme alphabet="ipa" ph="pɔʁte">porter</phoneme> qc');
+    expect(ssml('Porter', fr)).toContain('ph="pɔʁte">Porter</phoneme>');
+    expect(ssml('le porter', fr)).not.toContain('phoneme');
+    expect(ssml('un poster', fr)).not.toContain('phoneme');
+    expect(ssml('apporter', fr)).not.toContain('phoneme');
+    expect(ssml('porter', en)).not.toContain('phoneme');
   });
   it('calls the Azure TTS endpoint for mp3', async () => {
     const { f, calls } = fakeFetch(() => new Response(new Uint8Array([1, 2, 3])));
@@ -199,7 +212,7 @@ describe('text to speech', () => {
     expect(calls[0].url).toBe('https://germanywestcentral.tts.speech.microsoft.com/cognitiveservices/v1');
     expect(header(calls[0].init, 'X-Microsoft-OutputFormat')).toBe('audio-24khz-48kbitrate-mono-mp3');
     expect(header(calls[0].init, 'Content-Type')).toBe('application/ssml+xml');
-    expect(calls[0].init.body).toContain('fr-FR-Vivienne:DragonHDLatestNeural');
+    expect(calls[0].init.body).toContain('fr-FR-DeniseNeural');
     expect(calls[0].init.body).toContain('l&apos;arbre');
   });
 
@@ -231,7 +244,7 @@ describe('text to speech', () => {
 
   it('keys the cache by synthesizer, voice and spoken text', async () => {
     const k = await speechCacheKey('azure', en, 'the dog');
-    expect(k).toMatch(/^tts\/azure\/en-GB-Sonia:DragonHDLatestNeural\/[0-9a-f]{64}$/);
+    expect(k).toMatch(/^tts\/azure\/en-GB-SoniaNeural\/[0-9a-f]{64}$/);
     expect(await speechCacheKey('azure', en, speakableText('  the   dog ', 'en'))).toBe(k);
     expect(await speechCacheKey('azure', en, 'the Dog')).not.toBe(k);
     expect(await speechCacheKey('stub', en, 'the dog')).not.toBe(k);
@@ -268,12 +281,13 @@ describe('text to speech', () => {
   it('synthesizes once, then serves from the store', async () => {
     const store = memoryStore();
     const synth = countingSynth();
-    const a = await cachedSpeech(store, synth, ' the dog ', 'en');
+    const a = await cachedSpeech(store, synth, 'the dog', 'en');
     const b = await cachedSpeech(store, synth, 'the dog', 'en');
     expect([a.cached, b.cached]).toEqual([false, true]);
     expect(synth.calls).toEqual(['the dog']);
     expect(new TextDecoder().decode(b.audio)).toBe('the dog');
     await expect(cachedSpeech(store, synth, 'amo', 'la')).rejects.toBeInstanceOf(SpeechError);
+    await expect(cachedSpeech(store, synth, '', 'en')).rejects.toBeInstanceOf(SpeechError);
   });
   it('pre-generation skips existing clips and shares keys with the play route', async () => {
     const store = memoryStore();

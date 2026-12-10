@@ -244,9 +244,9 @@ export const start = (): (() => void) | void => {
     timers.add(id);
   };
 
-  /** Reads a text of the current card (Azure clip); `anchor` shows „Kein Ton verfügbar“ if it fails. */
-  const say = (text: string, lang: string, anchor?: HTMLElement | null) =>
-    speak(text, lang, { anchor, vocabId: current?.card.vocabId ?? null, listId: current?.card.listId ?? null });
+  /** Plays a clip of the current card (Azure; URL from the server, card.audio); `anchor` shows „Kein Ton verfügbar“ if it fails. */
+  const say = (url: string | null | undefined, lang: string, anchor?: HTMLElement | null) =>
+    speak(url, lang, { anchor, vocabId: current?.card.vocabId ?? null, listId: current?.card.listId ?? null });
 
   /** The recognised spoken answer of the current card (for "Problem melden"). */
   let spoken: SpokenResult | null = null;
@@ -269,6 +269,7 @@ export const start = (): (() => void) | void => {
       style: cardMc ? 'mc' : 'oral',
       mode: current?.repeat || c.intro || c.practice ? 'practice' : data.round.mode,
       serverVoices: data.serverVoices,
+      audio: c.audio ?? null,
       answerGiven: spoken?.heard ?? null,
       grade,
       autoGrade: spoken ? (spoken.correct ? 'good' : 'again') : null,
@@ -307,7 +308,9 @@ export const start = (): (() => void) | void => {
   const styleNow = (): Style => (cardMc ? 'mc' : 'oral');
 
   const foreignOf = (c: SessionCard) =>
-    c.direction === 'to_native' ? { text: c.prompt, lang: c.promptLang } : { text: c.answer, lang: c.answerLang };
+    c.direction === 'to_native'
+      ? { text: c.prompt, lang: c.promptLang, audio: c.audio?.prompt }
+      : { text: c.answer, lang: c.answerLang, audio: c.audio?.answer };
 
   /** Regular part over: the words answered wrong come back once ("Zum
    * Schluss nochmal"), most recent ones if there are too many. */
@@ -359,10 +362,10 @@ export const start = (): (() => void) | void => {
     $('extra-badge').hidden = !c.extra || current.repeat;
     $('prompt-lang').textContent = languageName(c.promptLang);
     $('prompt').textContent = c.prompt;
-    $('speak-prompt').hidden = !canSpeak(c.promptLang);
+    $('speak-prompt').hidden = !canSpeak(c.promptLang) || c.audio?.prompt === '';
     $('answer-lang').textContent = languageName(c.answerLang);
     $('answer').textContent = c.answer;
-    $('speak-answer').hidden = !canSpeak(c.answerLang);
+    $('speak-answer').hidden = !canSpeak(c.answerLang) || c.audio?.answer === '';
     $('example').textContent = c.example ?? '';
     $('example').hidden = !c.example;
     $('notes').textContent = c.notes ?? '';
@@ -411,7 +414,7 @@ export const start = (): (() => void) | void => {
     $('meet-hint').textContent = 'Neues Wort! Hör gut zu und sprich es einmal nach.';
     $('hear-right').hidden = true;
     $('practice').hidden = true;
-    void say(c.prompt, c.promptLang, $('speak-prompt'));
+    void say(c.audio?.prompt, c.promptLang, $('speak-prompt'));
     cardEvent('shown');
   };
   /** Multiple choice: the prompt and big option buttons. Right: green,
@@ -431,18 +434,18 @@ export const start = (): (() => void) | void => {
       b.dataset.key = String(i + 1);
       b.onclick = () => chooseMc(c, b);
       row.appendChild(b);
-      if (readable) {
+      if (readable && c.audio?.mc?.[i] !== '') {
         const sp = el('button', 'opt-speak', '🔊');
         sp.type = 'button';
         sp.setAttribute('aria-label', `„${text}“ vorlesen`);
-        sp.onclick = () => void say(text, c.answerLang, sp);
+        sp.onclick = () => void say(c.audio?.mc?.[i], c.answerLang, sp);
         row.appendChild(sp);
       }
       box.appendChild(row);
     });
     box.hidden = false;
     // New foreign words are heard once; oral rounds read every foreign prompt.
-    if (c.direction === 'to_native' && (c.isNew || oral)) void say(c.prompt, c.promptLang, $('speak-prompt'));
+    if (c.direction === 'to_native' && (c.isNew || oral)) void say(c.audio?.prompt, c.promptLang, $('speak-prompt'));
     cardEvent('shown');
   };
   const chooseMc = (c: SessionCard, chosen: HTMLButtonElement) => {
@@ -458,7 +461,7 @@ export const start = (): (() => void) | void => {
     const f = foreignOf(c);
     if (right) {
       decided = 'hard';
-      void say(f.text, f.lang);
+      void say(f.audio, f.lang);
       return autoNext(c, 'hard');
     }
     buzz([10, 40, 10]);
@@ -470,7 +473,7 @@ export const start = (): (() => void) | void => {
     $('oral-result').hidden = false;
     $('heard').textContent = '';
     $('mc-wrong').hidden = false;
-    void say(f.text, f.lang, $('hear-right'));
+    void say(f.audio, f.lang, $('hear-right'));
     cardEvent('revealed');
   };
 
@@ -810,7 +813,7 @@ export const start = (): (() => void) | void => {
     if (r.wantComment) showComment(card, r, 'answer');
     else $('comment').hidden = true;
     // Wrong: hear how it is said.
-    if (!r.correct) void say(card.answer, card.answerLang, $('speak-answer'));
+    if (!r.correct) void say(card.audio?.answer, card.answerLang, $('speak-answer'));
   }
 
   /** "Weiß ich nicht": show the answer, counts as not known. */
@@ -827,7 +830,7 @@ export const start = (): (() => void) | void => {
     $('heard').textContent = '';
     $('pron').hidden = true;
     $('comment').hidden = true;
-    void say(current.card.answer, current.card.answerLang, $('speak-answer'));
+    void say(current.card.audio?.answer, current.card.answerLang, $('speak-answer'));
   };
 
   /** After the answer: say the foreign word or phrase again, as often as
@@ -916,9 +919,9 @@ export const start = (): (() => void) | void => {
     on('record', 'click', () => void check()),
     on('dunno', 'click', dunno),
     on('practice', 'click', () => void practice()),
-    on('speak-prompt', 'click', () => current && void say(current.card.prompt, current.card.promptLang, $('speak-prompt'))),
-    on('speak-answer', 'click', () => current && void say(current.card.answer, current.card.answerLang, $('speak-answer'))),
-    on('hear-right', 'click', () => current && void say(foreignOf(current.card).text, foreignOf(current.card).lang, $('hear-right'))),
+    on('speak-prompt', 'click', () => current && void say(current.card.audio?.prompt, current.card.promptLang, $('speak-prompt'))),
+    on('speak-answer', 'click', () => current && void say(current.card.audio?.answer, current.card.answerLang, $('speak-answer'))),
+    on('hear-right', 'click', () => current && void say(foreignOf(current.card).audio, foreignOf(current.card).lang, $('hear-right'))),
     on('override', 'click', () => decided && setVerdict(decided === 'again' ? 'good' : 'again')),
     on('next', 'click', () => decided && grade(decided)),
     on('meet-next', 'click', meetDone),

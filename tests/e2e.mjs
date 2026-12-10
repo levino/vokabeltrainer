@@ -134,7 +134,7 @@ await startRound(page);
 await page.waitForSelector('#prompt');
 assert((await page.textContent('#counter')).trim() === '0 / 4', 'the round contains the 4 new words');
 await shot('07-learn-prompt');
-// Read-aloud goes through /api/audio/<lang>/<text> (Azure in production, stub clip here).
+// Read-aloud goes through /api/audio/<vocabId>/<side> (spoken text stored in D1) (Azure in production, stub clip here).
 const [tts] = await Promise.all([page.waitForResponse((r) => r.url().includes('/api/audio/')), page.click('#speak-prompt')]);
 assert([200, 206].includes(tts.status()) && (tts.headers()['content-type'] ?? '').startsWith('audio/'), `speaker plays a server clip (${tts.status()})`);
 const again = await page.request.get(tts.url());
