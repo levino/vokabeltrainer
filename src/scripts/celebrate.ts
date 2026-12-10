@@ -1,9 +1,9 @@
 import type { Celebration } from '../lib/gamification/store';
 
-/** Points, levels and badges on the tablet: reports a finished round, shows
- * the points on the "Geschafft!" screen and – for a new badge, a new level,
- * the daily goal or a perfect round – a celebration with CSS confetti
- * (none with prefers-reduced-motion). No libraries. */
+/** Reports a finished round and – only when it unlocked a badge – shows a
+ * short surprise (emoji and name, no rule, no points) with CSS confetti
+ * (none with prefers-reduced-motion). Kids never see a list of badges or
+ * what is still to get: badges come as a surprise. No libraries. */
 
 const ROUNDS = 'vt-rounds';
 const OUTBOX = 'vt-outbox';
@@ -80,7 +80,6 @@ const newId = () =>
 /** Hook for the learning page: call once when the round is done. */
 export const reportRound = async (opts: {
   kidId: string;
-  home: string;
   mode: string;
   cards: number;
   firstTryGood: number;
@@ -94,8 +93,6 @@ export const reportRound = async (opts: {
   examId?: string | null;
   lang?: string | null;
   style?: string | null;
-  /** Where the points summary goes (the "Geschafft!" section). */
-  mount?: HTMLElement | null;
 }) => {
   const report: RoundReport = {
     kidId: opts.kidId,
@@ -116,7 +113,7 @@ export const reportRound = async (opts: {
   const c = await post(report);
   if (c === 'retry') return;
   savePending(loadPending().filter((x) => x.roundId !== report.roundId));
-  if (c) celebrate(c, opts.home, opts.mount);
+  if (c) celebrate(c);
 };
 
 // ─────────────────────────────────── display ───────────────────────────────────
@@ -129,21 +126,14 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 };
 
 const CSS = `
-.vt-sum { margin: 0.6rem auto 0.4rem; display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: center; align-items: center; }
-.vt-sum .vt-pts { font-size: 1.5rem; font-weight: 800; color: #b45309; }
-.vt-sum .pill { font-size: 0.95rem; }
 .vt-cel { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 1rem; background: rgba(31, 41, 51, 0.45); animation: vt-fade 0.25s ease-out; }
-.vt-cel-card { position: relative; z-index: 2; background: white; border-radius: 28px; padding: 1.6rem 1.4rem 1.3rem; max-width: 32rem; width: 100%; text-align: center; box-shadow: 0 20px 60px rgba(0,0,0,0.25); animation: vt-pop 0.45s cubic-bezier(.2,1.6,.4,1); max-height: 92dvh; overflow: auto; }
+.vt-cel-card { position: relative; z-index: 2; background: white; border-radius: 28px; padding: 1.6rem 1.4rem 1.3rem; max-width: 26rem; width: 100%; text-align: center; box-shadow: 0 20px 60px rgba(0,0,0,0.25); animation: vt-pop 0.45s cubic-bezier(.2,1.6,.4,1); max-height: 92dvh; overflow: auto; }
 .vt-cel-card h2 { margin: 0.2rem 0 0.4rem; font-size: 1.8rem; }
-.vt-cel-big { font-size: 4rem; line-height: 1; }
-.vt-cel-pts { font-size: 1.6rem; font-weight: 800; color: #b45309; margin: 0.3rem 0; }
-.vt-cel-line { font-size: 1.15rem; font-weight: 650; margin: 0.4rem 0; }
 .vt-cel ul { list-style: none; padding: 0; margin: 0.8rem 0; display: grid; gap: 0.6rem; }
-.vt-cel .badge { display: grid; grid-template-columns: 3.2rem 1fr; gap: 0.2rem 0.7rem; align-items: center; text-align: left; background: #fffbeb; border: 2px solid #fcd34d; border-radius: 18px; padding: 0.6rem 0.8rem; }
-.vt-cel .badge .em { grid-row: span 2; font-size: 2.4rem; text-align: center; animation: vt-wiggle 1s ease-in-out 0.4s 2; }
-.vt-cel .badge strong { font-size: 1.15rem; }
-.vt-cel .badge span:last-child { color: #6b7280; font-size: 0.95rem; }
-.vt-cel-actions { display: flex; gap: 0.7rem; justify-content: center; flex-wrap: wrap; margin-top: 1rem; }
+.vt-cel .badge { display: flex; gap: 0.7rem; align-items: center; justify-content: center; background: #fffbeb; border: 2px solid #fcd34d; border-radius: 18px; padding: 0.6rem 0.8rem; }
+.vt-cel .badge .em { font-size: 2.6rem; animation: vt-wiggle 1s ease-in-out 0.4s 2; }
+.vt-cel .badge strong { font-size: 1.25rem; }
+.vt-cel-actions { display: flex; justify-content: center; margin-top: 1rem; }
 .vt-confetti { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 1; }
 .vt-confetti i { position: absolute; top: -2rem; left: var(--x); width: 0.7rem; height: 1.1rem; background: var(--c); border-radius: 2px; opacity: 0.9; transform: rotate(var(--r)); animation: vt-fall var(--t) linear var(--d) forwards; }
 .vt-confetti i:nth-child(3n) { border-radius: 50%; width: 0.8rem; height: 0.8rem; }
@@ -182,62 +172,32 @@ const confetti = () => {
   return box;
 };
 
-const pointsText = (n: number) => `+${n} ${n === 1 ? 'Punkt' : 'Punkte'}`;
-
-/** Shows what the round/test earned. `mount` gets a compact summary; a modal
- * with confetti appears for anything special. */
-export const celebrate = (c: Celebration, home: string, mount?: HTMLElement | null) => {
+/** A badge unlocked by the round/test: a small surprise with its emoji and
+ * name. Nothing else (points, levels, goals) is shown to the kid. */
+export const celebrate = (c: Celebration) => {
+  const n = c.newAchievements.length;
+  if (!n) return;
   injectCss();
-  if (mount) {
-    mount.querySelector('.vt-sum')?.remove();
-    const sum = el('div', 'vt-sum');
-    sum.appendChild(el('span', 'vt-pts', `${pointsText(c.gained)} ⭐`));
-    sum.appendChild(el('span', 'pill', `${c.level.emoji} Level ${c.level.level} · ${c.level.name}`));
-    sum.appendChild(el('span', 'pill', `🎯 Heute ${Math.min(c.daily.done, c.daily.goal)}/${c.daily.goal}`));
-    const before = mount.querySelector('.row, .actions');
-    if (before?.parentElement === mount) mount.insertBefore(sum, before);
-    else mount.appendChild(sum);
-  }
-
-  const special = c.newAchievements.length > 0 || c.levelUp || c.daily.justReached || c.perfect;
-  if (!special) return;
-
   const overlay = el('div', 'vt-cel');
   overlay.setAttribute('role', 'dialog');
   overlay.setAttribute('aria-modal', 'true');
   overlay.setAttribute('aria-labelledby', 'vt-cel-title');
   const card = el('div', 'vt-cel-card');
-  const n = c.newAchievements.length;
-  card.appendChild(el('div', 'vt-cel-big', n ? c.newAchievements[0].emoji : c.levelUp ? c.level.emoji : c.daily.justReached ? '🎯' : '💯'));
-  const title = el(
-    'h2',
-    undefined,
-    n ? (n === 1 ? 'Neues Abzeichen!' : `${n} neue Abzeichen!`) : c.levelUp ? 'Neues Level!' : c.daily.justReached ? 'Tagesziel geschafft!' : 'Perfekt!',
-  );
+  const title = el('h2', undefined, n === 1 ? 'Überraschung! 🎉' : `${n} Überraschungen! 🎉`);
   title.id = 'vt-cel-title';
   card.appendChild(title);
-  card.appendChild(el('div', 'vt-cel-pts', `${pointsText(c.gained)} ⭐`));
-  if (c.levelUp) card.appendChild(el('p', 'vt-cel-line', `${c.level.emoji} Du bist jetzt Level ${c.level.level}: ${c.level.name}!`));
-  if (c.daily.justReached) card.appendChild(el('p', 'vt-cel-line', c.daily.unit === 'Aufgaben' ? '🎯 Alles von „Heute zu tun“ geschafft!' : `🎯 Tagesziel geschafft: ${c.daily.done} von ${c.daily.goal} Karten!`));
-  if (c.perfect) card.appendChild(el('p', 'vt-cel-line', '💯 Alles gleich richtig – perfekt!'));
-  if (n) {
-    const ul = el('ul');
-    for (const b of c.newAchievements) {
-      const li = el('li', 'badge');
-      li.dataset.code = b.code;
-      li.appendChild(el('span', 'em', b.emoji));
-      li.appendChild(el('strong', undefined, b.times > 1 ? `${b.name} ×${b.times}` : b.name));
-      li.appendChild(el('span', undefined, b.description));
-      ul.appendChild(li);
-    }
-    card.appendChild(ul);
+  const ul = el('ul');
+  for (const b of c.newAchievements) {
+    const li = el('li', 'badge');
+    li.dataset.code = b.code;
+    li.appendChild(el('span', 'em', b.emoji));
+    li.appendChild(el('strong', undefined, b.times > 1 ? `${b.name} ×${b.times}` : b.name));
+    ul.appendChild(li);
   }
+  card.appendChild(ul);
   const actions = el('div', 'vt-cel-actions');
-  const link = el('a', 'btn btn-ghost', 'Meine Abzeichen');
-  link.href = `${home}/abzeichen`;
   const ok = el('button', 'btn-big vt-cel-ok', 'Weiter ▶');
   ok.type = 'button';
-  actions.appendChild(link);
   actions.appendChild(ok);
   card.appendChild(actions);
   overlay.appendChild(confetti());

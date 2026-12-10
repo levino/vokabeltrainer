@@ -1,16 +1,14 @@
 ---
 import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
-import KidStats from '../../../components/KidStats.astro';
 import { conjugationEnabled, db, speechFor } from '../../../lib/config';
 import { conjLanguages } from '../../../lib/conj-db';
 import { kidStreak, tage } from '../../../lib/gamification';
 import { findKid, kidProgress, kidTodos, languageName, UserError } from '../../../lib/db';
-import { countdown, EXAM_FOCUS_DAYS } from '../../../lib/exam';
+import { countdown } from '../../../lib/exam';
 import { PACKAGE_SIZES } from '../../../lib/packages';
 import { STYLE_ICON, STYLE_PARAM } from '../../../lib/plan';
 import { levelSummary } from '../../../lib/srs';
-import { practiceSummaries, summaryText } from '../../../lib/exam-practice';
 
 const family = Astro.locals.family!;
 let kid: Kid;
@@ -21,21 +19,21 @@ try {
   throw e;
 }
 const oral = !!speechFor(Astro.url).recognize;
-const [progress, todos, streak, verbLangs, training] = await Promise.all([
+// Kept slim on purpose: „Heute zu tun“, the coming tests and one line of
+// motivation (the streak). No points, levels or badge lists – badges only
+// show up as a surprise after a round (src/scripts/celebrate.ts).
+const [progress, todos, streak, verbLangs] = await Promise.all([
   kidProgress(db(), kid),
   kidTodos(db(), kid, undefined, { oral }),
   kidStreak(db(), kid, { oral }),
   // Verben üben (experimentell): only a small link at the bottom, once verbs exist.
   conjugationEnabled() ? conjLanguages(db(), kid.id) : Promise.resolve([] as string[]),
-  // „Für diesen Test üben“: how often the kid did a training test per test (exam-practice.ts).
-  practiceSummaries(db(), kid.id),
 ]);
 const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 const learn = (params: Record<string, string | number | undefined>) =>
   `/k/${kid.id}/lernen?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`;
 const active = progress.lists.filter((l) => l.active && l.cards > 0);
 const langs = [...new Set(active.map((l) => l.foreignLang))];
-const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd34d', new: '#efe9de' };
 ---
 <Layout title={kid.name} back={{ href: '/', label: 'Wer lernt?' }}>
   <main style={`--c:${kid.color}`}>
@@ -43,10 +41,7 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
       <div class="emoji" transition:name={`kid-${kid.id}`}>{kid.emoji}</div>
       <div>
         <h1>Hallo {kid.name}!</h1>
-        <div class="row">
-          {streak.current > 0 && <span class="pill">🔥 {tage(streak.current)} in Folge</span>}
-          {progress.reviewsToday > 0 && <span class="pill">Heute {progress.correctToday} von {progress.reviewsToday} gewusst</span>}
-        </div>
+        {streak.current > 0 && <span class="pill">🔥 {tage(streak.current)} in Folge</span>}
       </div>
     </div>
 
@@ -79,77 +74,56 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
       )}
     </div>
 
-    {langs.length > 0 && (
-      <div class="row quick" aria-label="Frei üben">
-        {langs.map((l) => <a class="btn btn-ghost" href={learn({ lang: l, n: 10, modus: oral ? STYLE_PARAM.oral : STYLE_PARAM.mc })} data-quick={l}>{languageName(l)} üben ▶</a>)}
-      </div>
-    )}
-
-    <KidStats kid={kid} />
-
     {todos.exams.map(({ exam, daysLeft, readiness: r }) => (
       <div class="card exam" data-exam={exam.id}>
         <div class="row spread">
           <strong class="big">📅 {countdown(exam.date, daysLeft)}</strong>
           <span class="pill">{exam.name}</span>
         </div>
-        <div class="small muted">{r.total} Wörter · {r.secure} {r.secure === 1 ? 'sitzt' : 'sitzen'}{r.almost > 0 && ` · ${r.almost} fast sicher`}</div>
         <div class="bar exambar" title={levelSummary({ secure: r.secure, almost: r.almost, learning: r.shaky, new: r.unseen })}>
           <span style={`width:${pct(r.secure, r.total)}%; background: var(--good)`}></span>
           <span style={`width:${pct(r.almost, r.total)}%; background: #86efac`}></span>
           <span style={`width:${pct(r.shaky, r.total)}%; background: #fcd34d`}></span>
         </div>
         <p class="feedback">{r.message}</p>
-        <p class="small muted mixinfo">{daysLeft <= EXAM_FOCUS_DAYS ? 'Die Testwörter kommen in deinen Aufgaben von „Heute zu tun“ besonders oft dran.' : 'Die Testwörter lernst du nach und nach in deinen Aufgaben von „Heute zu tun“.'}</p>
         <a class="btn train-btn" href={`/k/${kid.id}/testtraining/${exam.id}`} data-train={exam.id}>🎯 Für diesen Test üben ▶</a>
-        {training.get(exam.id) && <p class="small muted train-info">{summaryText(training.get(exam.id)!)}</p>}
       </div>
     ))}
 
     {active.length > 0 && (
-      <form class="card pick" method="get" action={`/k/${kid.id}/lernen`}>
-        <strong class="big">{todos.allDone ? 'Lust auf mehr? Stell dir eine Runde zusammen:' : 'Oder stell dir selbst eine Runde zusammen:'}</strong>
-        {langs.length > 1 && (
+      <details class="more">
+        <summary>Frei üben</summary>
+        <div class="row quick">
+          {langs.map((l) => <a class="btn btn-ghost" href={learn({ lang: l, n: 10, modus: oral ? STYLE_PARAM.oral : STYLE_PARAM.mc })} data-quick={l}>{languageName(l)} üben ▶</a>)}
+        </div>
+        <form class="card pick" method="get" action={`/k/${kid.id}/lernen`}>
+          <strong>Stell dir eine Runde zusammen:</strong>
+          {langs.length > 1 && (
+            <fieldset class="row chips">
+              <legend class="small muted">Sprache</legend>
+              {langs.map((l, i) => <label class="chip"><input type="radio" name="lang" value={l} checked={i === 0} /> {languageName(l)}</label>)}
+            </fieldset>
+          )}
+          {active.length > 1 && (
+            <label class="small muted listpick">Liste
+              <select name="list">
+                <option value="">Alle Listen der Sprache</option>
+                {active.map((l) => <option value={l.listId}>{l.name} ({languageName(l.foreignLang)})</option>)}
+              </select>
+            </label>
+          )}
           <fieldset class="row chips">
-            <legend class="small muted">Sprache</legend>
-            {langs.map((l, i) => <label class="chip"><input type="radio" name="lang" value={l} checked={i === 0} /> {languageName(l)}</label>)}
+            <legend class="small muted">Wie?</legend>
+            {oral && <label class="chip" data-needs="microphone"><input type="radio" name="modus" value={STYLE_PARAM.oral} checked /> 🎤 Mündlich</label>}
+            <label class="chip"><input type="radio" name="modus" value={STYLE_PARAM.mc} checked={!oral} /> 🧩 Aus vier wählen</label>
+            <label class="chip" data-needs="camera"><input type="radio" name="modus" value={STYLE_PARAM.written} /> ✏️ Schriftlicher Test</label>
           </fieldset>
-        )}
-        {active.length > 1 && (
-          <label class="small muted listpick">Liste
-            <select name="list">
-              <option value="">Alle Listen der Sprache</option>
-              {active.map((l) => <option value={l.listId}>{l.name} ({languageName(l.foreignLang)})</option>)}
-            </select>
-          </label>
-        )}
-        <fieldset class="row chips">
-          <legend class="small muted">Wie?</legend>
-          {oral && <label class="chip" data-needs="microphone"><input type="radio" name="modus" value={STYLE_PARAM.oral} checked /> 🎤 Mündlich</label>}
-          <label class="chip"><input type="radio" name="modus" value={STYLE_PARAM.mc} checked={!oral} /> 🧩 Aus vier wählen</label>
-          <label class="chip" data-needs="camera"><input type="radio" name="modus" value={STYLE_PARAM.written} /> ✏️ Schriftlicher Test</label>
-        </fieldset>
-        <div class="row">
-          {PACKAGE_SIZES.map((n) => <button type="submit" name="n" value={n} class="size">{n} Wörter</button>)}
-        </div>
-      </form>
+          <div class="row">
+            {PACKAGE_SIZES.map((n) => <button type="submit" name="n" value={n} class="size">{n} Wörter</button>)}
+          </div>
+        </form>
+      </details>
     )}
-
-    {progress.lists.length > 0 && <h2>Deine Listen</h2>}
-    <div class="grid">
-      {progress.lists.map((l) => (
-        <div class="card stack">
-          <div class="row spread">
-            <strong>{l.name}</strong>
-            <span class="pill">{languageName(l.foreignLang)}</span>
-          </div>
-          <div class="bar" title={levelSummary(l.levels)}>
-            {(['secure', 'almost', 'learning'] as const).map((k) => <span style={`width:${pct(l.levels[k], l.words)}%; background: ${LEVEL_COLOR[k]}`}></span>)}
-          </div>
-          <div class="small muted">{l.words} Wörter · {levelSummary(l.levels)}{!l.active && ' · pausiert'}</div>
-        </div>
-      ))}
-    </div>
 
     {verbLangs.length > 0 && (
       <p class="verbs-link small"><a href={`/k/${kid.id}/verben`}>Verben üben (experimentell)</a></p>
@@ -191,16 +165,18 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
   </script>
 </Layout>
 <style>
-  .quick { gap: 0.6rem; flex-wrap: wrap; margin: 0 0 1rem; }
+  .more { margin-top: 1.2rem; }
+  .more summary { cursor: pointer; color: var(--muted); font-weight: 650; padding: 0.6rem 0; min-height: 44px; }
+  .quick { gap: 0.6rem; flex-wrap: wrap; margin: 0.4rem 0 0.8rem; }
   .hero { display: flex; gap: 1rem; align-items: center; margin-bottom: 1rem; }
   .hero h1 { margin: 0 0 0.4rem; }
+  .hero .pill { font-size: 1rem; }
   .emoji { font-size: 4.5rem; width: 6rem; height: 6rem; display: grid; place-items: center; border-radius: 50%; background: color-mix(in srgb, var(--c) 22%, white); border: 4px solid var(--c); }
   .big { font-size: 1.35rem; font-weight: 650; }
   .exam { border: 3px solid #fb923c; background: #fff7ed; margin: 1rem 0; display: grid; gap: 0.6rem; }
   .exambar { height: 16px; }
   .feedback { margin: 0; font-size: 1.15rem; }
   .train-btn { background: #ea580c; color: #fff; text-align: center; text-decoration: none; font-size: 1.15rem; font-weight: 700; min-height: 52px; display: flex; align-items: center; justify-content: center; }
-  .train-info { margin: 0; }
   .todo-btn.off { opacity: 0.6; filter: grayscale(0.6); cursor: not-allowed; }
   .blocked { flex-basis: 100%; font-weight: 600; }
   .optional .todo-btn { opacity: 0.85; }
@@ -227,7 +203,7 @@ const LEVEL_COLOR = { secure: 'var(--good)', almost: '#86efac', learning: '#fcd3
   .tag { background: #ffedd5; color: #9a3412; }
   .go { font-weight: 700; font-size: 1.15rem; white-space: nowrap; }
   .done .go { color: var(--muted); font-weight: 600; font-size: 1rem; }
-  .pick { margin-top: 1rem; display: grid; gap: 0.8rem; }
+  .pick { display: grid; gap: 0.8rem; }
   fieldset { border: 0; padding: 0; margin: 0; }
   legend { padding: 0; margin-bottom: 0.3rem; width: 100%; }
   .listpick { display: grid; gap: 0.3rem; }

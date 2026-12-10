@@ -122,8 +122,9 @@ Runden (`src/lib/packages.ts`, `buildPackage` in `src/lib/db.ts`) haben immer **
 - **Vor einem Test** (7 Tage) dominieren die Testwörter die Runden, bis sie sitzen; die Wörter aller
   anstehenden Tests einer Sprache werden gemischt (s. Vokabeltests).
 
-Daneben gibt es je Sprache eine Abkürzung „Englisch üben“, am Rundenende „Weiter üben“ und unten
-„stell dir selbst eine Runde zusammen“ (Sprache, Liste, Art, 10 / 15 / 20). URL:
+Am Rundenende gibt es „Weiter üben“; unten auf der Startseite steckt hinter dem unauffälligen
+Aufklapper „Frei üben“ je Sprache eine Abkürzung „Englisch üben“ und „stell dir eine Runde zusammen“
+(Sprache, Liste, Art, 10 / 15 / 20). URL:
 `/k/<kind>/lernen?modus=mc|muendlich&n=…&list=…|lang=…|tag=…`; `modus=schriftlich` führt zum Test.
 
 **Eine Regel für Antworten** (`recordReview`): jede bewertete erste Antwort eines Worts in einer Runde
@@ -236,13 +237,19 @@ falsch/schwach, je ≈ 0,002 $. R2 und Queues liegen im kostenlosen Rahmen.
 
 ## Punkte, Level & Abzeichen 🏅
 
+Für Kinder bleibt die App bewusst schlank: Sie sehen **keine** Punkte, Level, Ziele oder
+Abzeichen-Übersicht (auch nicht, was noch fehlt oder wie man ein Abzeichen bekommt). Ein neues
+Abzeichen erscheint nur als kurze Überraschung nach einer Runde oder einem Test (Emoji und Name).
+Auf der Kinder-Startseite steht nur die Serie („🔥 3 Tage in Folge“). Alles Folgende ist für Eltern
+(Kind-Seite) und Claude (`kid_progress`).
+
 - **Punkte** für jede Antwort (✅ 10, 🤔 5, ❌ fürs Probieren 2 – auch beim freien Üben und im Test), +20 für
   jede geschaffte Runde, +30 extra für eine perfekte Runde (≥ 5 Karten, alle beim ersten Mal), +30 je
   Test, +50 extra für einen fehlerfreien Test, +25 je Abzeichen. Punkte liegen in einem Ledger
   (`points_ledger`, Antworten und Tests per SQL-Trigger): Löschen einer Liste oder ein verpasster Tag
   nimmt nie Punkte oder Abzeichen weg.
 - **12 Level** von 🐣 Wortsucher bis 🐉 Vokabel-Legende.
-- **Tagesziel** (Standard 20 Karten, Ring auf der Startseite) und **Wochenziel** (Standard 5 von 7
+- **Tagesziel** (Standard 20 Karten) und **Wochenziel** (Standard 5 von 7
   Tagen, Mo–So). Ein Tag zählt als *geübt*, wenn das Tagesziel erreicht oder eine ganze Runde beendet
   wurde; ein bisschen Üben zeigt einen kleinen Punkt, ein verpasster Tag bleibt einfach leer.
   Beides per MCP `update_kid` (`daily_goal`, `weekly_goal`).
@@ -255,9 +262,8 @@ falsch/schwach, je ≈ 0,002 $. R2 und Queues liegen im kostenlosen Rahmen.
   „Beide Modi“/„Aussprache-Profi“ erkennen Antwortarten am Namen in `reviews.mode` (oder einer Spalte wie
   `input`), z. B. `oral`/`spoken` bzw. `pronunciation`.
 - Nach jeder Runde meldet das Tablet `POST /api/rounds` (nachdem alle Antworten übertragen sind), nach
-  einem Test liefert `/api/tests/<id>/finish` dasselbe mit: neue Abzeichen, Level-Aufstieg und
-  geschafftes Tagesziel werden mit CSS-Konfetti gefeiert (ohne Animation bei
-  `prefers-reduced-motion`). Übersicht für das Kind: `/k/<kind>/abzeichen`; Eltern sehen Level, Punkte,
+  einem Test liefert `/api/tests/<id>/finish` dasselbe mit; das Tablet zeigt davon nur neue Abzeichen
+  als Überraschung mit CSS-Konfetti (ohne Animation bei `prefers-reduced-motion`). Eltern sehen Level, Punkte,
   letzte 7 Tage und Abzeichen auf der Kind-Seite, Claude in `kid_progress`.
   Schema: `migrations/0005_gamification.sql`.
 
@@ -338,8 +344,8 @@ ein einzelnes Kind **ausblenden** (`hide_exam` bzw. Schalter auf der Kind-Seite 
 `/eltern/verwalten/kind/<id>`, Tabelle `exam_hidden`, `migrations/0020_exam_hidden.sql`): dann zählt er für
 dieses Kind nicht für Runden, „Heute zu tun“ und Startseite. Mit
 `family_only=true` (und `kid`) gilt er nur für ein Kind. Ist der Test vorbei und saß jedes Wort zuletzt,
-gibt es das Abzeichen **Testheld**. Bis zum Testtag steht der Test oben auf der Startseite: Countdown, Wörter, wie viele sicher sitzen,
-Balken und ein Satz zur Bereitschaft. Abgefragt wird immer **Deutsch → Fremdsprache**; eigene
+gibt es das Abzeichen **Testheld**. Bis zum Testtag steht der Test auf der Startseite: Countdown, Balken, ein Satz zur Bereitschaft und
+„Für diesen Test üben“. Abgefragt wird immer **Deutsch → Fremdsprache**; eigene
 Testrunden oder einen Probetest gibt es nicht mehr – die Testwörter kommen in den normalen Aufgaben
 von „Heute zu tun“. Danach verschwindet der Test für das Kind; Eltern und MCP sehen ihn weiter mit dem
 Stand am Testtag.
