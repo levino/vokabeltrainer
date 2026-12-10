@@ -118,11 +118,10 @@ export const NO_NEW_BEFORE_EXAM_DAYS = 3;
 
 // ────────────────────────────────── readiness ──────────────────────────────────
 
-/** One exam card (word × direction) with the kid's graded answers to it,
- * by days (srs/days.ts: last answer, day it was met, later days right). */
+/** One exam word with the kid's counted answers to it, by days (srs/days.ts:
+ * last answer, day it was met, later days right). */
 export interface ExamItemState extends DayProgress {
   vocabId: string;
-  direction: string;
 }
 
 export type ReadinessLevel = 'ready' | 'almost' | 'work' | 'start' | 'empty';

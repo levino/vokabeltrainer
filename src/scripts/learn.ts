@@ -36,10 +36,8 @@ interface Payload {
   explicit: boolean;
   /** Exam round: readiness feedback after the round. */
   exam: { id: string; name: string; date: string; daysLeft: number; items: ExamItemState[] } | null;
-  /** A round of "Heute zu tun" started earlier today: where the kid left off. */
+  /** A round of "Heute zu tun" started earlier today: where the kid left off (from its answers). */
   resume: RoundProgress | null;
-  /** Store the progress with every answer (rounds of "Heute zu tun", db.ts#saveRoundProgress). */
-  saveProgress: boolean;
 }
 /** Same shape as db.ts RoundProgress. */
 interface RoundProgress {
@@ -57,15 +55,19 @@ interface QueueItem {
   repeat: boolean;
 }
 interface Answer {
+  /** Made here: a resent answer is stored once (POST /api/review). */
+  id: string;
   kidId: string;
+  /** The round (session) the answer belongs to. */
+  sessionId: string;
   vocabId: string;
-  direction: string;
   grade: Grade;
-  mode: 'learn' | 'practice';
-  style: Style;
+  format: Style;
+  /** What the kid answered: the chosen option or the recognised text. */
+  given: string | null;
+  /** The chosen option, if it was a stored distractor. */
+  distractorId: string | null;
   at: number;
-  /** The round's progress after this answer (to-do rounds). */
-  round?: { id: string; progress: RoundProgress };
 }
 type SpokenResult = SpokenVerdict & { expected: string; lang: string };
 
@@ -137,12 +139,17 @@ const send = (a: Answer) => {
   void flush();
 };
 
+const newAnswerId = () =>
+  typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}-${Math.random().toString(36).slice(2, 12)}`;
+
 // ─────────────────────────────── spoken answers ───────────────────────────────
 
 /** Sends a clip to /api/speech. `target` "foreign" = pronunciation practice
  * of the foreign word (reference text = the word, no grade). */
 const checkSpoken = async (card: SessionCard, wav: Blob, target: 'answer' | 'foreign') => {
-  const q = new URLSearchParams({ vocab: card.vocabId, direction: card.direction, target });
+  const q = new URLSearchParams({ vocab: card.vocabId, target });
   const res = await fetch(`/api/speech?${q}`, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: wav }).catch(() => null);
   if (!res) return { ok: false as const, status: 0, reason: 'offline', error: 'Keine Verbindung.' };
   const body = (await res.json().catch(() => ({}))) as Partial<SpokenResult> & { error?: string; reason?: string };
@@ -157,7 +164,6 @@ const askComment = async (card: SessionCard, r: SpokenResult, target: 'answer' |
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       vocabId: card.vocabId,
-      direction: card.direction,
       target,
       heard: r.heard,
       correct: r.correct,
@@ -247,8 +253,10 @@ export const start = (): (() => void) | void => {
   const say = (url: string | null | undefined, lang: string, anchor?: HTMLElement | null) =>
     speak(url, lang, { anchor, vocabId: current?.card.vocabId ?? null, listId: current?.card.listId ?? null });
 
-  /** The recognised spoken answer of the current card (for "Problem melden"). */
+  /** The recognised spoken answer of the current card (for "Problem melden" and the stored answer). */
   let spoken: SpokenResult | null = null;
+  /** The chosen multiple-choice option of the current card. */
+  let given: { text: string; distractorId: string | null } | null = null;
 
   /** Tells the "Problem melden" button which card is on screen. Event
    * contract (CardContext): src/scripts/report.ts / src/components/ReportProblem.astro. */
@@ -260,7 +268,8 @@ export const start = (): (() => void) | void => {
       vocabId: c.vocabId,
       listId: c.listId,
       listName: c.listName,
-      direction: c.direction,
+      direction: c.intro ? 'to_native' : 'to_foreign',
+      sessionId: data.round.id,
       prompt: c.prompt,
       promptLang: c.promptLang,
       answer: c.answer,
@@ -307,7 +316,7 @@ export const start = (): (() => void) | void => {
   const styleNow = (): Style => (cardMc ? 'mc' : 'oral');
 
   const foreignOf = (c: SessionCard) =>
-    c.direction === 'to_native'
+    c.intro
       ? { text: c.prompt, lang: c.promptLang, audio: c.audio?.prompt }
       : { text: c.answer, lang: c.answerLang, audio: c.audio?.answer };
 
@@ -341,6 +350,7 @@ export const start = (): (() => void) | void => {
     cancelRecording();
     current = queue.shift() ?? null;
     spoken = null;
+    given = null;
     if (!current) {
       cardEvent('shown');
       return done();
@@ -443,13 +453,14 @@ export const start = (): (() => void) | void => {
       box.appendChild(row);
     });
     box.hidden = false;
-    // New foreign words are heard once; oral rounds read every foreign prompt.
-    if (c.direction === 'to_native' && (c.isNew || oral)) void say(c.audio?.prompt, c.promptLang, $('speak-prompt'));
     cardEvent('shown');
   };
   const chooseMc = (c: SessionCard, chosen: HTMLButtonElement) => {
     if (current?.card !== c || $('mc').hidden || chosen.disabled) return;
     const right = chosen.textContent === c.answer;
+    const i = Number(chosen.dataset.key) - 1;
+    const ref = c.mcRefs?.[i];
+    given = { text: chosen.textContent ?? '', distractorId: ref && 'distractorId' in ref ? ref.distractorId : null };
     $('mc')
       .querySelectorAll<HTMLButtonElement>('.choice')
       .forEach((b) => {
@@ -508,28 +519,24 @@ export const start = (): (() => void) | void => {
     if (!current) return;
     stopSpeaking();
     const c = current.card;
+    // Only the first answer of a word in a round moves its schedule (the end
+    // repeat is just "seen"); the server works that out (learning_answers).
     const answer: Answer = {
+      id: newAnswerId(),
       kidId: data.kidId,
+      sessionId: data.round.id,
       vocabId: c.vocabId,
-      direction: c.direction,
       grade: g,
-      // The end repeat, introductions and practice cards are practice (only the
-      // first answer of a card in a round counts – due or not, see recordReview).
-      mode: current.repeat || c.intro || c.practice ? 'practice' : 'learn',
-      style: styleNow(),
+      format: styleNow(),
+      given: cardMc ? (given?.text ?? null) : (spoken?.heard ?? null),
+      distractorId: cardMc ? (given?.distractorId ?? null) : null,
       at: Date.now(),
     };
-    /** Sent with where the round is now (after this answer). */
     const sendAnswer = () => {
-      if (data.training) return;
-      send(
-        data.saveProgress
-          ? { ...answer, round: { id: data.round.id, progress: { pos, attempts, firstTryGood, missed: missed.map((m) => data.cards.indexOf(m)), elapsedMs: elapsed() } } }
-          : answer,
-      );
+      if (!data.training) send(answer);
     };
     cardEvent('answered', g);
-    const key = `${c.vocabId}|${c.direction}`;
+    const key = c.vocabId;
     if (repeatPhase) {
       sendAnswer();
       // End repeat: each word exactly once, right or wrong (no loop).
@@ -547,7 +554,7 @@ export const start = (): (() => void) | void => {
     // also comes back once at the end of this round, logged as practice.
     // Receptive introductions are followed by the real question anyway.
     if (g === 'again') {
-      if (!c.intro && !missed.some((m) => `${m.vocabId}|${m.direction}` === key)) missed.push(c);
+      if (!c.intro && !missed.some((m) => m.vocabId === key)) missed.push(c);
     } else firstTryGood++;
     // Soft time cap (visible time): the card just answered was the last regular one.
     const timeUp = elapsed() > ROUND_TIME_MS;
@@ -596,27 +603,13 @@ export const start = (): (() => void) | void => {
     buzz([15, 60, 15]);
     trackVisibility();
     if (enough && !data.practiceOnly)
-      void reportRound({
-        kidId: data.kidId,
-        mode: data.round.mode,
-        roundId: data.round.id,
-        listId: data.round.listId,
-        examId: data.round.examId,
-        lang: data.round.lang,
-        style: data.style,
-        // Different cards answered (the end repeat shows the same cards again; introductions are no tasks).
-        cards: attempts,
-        tasks: total,
-        firstTryGood,
-        startedAt,
-        durationMs: elapsed(),
-      });
+      void reportRound({ kidId: data.kidId, roundId: data.round.id, durationMs: elapsed() });
     if (data.exam) {
       // Readiness with this round's first answers, by days like on the server
       // (a right answer on the day a word is met does not make it "sicher").
       const now = Date.now();
       const items = data.exam.items.map((it) => {
-        const g = firstGrade.get(`${it.vocabId}|${it.direction}`);
+        const g = firstGrade.get(it.vocabId);
         return g ? { ...it, ...withAnswer(it, g, now) } : it;
       });
       const fb = $('exam-feedback');

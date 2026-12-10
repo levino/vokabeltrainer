@@ -1,5 +1,5 @@
 import * as data from './db';
-import { type Exam, type Family, type Kid, type List, type ListDirection, UserError } from './db';
+import { type Exam, type Family, type Kid, type List, UserError } from './db';
 import { addKidToClass, classListImpact, copyList, type MyClass, myClasses, removeKidFromClass, shareList } from './classes';
 import { enqueueClips, enqueueDistractors, type JobQueue } from './tts-queue';
 import { audit, type AuditActor, changes } from './audit';
@@ -185,12 +185,12 @@ export const createExamFor = async (
     classId,
     kidId: classId ? null : kid?.id,
     listId: r.list.id,
-    summary: { name: r.exam.name, date: r.exam.date, list: r.list.name, words: r.vocab.length, direction: r.direction, for: classId ? 'class' : kid?.name },
+    summary: { name: r.exam.name, date: r.exam.date, list: r.list.name, words: r.vocab.length, for: classId ? 'class' : kid?.name },
   });
   return { ...r, classId, kid };
 };
 
-const examScope = (exam: Exam) => ({ examId: exam.id, classId: exam.class_id, kidId: exam.kid_id });
+const examScope = (exam: Exam) => ({ examId: exam.id, classId: exam.class_id, kidId: exam.student_id });
 
 /** Changes name, date or words of a test (any family of the class for a class test). */
 export const updateExamChecked = async (
@@ -203,7 +203,7 @@ export const updateExamChecked = async (
   const diff = { ...changes(exam, r.exam, ['name', 'date']) } as Record<string, unknown>;
   if (r.selection) {
     const after = (await data.examWords(ctx.db, exam.id)).length;
-    diff.words = { list: r.selection.list.name, mode: patch.add ? 'add' : 'replace', before, after, direction: r.selection.direction };
+    diff.words = { list: r.selection.list.name, mode: patch.add ? 'add' : 'replace', before, after };
   }
   if (Object.keys(diff).length)
     await audit(ctx, {
@@ -264,12 +264,17 @@ export const updateKidLogged = async (ctx: ManageCtx, kid: Kid, patch: data.KidI
   const { db } = ctx;
   if (goals.daily !== undefined) validateDailyGoal(goals.daily);
   if (goals.weekly !== undefined) validateWeeklyGoal(goals.weekly);
-  const oldGoals = await getGoals(db, kid);
+  const [oldGoals, oldPlan] = await Promise.all([getGoals(db, kid), data.kidSettings(db, kid.id)]);
   const next = await data.updateKid(db, kid, patch);
   if (goals.daily !== undefined) await setDailyGoal(db, kid, goals.daily);
   if (goals.weekly !== undefined) await setWeeklyGoal(db, kid, goals.weekly);
-  const newGoals = await getGoals(db, kid);
-  const diff = { ...changes(kid, next, ['name', 'emoji', 'color', 'daily_new_limit', 'session_size', 'plan_langs', 'plan_styles']), ...changes(oldGoals, newGoals, ['daily', 'weekly']) };
+  const [newGoals, newPlan] = await Promise.all([getGoals(db, kid), data.kidSettings(db, kid.id)]);
+  const plan = (p: typeof oldPlan) => ({ plan_langs: p.langs?.join(', ') ?? 'alle', plan_styles: p.styles.join(', ') });
+  const diff = {
+    ...changes(kid, next, ['name', 'emoji', 'color', 'daily_new_limit', 'session_size']),
+    ...changes(plan(oldPlan), plan(newPlan), ['plan_langs', 'plan_styles']),
+    ...changes(oldGoals, newGoals, ['daily', 'weekly']),
+  };
   if (Object.keys(diff).length) await audit(ctx, { action: 'update_kid', target: { type: 'kid', id: kid.id, label: next.name }, kidId: kid.id, summary: diff });
   return { kid: next, goals: newGoals };
 };
@@ -280,18 +285,18 @@ export const deleteKidLogged = async (ctx: ManageCtx, kid: Kid) => {
 };
 
 const assignmentOf = (db: D1Database, kid: Kid, list: List) =>
-  db.prepare('SELECT direction, active FROM kid_lists WHERE kid_id = ? AND list_id = ?').bind(kid.id, list.id).first<{ direction: ListDirection; active: number }>();
+  db.prepare('SELECT active FROM student_lists WHERE student_id = ? AND list_id = ?').bind(kid.id, list.id).first<{ active: number }>();
 
 /** Assignments are the family's business: logged per kid, never with the class. */
-export const assignListLogged = async (ctx: ManageCtx, kid: Kid, list: List, direction: ListDirection) => {
+export const assignListLogged = async (ctx: ManageCtx, kid: Kid, list: List) => {
   const before = await assignmentOf(ctx.db, kid, list);
-  await data.assignList(ctx.db, kid, list, direction);
+  await data.assignList(ctx.db, kid, list);
   await audit(ctx, {
     action: 'assign_list',
     target: { type: 'list', id: list.id, label: list.name },
     kidId: kid.id,
     listId: list.id,
-    summary: { kid: kid.name, direction, before: before ? { direction: before.direction, active: !!before.active } : null },
+    summary: { kid: kid.name, before: before ? { active: !!before.active } : null },
   });
 };
 
@@ -376,8 +381,8 @@ export const familyExams = async (db: D1Database, familyId: string) =>
       .prepare(
         `SELECT e.*, k.name AS kid_name, k.emoji AS kid_emoji, c.name AS class_name,
                 (SELECT COUNT(DISTINCT ev.vocab_id) FROM exam_vocab ev WHERE ev.exam_id = e.id) AS word_count
-         FROM exams e LEFT JOIN kids k ON k.id = e.kid_id LEFT JOIN classes c ON c.id = e.class_id
-         WHERE ${data.visibleToFamilySql('e', '?1')} AND (e.kid_id IS NULL OR k.family_id = ?1)
+         FROM exams e LEFT JOIN students k ON k.id = e.student_id LEFT JOIN classes c ON c.id = e.class_id
+         WHERE ${data.visibleToFamilySql('e', '?1')} AND (e.student_id IS NULL OR k.family_id = ?1)
          ORDER BY e.date DESC, e.created_at DESC`,
       )
       .bind(familyId)
@@ -388,21 +393,15 @@ export const familyExams = async (db: D1Database, familyId: string) =>
 export const kidDeletePreview = async (db: D1Database, kid: Kid) => {
   const r = await db
     .prepare(
-      `SELECT (SELECT COUNT(*) FROM kid_lists WHERE kid_id = ?1) AS lists,
-              (SELECT COUNT(*) FROM reviews WHERE kid_id = ?1) AS answers,
-              (SELECT COUNT(*) FROM card_state WHERE kid_id = ?1) AS cards,
-              (SELECT COUNT(*) FROM tests WHERE kid_id = ?1 AND finished_at IS NOT NULL) AS tests,
-              (SELECT COUNT(*) FROM exams WHERE kid_id = ?1) AS exams`,
+      `SELECT (SELECT COUNT(*) FROM student_lists WHERE student_id = ?1) AS lists,
+              (SELECT COUNT(*) FROM answers WHERE student_id = ?1) AS answers,
+              (SELECT COUNT(DISTINCT vocab_id) FROM answers WHERE student_id = ?1) AS cards,
+              (SELECT COUNT(*) FROM sessions WHERE student_id = ?1 AND kind = 'daily_written' AND finished_at IS NOT NULL) AS tests,
+              (SELECT COUNT(*) FROM exams WHERE student_id = ?1) AS exams`,
     )
     .bind(kid.id)
     .first<{ lists: number; answers: number; cards: number; tests: number; exams: number }>();
   return r ?? { lists: 0, answers: 0, cards: 0, tests: 0, exams: 0 };
-};
-
-export const DIRECTION_LABEL: Record<ListDirection, string> = {
-  to_native: 'Fremdsprache → Deutsch',
-  to_foreign: 'Deutsch → Fremdsprache',
-  both: 'beide Richtungen',
 };
 
 /** The lists an exam's words come from. */

@@ -32,13 +32,13 @@ const pronunciationOf = (p: unknown): Pronunciation | null => {
  * immediately and the comment follows. The expected answer comes from the DB. */
 export const POST: APIRoute = async ({ request, url, locals }) => {
   const b = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!b || typeof b.vocabId !== 'string' || (b.direction !== 'to_native' && b.direction !== 'to_foreign'))
+  if (!b || typeof b.vocabId !== 'string')
     return new Response('Bad request', { status: 400 });
   const { comment } = speechFor(url);
   if (!comment) return Response.json({ comment: null });
   let t;
   try {
-    t = await spokenTarget(db(), locals.family!.id, b.vocabId, b.direction, b.target === 'foreign' ? 'foreign' : 'answer');
+    t = await spokenTarget(db(), locals.family!.id, b.vocabId);
   } catch (e) {
     if (e instanceof UserError) return Response.json({ error: e.message }, { status: 404 });
     throw e;

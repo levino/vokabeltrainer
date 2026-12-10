@@ -25,13 +25,12 @@ interface WordRow {
 }
 interface OptionRow extends WordRow {
   d_id: string;
-  direction: 'to_foreign' | 'to_native';
   d_text: string;
 }
 
 const WORD_SELECT = `SELECT v.id, v.list_id, v.foreign_text, v.native_text, l.foreign_lang, l.native_lang
   FROM vocab v JOIN lists l ON l.id = v.list_id`;
-const OPTION_SELECT = `SELECT d.id AS d_id, d.direction, d.text AS d_text, v.id, v.list_id, v.foreign_text, v.native_text, l.foreign_lang, l.native_lang
+const OPTION_SELECT = `SELECT d.id AS d_id, d.text AS d_text, v.id, v.list_id, v.foreign_text, v.native_text, l.foreign_lang, l.native_lang
   FROM distractors d JOIN vocab v ON v.id = d.vocab_id JOIN lists l ON l.id = v.list_id`;
 
 /** One clip: what it reads (ref), the word it belongs to, the language side,
@@ -55,9 +54,8 @@ const wordClip = (r: WordRow, side: 'foreign' | 'native'): Clip => {
 };
 
 const optionClip = (r: OptionRow): Clip => {
-  const side = r.direction === 'to_foreign' ? 'foreign' : 'native';
-  const lang = side === 'foreign' ? r.foreign_lang : r.native_lang;
-  return { ref: { distractorId: r.d_id }, vocabId: r.id, distractorId: r.d_id, side, listId: r.list_id, lang, spoken: speechText(r.d_text, lang), text: r.d_text };
+  const lang = r.foreign_lang;
+  return { ref: { distractorId: r.d_id }, vocabId: r.id, distractorId: r.d_id, side: 'foreign', listId: r.list_id, lang, spoken: speechText(r.d_text, lang), text: r.d_text };
 };
 
 /** visibleToFamilySql (db.ts), inlined to keep this module free of db.ts. */
@@ -81,7 +79,7 @@ export const clipForFamily = async (db: D1Database, familyId: string, ref: ClipR
 export const clipsOfWord = async (db: D1Database, vocabId: string): Promise<Clip[] | null> => {
   const r = await db.prepare(`${WORD_SELECT} WHERE v.id = ?`).bind(vocabId).first<WordRow>();
   if (!r) return null;
-  const options = (await db.prepare(`${OPTION_SELECT} WHERE d.vocab_id = ? ORDER BY d.direction, d.position`).bind(vocabId).all<OptionRow>()).results;
+  const options = (await db.prepare(`${OPTION_SELECT} WHERE d.vocab_id = ? ORDER BY d.position`).bind(vocabId).all<OptionRow>()).results;
   return [wordClip(r, 'foreign'), wordClip(r, 'native'), ...options.map(optionClip)];
 };
 
@@ -90,7 +88,8 @@ export const clipsOfWord = async (db: D1Database, vocabId: string): Promise<Clip
 /** What a learning card needs to say where its clips are. */
 export interface AudioCard {
   vocabId: string;
-  direction: 'to_native' | 'to_foreign';
+  /** "Kennenlernen" card: the foreign word is the prompt. */
+  intro?: boolean;
   mc?: string[];
   /** What each multiple-choice option is (same order as mc): a word's side or a distractor. */
   mcRefs?: (ClipRef | null)[];
@@ -104,8 +103,8 @@ export interface CardAudio {
   mc?: (string | null)[];
 }
 
-export const promptRef = (c: Pick<AudioCard, 'vocabId' | 'direction'>): ClipRef => ({ vocabId: c.vocabId, side: c.direction === 'to_native' ? 'foreign' : 'native' });
-export const answerRef = (c: Pick<AudioCard, 'vocabId' | 'direction'>): ClipRef => ({ vocabId: c.vocabId, side: c.direction === 'to_native' ? 'native' : 'foreign' });
+export const promptRef = (c: Pick<AudioCard, 'vocabId' | 'intro'>): ClipRef => ({ vocabId: c.vocabId, side: c.intro ? 'foreign' : 'native' });
+export const answerRef = (c: Pick<AudioCard, 'vocabId' | 'intro'>): ClipRef => ({ vocabId: c.vocabId, side: c.intro ? 'native' : 'foreign' });
 
 /** The words whose clips a round plays (the queue makes them, clipsOfWord). */
 export const wordsOfCards = (cards: readonly AudioCard[]): string[] => [

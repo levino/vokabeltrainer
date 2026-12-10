@@ -5,8 +5,8 @@ import { TODO_STYLES, type TodoStyle } from './plan';
  * The day of a kid (Levin's decision, December 2026): nothing is planned
  * ahead. "Heute zu tun" is computed live from the kid's lists, tests and
  * settings whenever it is shown (plan.ts#buildTodos, db.ts#kidTodos); a round
- * is only made when the kid taps it (task_rounds, db.ts#startTaskRound). What
- * stays is the record of each day (table day_records):
+ * is only made when the kid taps it (sessions, db.ts#startTaskRound). What
+ * stays is the record of each day (table day_tasks, one row per to-do):
  *  - required: the to-dos the day asked for. Written when the to-dos are
  *    computed: new ones are added during the day, open ones that are gone
  *    (list deleted, paused, unassigned) are dropped – done ones stay.
@@ -18,7 +18,7 @@ import { TODO_STYLES, type TodoStyle } from './plan';
  * Pure helpers; db.ts does the reading and writing.
  */
 
-/** Per-kid settings of the to-dos (kids.plan_langs / plan_styles, MCP update_kid). */
+/** Per-kid settings of the to-dos (tables student_languages / student_task_types, MCP update_kid). */
 export interface PlanSettings {
   /** Languages the kid learns; null = all languages of the active lists (and upcoming tests). */
   langs: string[] | null;
@@ -26,25 +26,17 @@ export interface PlanSettings {
   styles: TodoStyle[];
 }
 
-const parseArray = (s: string | null | undefined): string[] | null => {
-  if (s == null) return null;
-  try {
-    const v = JSON.parse(s);
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : null;
-  } catch {
-    return null;
-  }
+/** Settings from the kid's rows (no rows = default: all languages, all task types). */
+export const planSettings = (kid: { langs?: readonly string[] | null; styles?: readonly string[] | null }): PlanSettings => {
+  const styles = (kid.styles ?? []).filter((s): s is TodoStyle => (TODO_STYLES as readonly string[]).includes(s));
+  return { langs: kid.langs?.length ? [...kid.langs] : null, styles: styles.length ? styles : [...TODO_STYLES] };
 };
 
-/** Settings stored on the kid (NULL = default: all languages, all task types). */
-export const planSettings = (kid: { plan_langs?: string | null; plan_styles?: string | null }): PlanSettings => {
-  const langs = parseArray(kid.plan_langs);
-  const styles = parseArray(kid.plan_styles)?.filter((s): s is TodoStyle => (TODO_STYLES as readonly string[]).includes(s));
-  return { langs: langs?.length ? langs : null, styles: styles?.length ? styles : [...TODO_STYLES] };
+/** A to-do key ("en:mc") as language and task type. */
+export const splitKey = (key: string) => {
+  const i = key.lastIndexOf(':');
+  return { lang: key.slice(0, i), style: key.slice(i + 1) };
 };
-
-/** Keys of a stored JSON array ("en:mc", …). */
-export const parseKeys = (s: string | null | undefined): string[] => parseArray(s) ?? [];
 
 /** Today's required to-dos after a fresh computation: the stored ones that
  * are still there or already done, plus the new ones. */

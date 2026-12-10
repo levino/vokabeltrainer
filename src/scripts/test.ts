@@ -1,4 +1,4 @@
-import type { TestItem, TestResult, TestSource } from '../lib/db';
+import type { TestItem, TestResult } from '../lib/db';
 import type { Celebration } from '../lib/gamification/store';
 import { celebrate } from './celebrate';
 import { DEVICE_HELP, deviceProblem, deviceState } from './devices';
@@ -9,7 +9,6 @@ interface Payload {
   kidName: string;
   items: TestItem[];
   results: TestResult[] | null;
-  source: TestSource | null;
   finished: boolean;
   score: number | null;
 }
@@ -134,7 +133,7 @@ export const start = () => {
       return fail(body.error ?? 'Das hat gerade nicht geklappt, bitte später noch mal.', !body.final);
     }
     read = body.results;
-    grades = items.map((it) => read.find((r) => r.n === it.n)?.auto ?? 'again');
+    grades = items.map((it) => read.find((r) => r.n === it.n)?.grade ?? 'again');
     showReview();
   };
 
@@ -198,10 +197,10 @@ export const start = () => {
     grades = items.map((it) => read.find((r) => r.n === it.n)?.grade ?? 'again');
     done(data.score ?? 0, items.length, true);
   } else {
-    if (data.results && data.source === 'photo') {
+    if (data.results) {
       // Photo already read (e.g. page reloaded before "Fertig").
       read = data.results;
-      grades = items.map((it) => read.find((r) => r.n === it.n)?.auto ?? 'again');
+      grades = items.map((it) => read.find((r) => r.n === it.n)?.grade ?? 'again');
       showReview();
     }
     // No camera: no test here, with a hint how to allow it (the to-do stays open).

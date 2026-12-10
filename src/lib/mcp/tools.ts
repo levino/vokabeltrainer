@@ -65,8 +65,8 @@ Klassenlisten und Klassentests dürfen alle Familien der Klasse anlegen, ändern
 Nichts erfinden: Wörter nur aus Unterlagen des Menschen übernehmen; bei Unklarheit nachfragen. Löschen nur nach ausdrücklicher Zustimmung (erst Vorschau, dann confirm=true).
 ${CONJ_INSTRUCTIONS}`;
 
-const kidLine = (k: Kid) => {
-  const s = planSettings(k);
+const kidLine = async (db: D1Database, k: Kid) => {
+  const s = await data.kidSettings(db, k.id);
   return `${k.emoji} ${k.name} (id ${k.id}) · ${k.session_size} Aufgaben/Runde · bis ${NEW_WORDS_PER_ROUND} neue Wörter/Runde, ${data.newWordsPerDay(k)} pro Tag und Sprache · Sprachen: ${s.langs ? s.langs.map(languageName).join(', ') : 'alle'} · Aufgaben: ${s.styles.length === 3 ? 'alle' : s.styles.map((x) => STYLE_LABEL[x]).join(', ')}`;
 };
 
@@ -163,7 +163,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       const [kids, lists] = await Promise.all([data.listKids(db, family.id), data.listLists(db, family.id)]);
       const lines = [family.name, '', `Kinder (${kids.length}):`];
       for (const k of kids) {
-        lines.push(`- ${kidLine(k)}`);
+        lines.push(`- ${await kidLine(db, k)}`);
         for (const a of await data.kidAssignments(db, k.id))
           lines.push(`    lernt „${a.name}“${a.active ? '' : ' – pausiert'}`);
         for (const e of await data.kidExams(db, k)) lines.push(`    Vokabeltest ${examLine(e)}`);
@@ -201,7 +201,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         session_size: kidSettingsSchema.session_size,
       },
     },
-    async (a) => `Angelegt: ${kidLine(await createKidLogged(mctx, a))}`,
+    async (a) => `Angelegt: ${await kidLine(db, await createKidLogged(mctx, a))}`,
   );
 
   tool(
@@ -223,7 +223,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     async ({ kid: ref, daily_goal, weekly_goal, languages, task_types, ...patch }) => {
       const kid = await data.findKid(db, family.id, ref);
       const { kid: next, goals } = await updateKidLogged(mctx, kid, { ...patch, plan_langs: languages, plan_styles: task_types }, { daily: daily_goal, weekly: weekly_goal });
-      return `Gespeichert: ${kidLine(next)} · Tagesziel ${goals.daily} Karten · Wochenziel ${goals.weekly} Tage`;
+      return `Gespeichert: ${await kidLine(db, next)} · Tagesziel ${goals.daily} Karten · Wochenziel ${goals.weekly} Tage`;
     },
   );
 
@@ -447,7 +447,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     async (a) => {
       const kid = await data.findKid(db, family.id, a.kid);
       const l = await data.findList(db, family.id, a.list);
-      await assignListLogged(mctx, kid, l, 'to_foreign');
+      await assignListLogged(mctx, kid, l);
       return `${kid.name} lernt jetzt „${l.name}“.`;
     },
   );
@@ -512,7 +512,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         'Details:',
         `Heute: ${p.reviewsToday} Abfragen, davon ${p.correctToday} gewusst`,
         `Heute zu tun: ${todos.items.filter((i) => i.done).length} von ${todos.items.length} erledigt${todos.items.length ? ` (${todos.items.map((i) => `${i.done ? '✅' : i.started ? '⏸️' : '⬜'} ${i.title}${i.started ? ` (angefangen${i.style !== 'written' ? `, ${i.started.answered} von ${i.started.tasks}` : ''})` : ''}${i.tag ? ` – ${i.tag}` : ''}${i.optional ? ' (freiwillig, Testtag)' : ''}`).join('; ')})` : ''}`,
-        `Einstellungen: ${kidLine(kid)}`,
+        `Einstellungen: ${await kidLine(db, kid)}`,
         ...intros
           .filter((l) => l.exams.length)
           .map((l) => `Testwörter ${languageName(l.lang)}: ${l.exams.map((e) => `Test am ${dateLabel(e.date)}: die nächste Multiple-Choice-Runde führt ${e.introduce.length} Testwörter ein (noch ${e.stillNew} nie geübt; alle spätestens 3 Tage vorher)${e.fits ? '' : ' – WARNUNG: bei höchstens 10 neuen Wörtern pro Tag nicht rechtzeitig zu schaffen'}`).join('; ')}`),

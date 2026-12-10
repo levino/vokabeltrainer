@@ -1,6 +1,6 @@
 import type { AstroCookies, AstroGlobal } from 'astro';
 import * as data from './db';
-import { type ExamSelection, isListDirection, type ListDirection, type User, UserError } from './db';
+import { type ExamSelection, type User, UserError } from './db';
 import { findClass } from './classes';
 import { actorOf } from './audit';
 import {
@@ -75,11 +75,6 @@ export const splitTags = (s: string) =>
     .split(/[,\n]/)
     .map((t) => t.trim())
     .filter(Boolean);
-const direction = (f: FormData, fallback: ListDirection): ListDirection => {
-  const d = str(f, 'direction') || fallback;
-  if (!isListDirection(d)) throw new UserError('Unbekannte Richtung.');
-  return d;
-};
 const confirmed = (f: FormData) => str(f, 'confirm') === 'ja';
 
 /** Only pages of the parent area are redirect targets. */
@@ -92,7 +87,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 export const examSelectionFrom = (f: FormData): ExamSelection => {
   const list = need(f, 'list', 'eine Liste');
   const mode = str(f, 'mode') || 'all';
-  const sel: ExamSelection = { list, direction: direction(f, 'to_foreign') };
+  const sel: ExamSelection = { list };
   if (mode === 'tags') {
     sel.tags = all(f, 'tags');
     if (!sel.tags.length) throw new UserError('Bitte mindestens einen Tag ankreuzen.');
@@ -168,8 +163,7 @@ const handlers: Record<string, Handler> = {
   assign: async (ctx, f) => {
     const kid = await kidOf(ctx, f);
     const list = await listOf(ctx, f);
-    const dir = direction(f, 'both');
-    await assignListLogged(ctx, kid, list, dir);
+    await assignListLogged(ctx, kid, list);
     return { ok: true, redirect: safeBack(str(f, 'back'), kidPage(kid.id)), flash: `${kid.name} übt jetzt „${list.name}“.` };
   },
   pause: async (ctx, f) => {

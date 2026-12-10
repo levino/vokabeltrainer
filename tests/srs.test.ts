@@ -5,13 +5,13 @@ const t0 = Date.UTC(2026, 0, 5, 15, 0); // a Monday afternoon
 
 /** Reviews a card several times, each time on its due day (the first answer is the day the card is met). */
 const learn = (grades: ('again' | 'good')[], start = t0) => {
-  let stored: { algorithm: string; state: string } | null = null;
+  let stored: { state: string } | null = null;
   let t = start;
   const gaps: number[] = [];
   for (const g of grades) {
     const r = reviewCard(stored, g, t, stored ? start : null);
     gaps.push(Math.round((r.dueAt - t) / DAY));
-    stored = { algorithm: 'fsrs', state: r.state };
+    stored = { state: r.state };
     t = r.dueAt;
   }
   return { stored: stored!, state: JSON.parse(stored!.state) as FsrsState, t, gaps };
@@ -31,11 +31,11 @@ describe('fsrs scheduling', () => {
     expect(JSON.parse(first.state).reps).toBe(0);
     expect(new Date(first.dueAt).toISOString()).toBe('2026-01-06T03:00:00.000Z');
     // Again minutes later: still the learning step, no inflated stability.
-    const again = reviewCard({ algorithm: 'fsrs', state: first.state }, 'good', t0 + 600_000, t0);
+    const again = reviewCard({ state: first.state }, 'good', t0 + 600_000, t0);
     expect(JSON.parse(again.state)).toMatchObject({ reps: 0, stability: 0 });
     expect(again.dueAt).toBe(first.dueAt);
     // Next day: the first FSRS review.
-    const next = reviewCard({ algorithm: 'fsrs', state: again.state }, 'good', t0 + DAY, t0);
+    const next = reviewCard({ state: again.state }, 'good', t0 + DAY, t0);
     expect(JSON.parse(next.state).reps).toBe(1);
     expect(JSON.parse(next.state).stability).toBeGreaterThan(1);
   });
@@ -52,11 +52,6 @@ describe('fsrs scheduling', () => {
     const r = reviewCard(null, 'again', t0);
     expect(new Date(r.dueAt).toISOString()).toBe('2026-01-06T03:00:00.000Z');
     expect(startOfDayPlus(t0, 0)).toBe(t0);
-  });
-
-  it('starts fresh when a stored state comes from an old method', () => {
-    const r = reviewCard({ algorithm: 'leitner', state: JSON.stringify({ box: 5 }) }, 'good', t0);
-    expect(JSON.parse(r.state)).toMatchObject({ reps: 0 });
   });
 });
 

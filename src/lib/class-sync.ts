@@ -188,11 +188,11 @@ export const reconcileFamilies = async (db: D1Database, userId: string, t = Date
       stmts.push(
         db
           .prepare(
-            `DELETE FROM kid_lists WHERE kid_id IN (SELECT id FROM kids WHERE family_id = ?1)
+            `DELETE FROM student_lists WHERE student_id IN (SELECT id FROM students WHERE family_id = ?1)
              AND list_id IN (SELECT id FROM lists WHERE class_id = ?2)`,
           )
           .bind(fid, c.class_id),
-        db.prepare('DELETE FROM class_kids WHERE class_id = ?2 AND kid_id IN (SELECT id FROM kids WHERE family_id = ?1)').bind(fid, c.class_id),
+        db.prepare('DELETE FROM class_students WHERE class_id = ?2 AND student_id IN (SELECT id FROM students WHERE family_id = ?1)').bind(fid, c.class_id),
         db.prepare('DELETE FROM class_members WHERE class_id = ? AND family_id = ?').bind(c.class_id, fid),
       );
       left.push(c.name);
