@@ -22,7 +22,6 @@ interface Payload {
   /** Mode of the round; null = the page shows the chooser (no script work). */
   style: Style | null;
   cards: SessionCard[];
-  home: string;
   /** Azure TTS is set up; otherwise the browser's voice reads. */
   serverVoices: boolean;
   /** Practice only (the wrong words after a written test): not reported as a round. */
@@ -599,7 +598,6 @@ export const start = (): (() => void) | void => {
     if (enough && !data.practiceOnly)
       void reportRound({
         kidId: data.kidId,
-        home: data.home,
         mode: data.round.mode,
         roundId: data.round.id,
         listId: data.round.listId,
@@ -612,7 +610,6 @@ export const start = (): (() => void) | void => {
         firstTryGood,
         startedAt,
         durationMs: elapsed(),
-        mount: $('done'),
       });
     if (data.exam) {
       // Readiness with this round's first answers, by days like on the server

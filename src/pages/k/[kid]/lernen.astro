@@ -9,7 +9,7 @@ import { doneKey } from '../../../lib/plan';
 import { enqueueClips, enqueueDistractors } from '../../../lib/tts-queue';
 import { withAudio, wordsOfCards } from '../../../lib/speech-texts';
 import { berlinDate, daysBetween } from '../../../lib/exam';
-import { PACKAGE_SIZES, parsePackageSize, ROUND_TIME_MS } from '../../../lib/packages';
+import { parsePackageSize, ROUND_TIME_MS } from '../../../lib/packages';
 import { examForPractice, examPractices, nextPracticeWords, practiceChunks } from '../../../lib/exam-practice';
 
 const family = Astro.locals.family!;
@@ -150,7 +150,6 @@ const payload = {
   kidName: kid.name,
   style: style ?? 'mc',
   cards,
-  home: `/k/${kid.id}`,
   // Without Azure (previews without key) there are no speaker buttons; the browser never reads itself.
   serverVoices: !!speech.synth,
   practiceOnly: !!practice || !!training,
@@ -346,16 +345,10 @@ const payload = {
           )}
         </div>
       ) : (
-        <>
-          <div class="row center">
-            <a class="btn btn-ghost btn-big" href={`/k/${kid.id}`} data-back>Fertig</a>
-            <a class="btn btn-big" href={moreUrl(10)} data-more>Weiter üben (10 mehr) ▶</a>
-          </div>
-          <details class="adjust">
-            <summary class="small muted">Anpassen</summary>
-            <div class="row center">{PACKAGE_SIZES.map((n) => <a class="chip" href={moreUrl(n)}>{n} Aufgaben</a>)}</div>
-          </details>
-        </>
+        <div class="row center">
+          <a class="btn btn-ghost btn-big" href={`/k/${kid.id}`} data-back>Fertig</a>
+          <a class="btn btn-big" href={moreUrl(10)} data-more>Weiter üben (10 mehr) ▶</a>
+        </div>
       )}
     </section>
 
@@ -394,8 +387,6 @@ const payload = {
   .intro-card { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 0.6rem; }
   .intro-card h1 { margin: 0; }
   .intro-icon { font-size: 4rem; }
-  .chip { display: inline-flex; align-items: center; padding: 0.55rem 1rem; border: 2px solid var(--line); border-radius: 99px; font-weight: 700; text-decoration: none; color: var(--ink); background: white; min-height: 44px; }
-  .chip.on { border-color: var(--c); background: color-mix(in srgb, var(--c) 18%, white); }
   .intro .actions { align-items: center; }
   .go { background: var(--c); width: 100%; max-width: 26rem; }
   .modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
@@ -453,8 +444,6 @@ const payload = {
   .next { background: var(--c); min-width: min(14rem, 100%); }
   .oral-grade .next { min-width: 0; }
   .done { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 0.5rem; }
-  .adjust { margin-top: 0.4rem; text-align: center; }
-  .adjust .row { gap: 0.5rem; margin-top: 0.4rem; }
   .exam-feedback { font-size: 1.15rem; max-width: 34rem; background: #fff7ed; border: 2px solid #fdba74; border-radius: 16px; padding: 0.8rem 1rem; }
   .trophy { font-size: 5rem; }
   .big { font-size: 1.25rem; }

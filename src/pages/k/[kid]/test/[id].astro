@@ -15,7 +15,7 @@ try {
   if (e instanceof UserError) return Astro.redirect('/');
   throw e;
 }
-const payload = { id: test.id, kidName: kid.name, items: test.items, results: test.results, source: test.source, finished: !!test.finished_at, score: test.score, home: `/k/${kid.id}` };
+const payload = { id: test.id, kidName: kid.name, items: test.items, results: test.results, source: test.source, finished: !!test.finished_at, score: test.score };
 ---
 <Layout title="Test" back={{ href: `/k/${kid.id}`, label: kid.name }}>
   <main class="test" style={`--c:${kid.color}`}>

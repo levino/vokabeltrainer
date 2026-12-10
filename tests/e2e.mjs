@@ -123,7 +123,7 @@ assert((await todoWritten.count()) === 1 && (await todoOral.count()) === 1, 'one
 assert((await todoWritten.textContent()).includes('Englisch schriftlich'), 'the to-do names language and style');
 assert((await todoWritten.textContent()).includes('Noch nicht angefangen'), 'the to-do nudges to start');
 assert(!(await page.isVisible('text=Pauken')), 'no "Pauken" anywhere');
-assert(await page.isVisible('form.pick select[name="list"]') || (await page.locator('form.pick').count()) === 1, 'kid home offers its own package (language/list/direction/style)');
+assert((await page.locator('details.more form.pick').count()) === 1, 'kid home offers its own package (language/list/direction/style)');
 await page.waitForTimeout(800); // view transition (kid emoji morph) settles
 await shot('06-kid-home');
 await todoWritten.locator('a.todo-btn').click();
@@ -157,7 +157,7 @@ await shot('09-done');
 // Gamification: the finished round is reported, the first badge is celebrated.
 await page.waitForSelector('.vt-cel .badge[data-code="first-round"]', { timeout: 20000 });
 assert(true, 'round celebration shows the new badge "Erste Runde"');
-assert(/\+\d+ Punkte/.test(await page.textContent('#done .vt-sum')), 'done screen shows the points earned');
+assert(!(await page.textContent('.vt-cel')).includes('Punkte') && !(await page.isVisible('#done .vt-sum')), 'kids see the badge as a surprise, without points');
 await page.waitForTimeout(700); // let the pop-in animation finish for the screenshot
 await shot('09b-celebration');
 await page.click('.vt-cel-ok');

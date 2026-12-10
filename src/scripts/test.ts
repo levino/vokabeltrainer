@@ -12,7 +12,6 @@ interface Payload {
   source: TestSource | null;
   finished: boolean;
   score: number | null;
-  home: string;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -157,7 +156,7 @@ export const start = () => {
       return;
     }
     done(body.score, body.total ?? items.length, body.counted ?? true);
-    if (body.gamification) celebrate(body.gamification, data.home, $('done'));
+    if (body.gamification) celebrate(body.gamification);
   };
 
   const done = (score: number, total: number, counted: boolean) => {
