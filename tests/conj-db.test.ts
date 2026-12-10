@@ -98,7 +98,7 @@ describe('verb practice for kids', () => {
     const kid = await data.createKid(db, familyId, { name: 'Lotta', session_size: 10, daily_new_limit: 10 });
     expect(await conjLanguages(db, kid.id)).toEqual([]);
     const list = await data.findList(db, familyId, 'Französisch 5');
-    await data.assignList(db, kid, list, 'both');
+    await data.assignList(db, kid, list);
     expect(await conjLanguages(db, kid.id)).toEqual(['fr']);
 
     const t = Date.UTC(2026, 11, 7, 10);

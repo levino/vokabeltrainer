@@ -221,12 +221,11 @@ describe('exam readiness', () => {
     expect(r.message).toBe('Du hast noch keins der 3 Wörter geübt. Bis Freitag sind es noch 5 Tage – fang am besten gleich heute an!');
   });
 
-  it('counts a word once over both directions and reports past exams', () => {
+  it('counts the words and reports past exams', () => {
     const [sec, again] = items(['secure', 'again']);
     const both: ExamItemState[] = [
-      { ...sec, vocabId: 'a', direction: 'to_native' },
-      { ...again, vocabId: 'a', direction: 'to_foreign' },
-      { ...sec, vocabId: 'b', direction: 'to_native' },
+      { ...again, vocabId: 'a' },
+      { ...sec, vocabId: 'b' },
     ];
     expect(examReadiness(both, '2026-12-11', 2)).toMatchObject({ total: 2, secure: 1, shaky: 1 });
     expect(examReadiness(both, '2026-12-01', null).message).toBe('Zum Test saßen 1 von 2 Wörtern, bei 1 Wort hakte es.');

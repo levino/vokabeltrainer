@@ -28,7 +28,7 @@ export interface PlanSettings {
 
 /** Settings from the kid's rows (no rows = default: all languages, all task types). */
 export const planSettings = (kid: { langs?: readonly string[] | null; styles?: readonly string[] | null }): PlanSettings => {
-  const styles = (kid.styles ?? []).filter((s): s is TodoStyle => (TODO_STYLES as readonly string[]).includes(s));
+  const styles = TODO_STYLES.filter((s) => kid.styles?.includes(s));
   return { langs: kid.langs?.length ? [...kid.langs] : null, styles: styles.length ? styles : [...TODO_STYLES] };
 };
 

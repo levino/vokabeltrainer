@@ -146,9 +146,17 @@ export const updateVocabWithJobs = async (
   const v = data.patchedVocab(before, patch);
   const own = distractors?.to_foreign?.length ? distractors.to_foreign : undefined;
   const diff = { ...changes(before, v, ['foreign_text', 'native_text', 'example', 'notes']) } as Record<string, unknown>;
-  if (Object.keys(diff).length || own) {
+  if (diff.foreign_text || diff.native_text || own) {
+    // New spoken texts or options: through the queue (distractors, clips).
     await queueWordChange(db, before, v, own, ctx.actor?.userId ?? null);
     await wakeVocabQueue(ctx);
+  } else if (diff.example || diff.notes) {
+    // Only example or notes: at once (also into a waiting change of the word).
+    await db.batch(
+      ['vocab', 'vocab_queue'].map((table) =>
+        db.prepare(`UPDATE ${table} SET example = ?, notes = ? WHERE ${table === 'vocab' ? 'id' : 'vocab_id'} = ?`).bind(v.example, v.notes, v.id),
+      ),
+    );
   }
   if (patch.tags !== undefined && JSON.stringify(oldTags) !== JSON.stringify(patch.tags)) diff.tags = [oldTags, patch.tags];
   if (own) diff.distractors = own;

@@ -6,10 +6,10 @@ import { languageName } from './langs';
 /**
  * Multiple choice for new words ("Erst erkennen, dann erinnern").
  *
- * A new word is first met once ("Kennenlernen", directions.ts), then its
+ * A new word is first met once ("Kennenlernen", round-order.ts), then its
  * first questions are multiple choice: the prompt and four big buttons, one
- * of them right. Only after MC_TO_GRADUATE right MC answers (per word and
- * direction) is it asked as free recall (written on paper / spoken). Why:
+ * of them right. Only after MC_TO_GRADUATE right MC answers (per word) is it
+ * asked as free recall (written on paper / spoken). Why:
  *  - Recognition is easier than recall; graduated difficulty keeps the first
  *    retrievals successful instead of facing an empty sheet with a word one
  *    has seen once (errorless/graduated learning; Nation 2013 on receptive →
@@ -21,26 +21,23 @@ import { languageName } from './langs';
  *    graded "hard" for FSRS (short interval, recognition only), a wrong one
  *    "again".
  *
- * Distractors are made by Claude when words are added or changed (in the
- * same queue as the read-aloud clips, tts-queue.ts): 3–5 per word and
- * direction, plausible (same part of speech, similar spelling or sound, same
- * topic), never a correct synonym. Parents may also give them (MCP). While
- * the job is still queued (or retried after a failed Claude call, which the
- * queue logs and retries), other words of the same list are the options
- * (listDistractors) – ordinary MC, not a replacement for a failed call.
+ * Distractors are made by Claude when words are added or changed (the word
+ * worker, vocab-queue.ts – a word is only adopted with them): 3–5 per word in
+ * the foreign language, plausible (same part of speech, similar spelling or
+ * sound, same topic), never a correct synonym. Parents may also give them
+ * (MCP). A word without any (adopted where Claude is not set up) gets other
+ * words of the same list as options (listDistractors).
  */
 
-/** Right MC answers (per word and direction) before free recall. */
+/** Right MC answers (per word) before free recall. */
 export const MC_TO_GRADUATE = 2;
 /** Options shown: the answer and three distractors. */
 export const MC_OPTIONS = 4;
 export const MAX_DISTRACTORS = 5;
 
 export interface DistractorSet {
-  /** Wrong foreign words: options for native → foreign. */
+  /** Wrong foreign words: the options of a card (German → foreign). */
   toForeign: string[];
-  /** Wrong native words: options for foreign → native. */
-  toNative: string[];
 }
 
 export interface DistractorWord {
@@ -139,13 +136,11 @@ export type DistractorGenerator = (input: DistractorInput) => Promise<Distractor
 
 const Output = z.object({
   to_foreign: z.array(z.string()).describe('3–5 falsche Antworten in der Fremdsprache'),
-  to_native: z.array(z.string()).describe('3–5 falsche Antworten in der Muttersprache'),
 });
 
 const SYSTEM = `You write wrong answer options (distractors) for multiple-choice vocabulary cards for school children (8–14).
 For one vocabulary pair you get the foreign word and its native-language meaning. Write:
-- to_foreign: 3 to 5 wrong options in the FOREIGN language (the child sees the native word and picks the foreign one);
-- to_native: 3 to 5 wrong options in the NATIVE language (the child sees the foreign word and picks the meaning).
+- to_foreign: 3 to 5 wrong options in the FOREIGN language (the child sees the native word and picks the foreign one).
 Rules for every option:
 - Same language as the right answer, same part of speech and the same form (noun with article if the answer has one, same gender marking style, verb in the same form, phrase if the answer is a phrase).
 - Plausible for a learner: similar spelling or sound, a word from the same topic, or a typical confusion – but clearly WRONG.
@@ -187,5 +182,5 @@ export const claudeDistractors =
     if (res.stop_reason === 'refusal' || res.stop_reason === 'max_tokens') throw new Error(`distractors: ${res.stop_reason}`);
     const text = res.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('');
     const parsed = format.parse(text);
-    return { toForeign: cleanDistractors(parsed.to_foreign, input.foreign), toNative: cleanDistractors(parsed.to_native, input.native), model };
+    return { toForeign: cleanDistractors(parsed.to_foreign, input.foreign), model };
   };

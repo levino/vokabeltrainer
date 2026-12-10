@@ -378,7 +378,6 @@ export const kidSettings = async (db: D1Database, kidId: string) => {
 
 export const deleteKid = (db: D1Database, kid: Kid) => db.prepare('DELETE FROM students WHERE id = ?').bind(kid.id).run();
 
-/** The kid's practice direction choice (start page): mixed | to_foreign | to_native. */
 // ─────────────────────────────────── lists ──────────────────────────────────
 
 export { LANGUAGES, languageName } from './langs';
@@ -807,7 +806,7 @@ export const toCard = (r: CardRow, isNew: boolean): SessionCard => ({
 });
 
 /** The "Kennenlernen" card of a new word: the foreign word with its meaning. */
-const introCard = (r: CardRow): SessionCard => ({
+export const introCard = (r: CardRow): SessionCard => ({
   ...toCard(r, true),
   prompt: r.foreign_text,
   answer: r.native_text,
@@ -1623,8 +1622,7 @@ export const isExamHidden = async (db: D1Database, kidId: string, examId: string
 /** Which words: a whole list, or – combinable – the words with any of some
  * tags plus explicit words (id, foreign or native text), minus words with an
  * excluded tag; a range of positions (1 = first word as list_vocab shows it)
- * narrows the list first. Always asked Deutsch → Fremdsprache (`direction`
- * is ignored, kept for older callers). */
+ * narrows the list first. Always asked Deutsch → Fremdsprache. */
 export interface ExamSelection {
   list: string;
   from?: number;
@@ -1716,7 +1714,7 @@ const validDate = (date: string) => {
 /**
  * Enters a test: for one kid of the family (`kid`, classId null), or – with
  * `classId` (the caller checks membership) – for the class (every kid who
- * has the test's list assigned; `kid` then only picks the default direction).
+ * has the test's list assigned).
  */
 export const createExam = async (
   db: D1Database,
@@ -1879,12 +1877,12 @@ export const examWords = async (db: D1Database, examId: string) =>
   (
     await db
       .prepare(
-        `SELECT v.id, v.foreign_text, v.native_text, GROUP_CONCAT(ev.direction) AS directions
+        `SELECT v.id, v.foreign_text, v.native_text
          FROM exam_vocab ev JOIN vocab v ON v.id = ev.vocab_id JOIN lists l ON l.id = v.list_id
-         WHERE ev.exam_id = ? GROUP BY v.id ORDER BY l.created_at, v.position`,
+         WHERE ev.exam_id = ? ORDER BY l.created_at, v.position`,
       )
       .bind(examId)
-      .all<{ id: string; foreign_text: string; native_text: string; directions: string }>()
+      .all<{ id: string; foreign_text: string; native_text: string }>()
   ).results;
 
 

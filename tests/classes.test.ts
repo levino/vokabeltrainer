@@ -4,7 +4,8 @@ import * as data from '../src/lib/db';
 import * as inv from '../src/lib/invites';
 import { handleMcp } from '../src/lib/mcp/handler';
 import { DAY } from '../src/lib/srs';
-import { freshDb } from './helpers';
+import { updateVocabWithJobs } from '../src/lib/manage';
+import { answer, freshDb } from './helpers';
 
 let db: D1Database;
 let dispose: () => Promise<void>;
@@ -62,10 +63,11 @@ describe('class lists: ownership and visibility', () => {
     await data.assertCanModifyList(db, b.family.id, byB);
     await data.assertCanModifyList(db, a.family.id, byB);
     await data.assertCanModifyList(db, third.family.id, byB);
-    expect((await data.updateVocab(db, third.family.id, added[0].id, { native: 'die Katze (f)' })).native_text).toBe('die Katze (f)');
+    expect((await updateVocabWithJobs({ db, family: third.family }, added[0].id, { native: 'die Katze (f)' })).native_text).toBe('die Katze (f)');
+    expect((await data.listVocab(db, byB.id))[0].native_text).toBe('die Katze (f)');
     // an outsider may not (not even see it)
     await expect(data.assertCanModifyList(db, outsider.family.id, byB)).rejects.toThrow(/nicht \(mehr\)/);
-    await expect(data.updateVocab(db, outsider.family.id, added[0].id, { native: 'falsch' })).rejects.toThrow(data.UserError);
+    await expect(updateVocabWithJobs({ db, family: outsider.family }, added[0].id, { native: 'falsch' })).rejects.toThrow(data.UserError);
     // a family that left the class loses the right
     await cls.leaveClass(db, third.family.id, await cls.findClass(db, third.family.id, c.id));
     await expect(data.assertCanModifyList(db, third.family.id, byB)).rejects.toThrow(/nicht \(mehr\)/);
@@ -78,9 +80,9 @@ describe('class lists: ownership and visibility', () => {
     const { added } = await data.addVocab(db, list, [{ foreign: 'cat', native: 'Katze' }]);
     const kidA = await data.createKid(db, a.family.id, { name: 'Mia' });
     const kidB = await data.createKid(db, b.family.id, { name: 'Ben' });
-    await data.assignList(db, kidA, list, 'to_native');
-    await data.assignList(db, kidB, await data.findList(db, b.family.id, list.id), 'to_native');
-    await data.recordReview(db, kidB, { vocabId: added[0].id, direction: 'to_foreign', grade: 'good', mode: 'learn' });
+    await data.assignList(db, kidA, list);
+    await data.assignList(db, kidB, await data.findList(db, b.family.id, list.id));
+    await answer(db, kidB, { vocabId: added[0].id, grade: 'good' });
 
     expect((await data.kidProgress(db, kidB)).lists[0]).toMatchObject({ seen: 1 });
     expect((await data.kidProgress(db, kidA)).lists[0]).toMatchObject({ seen: 0 });
@@ -93,8 +95,8 @@ describe('class lists: ownership and visibility', () => {
     const list = await data.createList(db, a.family.id, { name: 'Englisch – 5a', foreign_lang: 'en' });
     const { added } = await data.addVocab(db, list, [{ foreign: 'tree', native: 'Baum' }]);
     const kid = await data.createKid(db, a.family.id, { name: 'Ida' });
-    await data.assignList(db, kid, list, 'to_native');
-    await data.recordReview(db, kid, { vocabId: added[0].id, direction: 'to_foreign', grade: 'good', mode: 'learn' });
+    await data.assignList(db, kid, list);
+    await answer(db, kid, { vocabId: added[0].id, grade: 'good' });
 
     await expect(cls.shareList(db, b.family.id, list, await cls.findClass(db, b.family.id, c.id))).rejects.toThrow(data.UserError);
     await cls.shareList(db, a.family.id, list, c);
@@ -148,14 +150,14 @@ describe('class lists: ownership and visibility', () => {
     const own = await data.createList(db, a.family.id, { name: 'Privat', foreign_lang: 'en' });
     await data.addVocab(db, own, [{ foreign: 'tree', native: 'Baum' }, { foreign: 'house', native: 'Haus' }, { foreign: 'car', native: 'Auto' }]);
     const mia = await data.createKid(db, a.family.id, { name: 'Mia' });
-    await data.assignList(db, mia, own, 'both'); // enough English words for multiple choice
+    await data.assignList(db, mia, own); // enough English words for multiple choice
     const [ben, eva] = [await data.createKid(db, b.family.id, { name: 'Ben' }), await data.createKid(db, b.family.id, { name: 'Eva' })];
     await cls.addKidToClass(db, mia, c, { assignLists: true });
     await cls.addKidToClass(db, ben, await cls.findClass(db, b.family.id, c.id), { assignLists: true });
 
     await expect(data.createExam(db, a.family.id, null, { name: 'Falsch', date: '2026-12-11', classId: c.id, list: own.id })).rejects.toThrow(/Klassenliste/);
     const { exam } = await data.createExam(db, a.family.id, null, { name: 'Unit 4 Test', date: '2026-12-11', classId: c.id, list: list.id }, Date.UTC(2026, 11, 6, 9));
-    expect(exam).toMatchObject({ class_id: c.id, kid_id: null });
+    expect(exam).toMatchObject({ class_id: c.id, student_id: null });
     // Its test words come into the kids' multiple-choice rounds (the kids it concerns).
     const planExams = async (kid: data.Kid) =>
       (await data.kidExamIntros(db, kid, Date.UTC(2026, 11, 6, 9, 30))).flatMap((l) => l.exams.map((e) => e.id));
@@ -167,8 +169,8 @@ describe('class lists: ownership and visibility', () => {
     expect(await names(mia)).toEqual(['Unit 4 Test']);
     expect(await names(ben)).toEqual(['Unit 4 Test']);
     expect(await names(eva)).toEqual([]); // does not have the list assigned
-    // A class test concerns only kids who have its list assigned (also without class_kids).
-    await data.assignList(db, eva, await data.findList(db, b.family.id, list.id), 'both');
+    // A class test concerns only kids who have its list assigned (also without class_students).
+    await data.assignList(db, eva, await data.findList(db, b.family.id, list.id));
     expect(await names(eva)).toEqual(['Unit 4 Test']);
     await data.unassignList(db, eva, await data.findList(db, b.family.id, list.id));
     expect(await names(eva)).toEqual([]);
@@ -183,7 +185,7 @@ describe('class lists: ownership and visibility', () => {
     expect(await names(ben)).toEqual(['Unit 4 Test']);
 
     // Results stay per kid.
-    await data.recordReview(db, ben, { vocabId: added[0].id, direction: 'to_foreign', grade: 'good', mode: 'learn' }, t);
+    await answer(db, ben, { vocabId: added[0].id, grade: 'good' }, t);
     const [benExam] = await data.kidExams(db, ben, { t });
     const [miaExam] = await data.kidExams(db, mia, { t });
     expect(benExam.readiness.unseen).toBe(1);

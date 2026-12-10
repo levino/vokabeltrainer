@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type CardRow, toCard } from '../src/lib/db';
+import { type CardRow, introCard, toCard } from '../src/lib/db';
 import { speakableText, ssml } from '../src/lib/speech';
 import { ttsText } from '../src/lib/tts-text';
 import { voiceFor } from '../src/lib/voices';
@@ -66,12 +66,12 @@ describe('language → voice', () => {
 
   const row: CardRow = {
     vocab_id: 'v', list_id: 'l', list_name: 'L', foreign_text: 'to run', native_text: 'laufen', example: null, notes: null,
-    foreign_lang: 'en', native_lang: 'de', list_direction: 'to_foreign', position: 0, list_created: 0,
+    foreign_lang: 'en', native_lang: 'de', position: 0, list_created: 0,
   };
-  it('German side is read in German, foreign side in the foreign language (both directions)', () => {
-    const f = toCard(row, 'to_foreign', false);
+  it('German side is read in German, foreign side in the foreign language (question and introduction)', () => {
+    const f = toCard(row, false);
     expect([f.prompt, f.promptLang, f.answer, f.answerLang]).toEqual(['laufen', 'de', 'to run', 'en']);
-    const n = toCard(row, 'to_native', true);
-    expect([n.prompt, n.promptLang, n.answer, n.answerLang]).toEqual(['to run', 'en', 'laufen', 'de']);
+    const n = introCard(row);
+    expect([n.prompt, n.promptLang, n.answer, n.answerLang, n.intro]).toEqual(['to run', 'en', 'laufen', 'de', true]);
   });
 });

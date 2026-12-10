@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as data from '../src/lib/db';
 import { DAY } from '../src/lib/srs';
 import { claudeTranscriber, stubTranscriber, TranscribeError, type Transcriber } from '../src/lib/transcribe';
-import { freshDb } from './helpers';
+import { answer, freshDb } from './helpers';
 
 let db: D1Database;
 let dispose: () => Promise<void>;
@@ -10,20 +10,20 @@ beforeAll(async () => ({ db, dispose } = await freshDb()));
 afterAll(() => dispose());
 
 let n = 0;
-const setup = async (words: [string, string][], direction: data.ListDirection = 'to_foreign') => {
+const setup = async (words: [string, string][]) => {
   const user = await data.upsertUserFromOidc(db, { sub: `t${++n}`, name: 'Test Eltern' });
   const family = (await data.familyOf(db, user.id))!;
   const kid = await data.createKid(db, family.id, { name: `Kid${n}` });
   const list = await data.createList(db, family.id, { name: 'Unit', foreign_lang: 'en' });
   const { added } = await data.addVocab(db, list, words.map(([foreign, native]) => ({ foreign, native })));
-  await data.assignList(db, kid, list, direction);
+  await data.assignList(db, kid, list);
   return { family, kid, list, added };
 };
 const WORDS: [string, string][] = Array.from({ length: 12 }, (_, i) => [`word${i}`, `Wort${i}`]);
 const T = Date.UTC(2026, 5, 1, 12);
 /** Makes words "known" (a free-recall answer). */
 const know = async (kid: data.Kid, ids: string[], t = T - 2 * DAY) => {
-  for (const id of ids) await data.recordReview(db, kid, { vocabId: id, direction: 'to_foreign', grade: 'good', mode: 'learn', style: 'oral' }, t);
+  for (const id of ids) await answer(db, kid, { vocabId: id, grade: 'good' }, t);
 };
 const read = (test: data.Test, texts: (string | null)[]): data.ReadAnswer[] =>
   test.items.map((it, i) => ({ number: it.n, text: texts[i] ?? '', legible: texts[i] != null }));
@@ -39,7 +39,7 @@ describe('creating a test', () => {
     const test = await data.createTest(db, kid, { lang: 'en' }, T);
     expect(test.items).toHaveLength(10);
     expect(test.items.map((it) => it.n)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    expect(test.items.every((it) => it.direction === 'to_foreign' && it.prompt.startsWith('Wort') && it.lang === 'en')).toBe(true);
+    expect(test.items.every((it) => it.prompt.startsWith('Wort') && it.lang === 'en')).toBe(true);
     // The never practised word is not in it.
     expect(test.items.some((it) => it.vocab_id === added[11].id)).toBe(false);
     // Fewer only when the language has fewer words.
@@ -61,12 +61,12 @@ describe('creating a test', () => {
 describe('grading a test', () => {
   it('richtig / fast richtig / falsch, with the correction and the reason', () => {
     const items: data.TestItem[] = [
-      { n: 1, vocab_id: 'a', direction: 'to_foreign', prompt: 'das Haus', expected: 'la maison', lang: 'fr' },
-      { n: 2, vocab_id: 'b', direction: 'to_foreign', prompt: 'das Haus', expected: 'la maison', lang: 'fr' },
-      { n: 3, vocab_id: 'c', direction: 'to_foreign', prompt: 'das Haus', expected: 'the house', lang: 'en' },
-      { n: 4, vocab_id: 'd', direction: 'to_foreign', prompt: 'das Haus', expected: 'the house', lang: 'en' },
-      { n: 5, vocab_id: 'e', direction: 'to_foreign', prompt: 'die Schule', expected: "l'école", lang: 'fr' },
-      { n: 6, vocab_id: 'f', direction: 'to_foreign', prompt: 'gehen', expected: 'to go', lang: 'en' },
+      { n: 1, vocab_id: 'a', prompt: 'das Haus', expected: 'la maison', lang: 'fr' },
+      { n: 2, vocab_id: 'b', prompt: 'das Haus', expected: 'la maison', lang: 'fr' },
+      { n: 3, vocab_id: 'c', prompt: 'das Haus', expected: 'the house', lang: 'en' },
+      { n: 4, vocab_id: 'd', prompt: 'das Haus', expected: 'the house', lang: 'en' },
+      { n: 5, vocab_id: 'e', prompt: 'die Schule', expected: "l'école", lang: 'fr' },
+      { n: 6, vocab_id: 'f', prompt: 'gehen', expected: 'to go', lang: 'en' },
     ];
     const r = data.gradeAnswers(items, [
       { number: 1, text: 'la maison', legible: true },
@@ -86,20 +86,25 @@ describe('grading a test', () => {
     await know(kid, added.map((v) => v.id));
     const created = await data.createTest(db, kid, { lang: 'en' }, T);
     // Not without a photo.
-    await expect(data.finishTest(db, kid, created, {}, T + 1000)).rejects.toThrow(/Foto/);
+    await expect(data.finishTest(db, kid, created, T + 1000)).rejects.toThrow(/Foto/);
     const texts = created.items.map((it, i) => (i < 6 ? it.expected : i < 8 ? `${it.expected}x` : null));
     await data.saveTestReading(db, created, data.gradeAnswers(created.items, read(created, texts)));
     const test = await data.getTest(db, family.id, created.id);
-    // A grade sent by the client is ignored.
-    const r = await data.finishTest(db, kid, test, { grades: test.items.map(() => 'good' as const) }, T + 1000);
+    // Only the grades of the app count (nothing the client sends).
+    const r = await data.finishTest(db, kid, test, T + 1000);
     expect(r).toMatchObject({ score: 8, total: 10, alreadyFinished: false, counted: true });
     expect(r.wrong).toEqual(test.items.slice(8).map((it) => it.vocab_id));
-    const reviews = (await db.prepare("SELECT grade, style FROM reviews WHERE kid_id = ? AND mode = 'test' ORDER BY id").bind(kid.id).all<{ grade: string; style: string }>()).results;
-    expect(reviews.map((x) => x.grade)).toEqual(['good', 'good', 'good', 'good', 'good', 'good', 'hard', 'hard', 'again', 'again']);
-    expect(reviews.every((x) => x.style === 'photo')).toBe(true);
+    const answers = (
+      await db
+        .prepare("SELECT a.result, a.format FROM answers a JOIN session_words w ON w.session_id = a.session_id AND w.vocab_id = a.vocab_id WHERE a.session_id = ? ORDER BY w.position")
+        .bind(test.id)
+        .all<{ result: string; format: string }>()
+    ).results;
+    expect(answers.map((x) => x.result)).toEqual(['correct', 'correct', 'correct', 'correct', 'correct', 'correct', 'almost', 'almost', 'wrong', 'wrong']);
+    expect(answers.every((x) => x.format === 'handwritten')).toBe(true);
     expect((await data.kidTodos(db, kid, T + 2000)).items.find((i) => i.key === 'en:written')?.done).toBe(true);
     // Twice is harmless.
-    expect(await data.finishTest(db, kid, await data.getTest(db, family.id, test.id), {}, T + 3000)).toMatchObject({ alreadyFinished: true });
+    expect(await data.finishTest(db, kid, await data.getTest(db, family.id, test.id), T + 3000)).toMatchObject({ alreadyFinished: true });
     // The practice round of the wrong words: multiple choice, practice only.
     const { words } = await data.testWrongWords(db, kid, test.id);
     const pkg = await data.buildPackage(db, kid, { mode: 'mc', words, lang: 'en' }, T + 4000);
@@ -112,7 +117,7 @@ describe('grading a test', () => {
     await know(kid, added.map((v) => v.id));
     const created = await data.createTest(db, kid, { lang: 'en' }, T);
     await data.saveTestReading(db, created, data.gradeAnswers(created.items, read(created, created.items.map((it, i) => (i < 4 ? it.expected : null)))));
-    const r = await data.finishTest(db, kid, await data.getTest(db, family.id, created.id), {}, T + 1000);
+    const r = await data.finishTest(db, kid, await data.getTest(db, family.id, created.id), T + 1000);
     expect(r).toMatchObject({ score: 4, counted: false });
     expect((await data.kidTodos(db, kid, T + 2000)).items.find((i) => i.key === 'en:written')?.done).toBe(false);
   });

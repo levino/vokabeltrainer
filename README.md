@@ -44,8 +44,11 @@ Kartenstände mit Wiederholungen von vor Multiple Choice), gelten als **bekannt*
 **✏️ Schriftlicher Test** (Standard, siehe unten): 10 bekannte Wörter auf einem Bildschirm, auf Papier
 schreiben, **ein Foto**, die App bewertet.
 
-Jede Antwort speichert, **wie** sie gegeben wurde (`reviews.style`: `mc`, `oral`, `photo`; `written`
-nur bei älteren, selbst bewerteten Antworten).
+Jede Antwort ist eine Zeile in `answers` (die Quelle der Wahrheit) und speichert, **wie** sie gegeben
+wurde (`format`: `mc`, `typed`, `oral`, `handwritten`; `written` nur bei älteren, selbst bewerteten
+Antworten) und in welcher Sitzung (`sessions.kind`: Tagesaufgabe, freie Runde, Übung, Test …). Der
+Lernstand jedes Worts (FSRS, Stufen) wird aus den Antworten nachgespielt (`loadCardStates` in
+`src/lib/answers.ts`), nicht gespeichert.
 
 **Eine Runde ist begrenzt durch Aufwand, nicht durch Erfolg:** feste Aufgaben (Standard 10, wählbar
 10 / 15 / 20) und höchstens etwa 6 Minuten **sichtbare** Zeit (ist die Seite verdeckt, läuft die Uhr
@@ -58,7 +61,7 @@ höchstens 2 Stunden lang; `roundFinishedAt` in `src/lib/gamification/store.ts`)
 
 **Punkte** gibt es nur für Antworten, die die App geprüft hat (MC, Spracherkennung, Foto):
 richtig 10, fast richtig 5, falsch 2. Ältere selbst bewertete Antworten (`style = 'written'`) bringen
-unabhängig von der Bewertung 2 Punkte (Trigger `reviews_points`, `migrations/0021_day_snapshots.sql`).
+unabhängig von der Bewertung 2 Punkte (Trigger auf `answers`, `migrations/0028_db_umbau.sql`).
 
 ## Bewertung: richtig, fast richtig, falsch
 
@@ -95,10 +98,11 @@ bekannte Wörter für Test/mündlich, wird mit zuletzt geübten, dann mit neuen 
 geübten (als Übung), dann mit weiteren neuen. Weniger nur, wenn die Sprache insgesamt weniger Wörter hat – das Tageslimit für neue Wörter macht eine Runde nie kürzer.
 Es gibt kein „fertig für heute“. Nichts türmt sich auf: nach einem ausgelassenen Tag stehen einfach wieder die heutigen
 Aufgaben da. Am **Testtag** einer Sprache sind ihre Aufgaben freiwillig. Abgehakt wird eine Aufgabe,
-sobald heute eine zählende Runde in dieser Sprache und Art fertig wurde (`POST /api/rounds`, Tabelle
-`rounds`; der Test bucht sich selbst beim „Fertig“).
+sobald heute eine zählende Runde in dieser Sprache und Art fertig wurde (`POST /api/rounds` beendet die
+Sitzung in `sessions`; der Test bucht sich selbst beim „Fertig“). „Erledigt“ wird aus den beendeten
+Sitzungen abgeleitet, nicht gespeichert.
 
-**Runden entstehen erst beim Antippen** (Tabelle `task_rounds`, Migration `0023`): Erst dann werden die
+**Runden entstehen erst beim Antippen** (Tabellen `sessions` + `session_words`): Erst dann werden die
 Wörter gewählt und die Runde mit ihren Karten (Inhalte kopiert) gespeichert. Jede Antwort zählt sofort
 einzeln (wie bisher) und schickt den Stand der Runde mit (`saveRoundProgress`); die Aufgabe zeigt dann
 „angefangen · 3 von 10“ und „Weiter ▶“, und ein Neuladen oder späteres Antippen **am selben Tag** macht
@@ -133,21 +137,20 @@ MC-Antworten auf schon bekannte Wörter und „Zum Schluss nochmal“ sind Übun
 
 **Englisch und Französisch sind getrennte Welten:** alles wird je Sprache berechnet.
 
-**Tagesbilanz** (`src/lib/day-record.ts`, Tabelle `day_records`, Migration `0023`): Für jedes Kind und
-jeden deutschen Kalendertag steht fest, was **Pflicht** war (`required`, Schlüssel wie `en:written`) und
-was **erledigt** wurde (`done`). Während des Tages wird der Eintrag bei jeder Berechnung von „Heute zu
+**Tagesbilanz** (`src/lib/day-record.ts`, Tabelle `day_tasks`): Für jedes Kind und jeden deutschen
+Kalendertag steht fest, was **Pflicht** war (eine Zeile je Aufgabe, z. B. Sprache `en` + Art `written`);
+was **erledigt** wurde, ergibt sich aus den beendeten Sitzungen des Tages. Während des Tages wird der Eintrag bei jeder Berechnung von „Heute zu
 tun“ nachgeführt (neue Aufgaben kommen dazu, offene Aufgaben einer gelöschten/pausierten Liste fallen
 weg, erledigte bleiben) und jede fertige Runde eingetragen. **Nachts um 03:00 deutscher Zeit**
 (Cron `0 1 * * *` und `0 2 * * *` UTC, es arbeitet nur der Lauf, der in Deutschland 3 Uhr ist;
 `closeDays` in `src/lib/db.ts`) wird der Vortag abgeschlossen: Hat das Kind die App nicht geöffnet,
 bekommt der Tag die Aufgaben, die er gehabt hätte; danach ändert sich der Eintrag nie mehr. Dabei werden
 nicht beendete Runden des Vortags gelöscht. **Woche, Serie und Eltern-Ampel lesen für vergangene Tage nur
-diese Einträge, für heute den Live-Stand.** Die alten Tagespläne (`daily_plans`, Migrationen `0016`/`0021`)
-wurden übernommen und werden nicht mehr gelesen. Alle Tagesgrenzen sind deutsche Kalendertage
+diese Einträge, für heute den Live-Stand.** Alle Tagesgrenzen sind deutsche Kalendertage
 (`berlinDate`), auch in `kidProgress`, Statistik und Lernplan.
 
-**Einstellungen je Kind** (nur per MCP `update_kid`, kein UI; Spalten `kids.plan_langs`,
-`kids.plan_styles`, Migration `0023`): `languages` (welche Sprachen auf „Heute zu tun“ stehen; Standard:
+**Einstellungen je Kind** (nur per MCP `update_kid`, kein UI; Tabellen `student_languages`,
+`student_task_types`): `languages` (welche Sprachen auf „Heute zu tun“ stehen; Standard:
 alle Sprachen der aktiven Listen), `task_types` (`mc`, `written`, `oral`; Standard: alle),
 `daily_new_limit` (neue Wörter pro Tag und Sprache, Standard 10; Testwörter werden trotzdem eingeführt) und
 `session_size` (Aufgaben pro Runde, Standard 10). `list_kids`/`kid_progress` zeigen sie an.
@@ -262,8 +265,7 @@ Auf der Kinder-Startseite steht nur die Serie („🔥 3 Tage in Folge“). Alle
   Wörter, Erste Runde, 50/100/500 sicher, 3/7/30 Tage am Stück, Tagesziel, Zielsicher, Wochenziel, 4 Wochen in Folge,
   Perfekte Runde, Erster/Perfekter Test, Frühaufsteher, Nachteule, Mehrsprachig, Beide Modi,
   Aussprache-Profi, Comeback, Fleißbiene, Testheld (versteckt bis Klassenarbeiten angebunden sind).
-  „Beide Modi“/„Aussprache-Profi“ erkennen Antwortarten am Namen in `reviews.mode` (oder einer Spalte wie
-  `input`), z. B. `oral`/`spoken` bzw. `pronunciation`.
+  „Beide Modi“/„Aussprache-Profi“ erkennen Antwortarten am Antwortformat (`answers.format`) und der Sitzungsart (`sessions.kind`), z. B. `oral`/`spoken` bzw. `pronunciation`.
 - Nach jeder Runde meldet das Tablet `POST /api/rounds` (nachdem alle Antworten übertragen sind), nach
   einem Test liefert `/api/tests/<id>/finish` dasselbe mit; das Tablet zeigt davon nur neue Abzeichen
   als Überraschung mit CSS-Konfetti (ohne Animation bei `prefers-reduced-motion`). Eltern sehen Level, Punkte,
@@ -309,8 +311,7 @@ Kinder sehen statt Zahlen vier **Stufen** (`dayLevel` in `src/lib/srs/days.ts`),
 **deutschen Kalendertagen**, nicht in einzelnen Antworten: *Noch nicht dran* (nie gefragt), *Wird
 geübt* (zuletzt falsch oder nur am Kennenlern-Tag richtig), *Fast sicher* (zuletzt richtig, an einem
 späteren Tag richtig), *Sitzt* (zuletzt richtig, an mindestens zwei späteren Tagen richtig). Eine
-richtige Multiple-Choice-Antwort zählt dafür nicht. Gespeichert in `card_state.good_days` /
-`last_good_day` (Migration `0018`). Dieselben Stufen zeigen Kind, Eltern-Seite, Test-Ampel und
+richtige Multiple-Choice-Antwort zählt dafür nicht. Berechnet aus den Antworten (`replayCards`). Dieselben Stufen zeigen Kind, Eltern-Seite, Test-Ampel und
 `kid_progress`. Pro Kind gibt es ein Limit für neue Wörter pro Tag und Karten pro Runde.
 ## Multiple Choice und Ablenker 🔘
 
@@ -638,7 +639,10 @@ Lernseite auf iPhone SE (375 × 667), iPhone 14 und iPad: kein Scrollen der Seit
 
 **Migrationen:** `0001`, `0002` (in Produktion angewandt), `0005_gamification` (Punkte, `rounds`),
 `0006_exams` (Tests, Tags, nur noch FSRS, `rounds` um Sprache/Art erweitert, `reviews.style`,
-`kids.practice_direction`), `0007_classes`, `0008_class_exams`, …, `0014_round_size` (Rundengröße 20 und mehr → 10). `0003`/`0004` gibt es nicht (frühere
+`kids.practice_direction`), `0007_classes`, `0008_class_exams`, …, `0014_round_size` (Rundengröße 20 und mehr → 10), …,
+`0028_db_umbau` (neues Datenmodell: `students`, `answers`, `sessions`/`session_words`, `day_tasks`,
+`audit_changes`, `audio_clips`; keine JSON-Spalten, kein gespeicherter Lernstand, keine Richtung mehr),
+`0029_vocab_queue` (Warteschlange für neue und geänderte Wörter). `0003`/`0004` gibt es nicht (frühere
 Zweige).
 
 ## App-Gefühl

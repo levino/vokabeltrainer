@@ -6,7 +6,7 @@ import { type ClipRef, clipUrl, isDistractorRef, voiceFor } from './voices';
  * card text as stored in D1 (vocab.foreign_text / native_text, or
  * distractors.text for a multiple-choice option) normalised for the list's
  * language with ttsText (tts-text.ts). Used alike by the clip route
- * GET /api/audio/…, the TTS queue and the page that makes the clip URLs; the
+ * GET /api/audio/…, the word worker (vocab-queue.ts) and the page that makes the clip URLs; the
  * text never comes from the URL. '' = nothing to read (no clip, no speaker
  * button, no error). */
 

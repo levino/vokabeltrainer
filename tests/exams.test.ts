@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as data from '../src/lib/db';
 import * as g from '../src/lib/gamification';
 import { DAY } from '../src/lib/srs';
-import { freshDb, statements } from './helpers';
+import { loadCardStates } from '../src/lib/answers';
+import { answer as answerAs, freshDb, statements } from './helpers';
 
 let db: D1Database;
 let dispose: () => Promise<void>;
@@ -15,7 +16,7 @@ afterAll(() => dispose());
 const T = Date.UTC(2026, 11, 6, 16);
 
 let n = 0;
-const setup = async (opts: { words?: number; direction?: data.ListDirection; daily?: number; size?: number; lang?: string } = {}) => {
+const setup = async (opts: { words?: number; daily?: number; size?: number; lang?: string } = {}) => {
   const user = await data.upsertUserFromOidc(db, { sub: `ex${++n}`, name: 'Test Eltern' });
   const family = (await data.familyOf(db, user.id))!;
   const kid = await data.createKid(db, family.id, { name: `Kid${n}`, daily_new_limit: opts.daily ?? 10, session_size: opts.size ?? 20 });
@@ -25,13 +26,13 @@ const setup = async (opts: { words?: number; direction?: data.ListDirection; dai
     list,
     Array.from({ length: opts.words ?? 6 }, (_, i) => ({ foreign: `word${i + 1}`, native: `Wort${i + 1}`, tags: [`Seite ${i < 3 ? 5 : 6}`] })),
   );
-  await data.assignList(db, kid, list, opts.direction ?? 'to_native');
+  await data.assignList(db, kid, list);
   return { family, kid, list, added };
 };
-const answer = (kid: data.Kid, vocabId: string, grade: 'again' | 'good', t: number, mode: data.ReviewMode = 'learn', direction: data.Direction = 'to_foreign') =>
-  data.recordReview(db, kid, { vocabId, direction, grade, mode, style: 'oral' }, t);
-const states = async (kidId: string) =>
-  (await db.prepare('SELECT vocab_id, direction, algorithm, due_at FROM card_state WHERE kid_id = ?').bind(kidId).all<{ vocab_id: string; direction: string; algorithm: string; due_at: number }>()).results;
+const answer = (kid: data.Kid, vocabId: string, grade: 'again' | 'good', t: number, mode: 'learn' | 'practice' = 'learn') =>
+  answerAs(db, kid, { vocabId, grade, practice: mode === 'practice' }, t);
+/** The card states, replayed from the answers. */
+const states = async (kidId: string) => [...(await loadCardStates(db, kidId)).values()];
 
 describe('packages', () => {
   it('every graded answer moves the card, also when it was not due (one rule)', async () => {
@@ -39,8 +40,9 @@ describe('packages', () => {
     await answer(kid, added[0].id, 'good', T);
     await answer(kid, added[1].id, 'good', T);
     // The day a word is met is a learning step: due tomorrow, FSRS not started yet.
-    const met = await db.prepare('SELECT state, due_at FROM card_state WHERE kid_id = ? ORDER BY vocab_id').bind(kid.id).all<{ state: string; due_at: number }>();
-    expect(met.results.every((r) => JSON.parse(r.state).reps === 0 && r.due_at === Date.UTC(2026, 11, 7, 3))).toBe(true);
+    const met = await states(kid.id);
+    expect(met).toHaveLength(2);
+    expect(met.every((r) => JSON.parse(r.state).reps === 0 && r.due_at === Date.UTC(2026, 11, 7, 3))).toBe(true);
     // Tomorrow: the first FSRS review.
     await answer(kid, added[0].id, 'good', T + DAY);
     await answer(kid, added[1].id, 'good', T + DAY);
@@ -49,21 +51,17 @@ describe('packages', () => {
     const pkg = await data.buildPackage(db, kid, { mode: 'oral', size: 10 }, T + 2 * DAY);
     expect(pkg.cards.map((c) => c.vocabId).sort()).toEqual([added[0].id, added[1].id].sort());
     await answer(kid, added[0].id, 'again', T + 2 * DAY);
-    await answer(kid, added[1].id, 'good', T + 2 * DAY, 'extra'); // older clients still send "extra"
+    await answer(kid, added[1].id, 'good', T + 2 * DAY);
     const after = await states(kid.id);
     const due = (rows: typeof before, id: string) => rows.find((r) => r.vocab_id === id)!.due_at;
     expect(due(after, added[0].id)).toBe(Date.UTC(2026, 11, 9, 3));
     expect(due(after, added[1].id)).toBeGreaterThanOrEqual(due(before, added[1].id));
-    const rows = await db
-      .prepare('SELECT vocab_id, reps, last_grade, last_reviewed_at, last_seen_at, good_days FROM card_state WHERE kid_id = ?')
-      .bind(kid.id)
-      .all<{ vocab_id: string; reps: number; last_grade: string; last_reviewed_at: number; last_seen_at: number; good_days: number }>();
-    const row = (id: string) => rows.results.find((r) => r.vocab_id === id)!;
+    const row = (id: string) => after.find((r) => r.vocab_id === id)!;
     expect(row(added[0].id)).toMatchObject({ reps: 3, last_grade: 'again', last_reviewed_at: T + 2 * DAY, last_seen_at: T + 2 * DAY, good_days: 1 });
     expect(row(added[1].id)).toMatchObject({ reps: 3, last_grade: 'good', last_seen_at: T + 2 * DAY, good_days: 2 });
-    // An in-round repeat only updates when the word was last seen.
+    // Practice only updates when the word was last seen.
     await answer(kid, added[0].id, 'good', T + 2 * DAY + 5000, 'practice');
-    const rep = await db.prepare('SELECT last_grade, last_seen_at, reps FROM card_state WHERE kid_id = ? AND vocab_id = ?').bind(kid.id, added[0].id).first();
+    const rep = (await states(kid.id)).find((r) => r.vocab_id === added[0].id);
     expect(rep).toMatchObject({ last_grade: 'again', last_seen_at: T + 2 * DAY + 5000, reps: 3 });
   });
 
@@ -71,7 +69,7 @@ describe('packages', () => {
     const { kid, family } = await setup({ words: 6 });
     const fr = await data.createList(db, family.id, { name: `Franz${n}`, foreign_lang: 'fr' });
     await data.addVocab(db, fr, ['chat', 'chien', 'maison', 'école'].map((w) => ({ foreign: `le ${w}`, native: `das ${w}` })));
-    await data.assignList(db, kid, fr, 'both');
+    await data.assignList(db, kid, fr);
     const asked = (p: { cards: data.SessionCard[] }) => p.cards.filter((c) => !c.intro).map((c) => c.prompt).sort();
     expect(asked(await data.buildPackage(db, kid, { mode: 'mc', lang: 'fr', size: 10 }, T))).toEqual(['das chat', 'das chien', 'das maison', 'das école'].sort());
     // A tag: options also from the other words of the language.
@@ -92,13 +90,13 @@ describe('tags', () => {
     ]);
     expect((await data.listTaggedVocab(db, list.id, ['SEITE 6'])).map((w) => w.foreign_text)).toEqual(['word4']);
     await expect(data.tagVocab(db, list, { words: ['nope'], add: ['x'] })).rejects.toThrow('„nope“');
-    await data.updateVocab(db, list.family_id, added[0].id, { tags: ['Unit 1 · 8'] });
+    await data.setVocabTags(db, added[0].id, ['Unit 1 · 8']);
     expect((await data.listTaggedVocab(db, list.id))[0].tags).toEqual(['Unit 1 · 8']);
   });
 });
 
 describe('exams', () => {
-  it('selects words by tags, extra words, exclusions, ranges and direction', async () => {
+  it('selects words by tags, extra words, exclusions and ranges', async () => {
     const { family, kid, list } = await setup({ words: 6 });
     const pick = async (sel: Partial<data.ExamSelection>) =>
       (await data.createExam(db, family.id, kid, { name: 'T', date: '2026-12-11', list: list.name, ...sel }, T)).vocab.map((v) => v.foreign_text);
@@ -107,13 +105,6 @@ describe('exams', () => {
     expect(await pick({ tags: ['seite 5'], words: ['Wort5'] })).toEqual(['word1', 'word2', 'word3', 'word5']);
     expect(await pick({ excludeTags: ['Seite 5'] })).toEqual(['word4', 'word5', 'word6']);
     expect(await pick({ from: 2, to: 4 })).toEqual(['word2', 'word3', 'word4']);
-    // Always German → foreign (an old direction parameter is ignored).
-    const r = await data.createExam(db, family.id, kid, { name: 'Rück', date: '2026-12-11', list: list.id, words: ['word1'], direction: 'to_native' }, T);
-    expect(r.direction).toBe('to_foreign');
-    const rows = await db.prepare('SELECT direction FROM exam_vocab WHERE exam_id = ?').bind(r.exam.id).all<{ direction: string }>();
-    expect(rows.results).toEqual([{ direction: 'to_foreign' }]);
-    // Without a direction a test asks German → foreign.
-    expect((await data.createExam(db, family.id, kid, { name: 'Std', date: '2026-12-11', list: list.id, words: ['word2'] }, T)).direction).toBe('to_foreign');
     await expect(pick({ tags: ['Seite 9'] })).rejects.toThrow('Tag „seite 9“');
     await expect(pick({ from: 3, to: 9 })).rejects.toThrow('Bereich 3–9');
     await expect(data.createExam(db, family.id, kid, { name: 'X', date: '11.12.2026', list: list.name }, T)).rejects.toThrow('kein Datum');
@@ -125,7 +116,7 @@ describe('exams', () => {
     await answer(kid, added[0].id, 'good', T);
     await answer(kid, added[1].id, 'again', T);
     await answer(kid, added[2].id, 'again', T);
-    await answer(kid, added[2].id, 'good', T + 1000, 'practice'); // in-round repeat: does not count
+    await answer(kid, added[2].id, 'good', T + 1000, 'practice'); // practice: does not count
     const [info] = await data.kidExams(db, kid, { t: T + 2000 });
     expect(info).toMatchObject({ daysLeft: 3, lists: [{ name: `Liste${n}` }] });
     // Right only on the day the word was met: still "am Lernen", not "sicher".
@@ -166,17 +157,17 @@ describe('exams', () => {
 
 describe('languages are separate worlds', () => {
   it('lots of French activity today does not change the English round', async () => {
-    const { family, kid, list: en } = await setup({ words: 30, direction: 'both', size: 10 });
+    const { family, kid, list: en } = await setup({ words: 30, size: 10 });
     const enWords = await data.listVocab(db, en.id);
-    for (const w of enWords.slice(0, 6)) await answer(kid, w.id, 'good', T - 2 * DAY, 'learn', 'to_foreign');
+    for (const w of enWords.slice(0, 6)) await answer(kid, w.id, 'good', T - 2 * DAY);
     const opts = { lang: 'en', size: 10, mode: 'oral' as const };
     const before = await data.buildPackage(db, kid, opts, T);
     const fr = await data.createList(db, family.id, { name: `Fr${n}`, foreign_lang: 'fr' });
     const frWords = (await data.addVocab(db, fr, Array.from({ length: 40 }, (_, i) => ({ foreign: `mot${i}`, native: `Wort${i}` })))).added;
-    await data.assignList(db, kid, fr, 'both');
+    await data.assignList(db, kid, fr);
     await data.createExam(db, family.id, kid, { name: 'Contrôle', date: '2026-12-08', list: fr.id }, T);
-    for (const w of frWords) await answer(kid, w.id, 'again', T - 3_600_000, 'learn', 'to_foreign');
-    for (const w of frWords.slice(0, 20)) await answer(kid, w.id, 'good', T - 1_800_000, 'extra', 'to_native');
+    for (const w of frWords) await answer(kid, w.id, 'again', T - 3_600_000);
+    for (const w of frWords.slice(0, 20)) await answer(kid, w.id, 'good', T - 1_800_000, 'practice');
     const after = await data.buildPackage(db, kid, opts, T);
     // 6 known English words first, filled to the full round with other English words.
     expect(after.tasks).toBe(10);
@@ -186,8 +177,8 @@ describe('languages are separate worlds', () => {
 
 });
 
-describe('migrations 0005–0008 on a database at 0001–0002 (production)', () => {
-  it('keeps kids, lists, words, assignments and reviews, drops non-FSRS states', async () => {
+describe('all migrations on a database at 0001–0002 (production)', () => {
+  it('keeps kids, lists, words, assignments and answers', async () => {
     const proxy = await getPlatformProxy<{ DB: D1Database }>({ persist: false });
     const raw = proxy.env.DB;
     try {
@@ -212,29 +203,29 @@ describe('migrations 0005–0008 on a database at 0001–0002 (production)', () 
       ]);
       for (const f of files.filter((f) => f >= '0003')) await run(f);
       const count = async (table: string) => (await raw.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>())!.n;
-      expect([await count('kids'), await count('lists'), await count('vocab'), await count('kid_lists'), await count('reviews')]).toEqual([1, 1, 2, 1, 2]);
-      // Answers of photographed tests get their style; older answers stay without one.
-      expect((await raw.prepare('SELECT mode, style FROM reviews ORDER BY mode').all()).results).toEqual([
-        { mode: 'practice', style: null },
-        { mode: 'test', style: 'photo' },
-      ]);
-      expect((await raw.prepare('SELECT vocab_id FROM card_state').all()).results).toEqual([{ vocab_id: 'w' }]);
-      const kid = await raw.prepare('SELECT * FROM kids').first<Record<string, unknown>>();
+      expect([await count('students'), await count('lists'), await count('vocab'), await count('student_lists'), await count('answers')]).toEqual([1, 1, 2, 1, 2]);
+      // The old other direction is kept as history, but moves nothing.
+      expect((await raw.prepare('SELECT SUM(counts) AS n FROM learning_answers').first<{ n: number }>())!.n).toBe(0);
+      const kid = await raw.prepare('SELECT * FROM students').first<Record<string, unknown>>();
       expect(kid).not.toHaveProperty('algorithm');
-      expect(kid).toMatchObject({ name: 'Jesse', daily_new_limit: 10, session_size: 10, practice_direction: 'mixed' });
-      // Rounds (0005) got the columns of the daily to-dos (0006), exams a class (0008).
+      expect(kid).not.toHaveProperty('practice_direction');
+      expect(kid).toMatchObject({ name: 'Jesse', new_words_per_day: 10, words_per_round: 10 });
       const cols = async (table: string) => (await raw.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>()).results.map((c) => c.name);
-      expect(await cols('rounds')).toEqual(expect.arrayContaining(['mode', 'cards', 'first_try_good', 'list_id', 'exam_id', 'lang', 'style']));
-      expect(await cols('exams')).toEqual(expect.arrayContaining(['family_id', 'kid_id', 'class_id']));
+      expect(await cols('sessions')).toEqual(expect.arrayContaining(['kind', 'lang', 'exam_id', 'started_at', 'finished_at']));
+      expect(await cols('exams')).toEqual(expect.arrayContaining(['family_id', 'student_id', 'class_id']));
       expect(await cols('lists')).toContain('class_id');
+      for (const gone of ['reviews', 'card_state', 'rounds', 'kid_lists', 'day_records', 'daily_plans'])
+        expect(await raw.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").bind(gone).first()).toBeNull();
     } finally {
       await proxy.dispose();
     }
   });
 
-  it('loads the preview seed with FSRS states', async () => {
+  it('loads the preview seed', async () => {
     const sql = readFileSync('scripts/seed-preview.sql', 'utf8').replace(/--.*$/gm, '');
-    for (const stmt of sql.split(';').map((s) => s.trim()).filter(Boolean)) await db.prepare(stmt).run();
+    // Twice: a preview build re-runs it.
+    for (let run = 0; run < 2; run++) for (const stmt of sql.split(';').map((s) => s.trim()).filter(Boolean)) await db.prepare(stmt).run();
+    expect((await db.prepare("SELECT COUNT(*) AS n FROM answers WHERE student_id = 'demo-kid-mia'").first<{ n: number }>())!.n).toBe(16);
     const mia = await data.findKid(db, 'demo-family', 'Mia');
     const p = await data.kidProgress(db, mia);
     // Only German → foreign counts (the seed's other direction is ignored).

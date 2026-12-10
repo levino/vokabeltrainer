@@ -202,7 +202,7 @@ export const copyList = async (db: D1Database, familyId: string, list: List, nam
 };
 
 /** Puts one of the family's kids into a class; optionally assigns all lists
- * of the class to the kid (both directions; existing assignments stay). */
+ * of the class to the kid (existing assignments stay). */
 export const addKidToClass = async (db: D1Database, kid: Kid, c: MyClass, opts: { assignLists?: boolean } = {}) => {
   await db
     .prepare('INSERT OR IGNORE INTO class_students (class_id, student_id, created_at) VALUES (?, ?, ?)')
