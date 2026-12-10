@@ -798,7 +798,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     {
       title: 'Vorlese-Fehler (nur Admins)',
       description:
-        'Nur für App-Admins. Wörter, deren Azure-Vorlese-Clip (gespeicherter Sprechtext) nicht erzeugt oder abgespielt werden konnte (Queue, Abspiel-Route oder „Kein Ton verfügbar“ im Browser), je Sprache + gesprochenem Text mit Anzahl, erstem/letztem Auftreten, Fehler und Wort/Liste/Kind. action=list (Standard) zeigt sie; action=resolve markiert die angegebenen ids (oder alle gefilterten) als erledigt; action=retry stellt die Clips ihrer Wörter neu in die TTS-Queue (gelingt es, wird der Eintrag automatisch erledigt).',
+        'Nur für App-Admins. Wörter, deren Azure-Vorlese-Clip nicht erzeugt oder abgespielt werden konnte (Queue, Abspiel-Route oder „Kein Ton verfügbar“ im Browser), je Sprache + gesprochenem Text mit Anzahl, erstem/letztem Auftreten, Fehler und Wort/Liste/Kind. action=list (Standard) zeigt sie; action=resolve markiert die angegebenen ids (oder alle gefilterten) als erledigt; action=retry stellt die Clips ihrer Wörter neu in die TTS-Queue (gelingt es, wird der Eintrag automatisch erledigt).',
       inputSchema: {
         action: z.enum(['list', 'resolve', 'retry']).optional().describe('list (Standard), resolve oder retry'),
         ids: z.array(z.string()).optional().describe('Für resolve/retry: diese Einträge (sonst alle, die zu den Filtern passen)'),

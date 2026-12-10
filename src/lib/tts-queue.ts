@@ -5,16 +5,15 @@ import { voiceFor } from './voices';
 /** Pre-generating the spoken clips: when words are added or changed (MCP
  * add_vocab / update_vocab, parents' pages, class lists), one message per
  * word goes into the Cloudflare Queue `vokabeltrainer-tts`; the Worker's
- * queue handler (src/worker.ts) synthesizes the stored spoken texts of the
- * word (both sides and its multiple-choice distractors, speech-texts.ts) into
- * R2 under the same key the play route GET /api/audio/<vocabId>/<side> reads.
- * A word whose spoken texts are not filled yet (rows from before migration
- * 0026) gets them filled first – that is the backfill (scripts/backfill-tts.mjs
- * sends a job for every word). The play route still generates on a miss, so a
+ * queue handler (src/worker.ts) synthesizes the spoken texts of the word
+ * (both sides and its multiple-choice distractors, computed from the card
+ * texts in D1, speech-texts.ts) into R2 under the same key the play route
+ * GET /api/audio/<vocabId>/<side> reads (scripts/backfill-tts.mjs sends a job
+ * for every word). The play route still generates on a miss, so a
  * lagging queue only costs the first tap a second. Every learning page queues
  * the words of its round – the consumer skips clips that exist (R2 head). */
 
-/** Make the clips of one word (and fill its spoken texts if missing). */
+/** Make the clips of one word. */
 export interface ClipsJob {
   kind: 'clips';
   vocabId: string;
@@ -118,7 +117,7 @@ export const consumeClips = async (
   deps: {
     store: AudioStore | null;
     synth: Synthesizer | null;
-    /** The clips of a word with their stored spoken texts (filled first if missing); null: no such word. */
+    /** The clips of a word with their spoken texts; null: no such word. */
     clips: (vocabId: string) => Promise<Clip[] | null>;
     /** The last delivery failed too: log it (tts_failures). */
     failed?: (clip: Clip, error: unknown, attempts: number) => Promise<unknown>;
@@ -145,10 +144,6 @@ export const consumeClips = async (
       }
       for (const c of clips) {
         if (!voiceFor(c.lang)) continue;
-        if (c.spoken == null) {
-          console.error('tts queue: spoken text still missing', job.vocabId, c.ref.side, c.ref.mc ?? '');
-          continue;
-        }
         if (!c.spoken) continue;
         current = c;
         if (await ensureSpeech(deps.store, deps.synth, c.spoken, c.lang)) stats.generated++;

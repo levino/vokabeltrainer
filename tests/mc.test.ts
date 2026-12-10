@@ -105,14 +105,17 @@ describe('multiple choice for new words', () => {
     // Missing distractors are reported (to be made in the queue).
     expect(first.mcMissing.length).toBeGreaterThan(0);
     const v = added.find((a) => a.id === asked[0].vocabId)!;
-    await data.saveDistractors(db, { id: v.id, foreign_text: 'the word' + (added.indexOf(v) + 1), native_text: 'das Wort' + (added.indexOf(v) + 1) }, { foreign_lang: 'en', native_lang: 'de' }, { toForeign: ['the bird', 'the beard', 'the world'], toNative: ['der Vogel'] }, 'parent', T);
+    await data.saveDistractors(db, { id: v.id, foreign_text: 'the word' + (added.indexOf(v) + 1), native_text: 'das Wort' + (added.indexOf(v) + 1) }, { toForeign: ['the bird', 'the beard', 'the world'], toNative: ['der Vogel'] }, null);
+    const ids = new Map(
+      (await db.prepare("SELECT id, text FROM distractors WHERE vocab_id = ? AND direction = 'to_foreign'").bind(v.id).all<{ id: string; text: string }>()).results.map((r) => [r.text, r.id]),
+    );
     const again = await data.buildPackage(db, kid, { mode: 'mc' }, T + 1);
     const card = again.cards.find((c) => c.vocabId === v.id && !c.intro)!;
     expect([...card.mc!].sort()).toEqual([card.answer, 'the beard', 'the bird', 'the world'].sort());
-    // Each option knows where its spoken text is stored: the answer side or a stored distractor.
+    // Each option knows what it is (for its clip): the answer side or a stored distractor (by id).
     expect(card.mcRefs).toHaveLength(4);
     card.mc!.forEach((o, i) =>
-      expect(card.mcRefs![i]).toEqual(o === card.answer ? { vocabId: v.id, side: 'foreign' } : { vocabId: v.id, side: 'foreign', mc: ['the bird', 'the beard', 'the world'].indexOf(o) }),
+      expect(card.mcRefs![i]).toEqual(o === card.answer ? { vocabId: v.id, side: 'foreign' } : { distractorId: ids.get(o) }),
     );
     // Graduated cards are free recall.
     await answer(kid, v.id, 'hard', 'mc', T + 2);
@@ -132,16 +135,25 @@ describe('multiple choice for new words', () => {
     const calls: string[] = [];
     const gen = async (i: { foreign: string; native: string }) => {
       calls.push(i.foreign);
-      return { toForeign: ['the bird', i.foreign, 'the beard', 'the world'], toNative: ['der Vogel', 'der Bart', 'die Welt'] };
+      return { toForeign: ['the bird', i.foreign, 'the beard', 'the world'], toNative: ['der Vogel', 'der Bart', 'die Welt'], model: 'claude-haiku-5-5' };
     };
     expect(await data.makeDistractors(db, gen, added[0].id, T)).toBe('made');
     expect(await data.makeDistractors(db, gen, added[0].id, T)).toBe('skipped');
     expect(calls).toEqual(['the word1']);
-    const row = await db.prepare('SELECT * FROM vocab_distractors WHERE vocab_id = ?').bind(added[0].id).first<{ to_foreign: string; source: string }>();
-    expect(row).toMatchObject({ source: 'claude' });
-    expect(JSON.parse(row!.to_foreign)).toEqual(['the bird', 'the beard', 'the world']);
-    // The backfill only finds words without any row.
-    expect(await data.kidWordsWithoutDistractors(db, kid)).toEqual([]);
+    const rows = (
+      await db.prepare('SELECT direction, position, text, model FROM distractors WHERE vocab_id = ? ORDER BY direction, position').bind(added[0].id).all()
+    ).results;
+    expect(rows).toEqual([
+      { direction: 'to_foreign', position: 0, text: 'the bird', model: 'claude-haiku-5-5' },
+      { direction: 'to_foreign', position: 1, text: 'the beard', model: 'claude-haiku-5-5' },
+      { direction: 'to_foreign', position: 2, text: 'the world', model: 'claude-haiku-5-5' },
+      { direction: 'to_native', position: 0, text: 'der Vogel', model: 'claude-haiku-5-5' },
+      { direction: 'to_native', position: 1, text: 'der Bart', model: 'claude-haiku-5-5' },
+      { direction: 'to_native', position: 2, text: 'die Welt', model: 'claude-haiku-5-5' },
+    ]);
+    // The backfill only finds words without rows and without a job queued within the day.
+    expect(await data.kidWordsWithoutDistractors(db, kid, 200, T + 1000)).toEqual([]);
+    expect(await data.kidWordsWithoutDistractors(db, kid, 200, T + 2 * DAY)).toHaveLength(3);
   });
 });
 
@@ -158,7 +170,7 @@ describe('claudeDistractors', () => {
       stop_reason: 'end_turn',
       content: [{ type: 'text', text: JSON.stringify({ to_foreign: ['the dock', 'the dog', 'the cat'], to_native: ['die Katze', 'der Hut'] }) }],
     });
-    expect(await claudeDistractors('k', { client })(input)).toEqual({ toForeign: ['the dock', 'the cat'], toNative: ['die Katze', 'der Hut'] });
+    expect(await claudeDistractors('k', { client })(input)).toEqual({ toForeign: ['the dock', 'the cat'], toNative: ['die Katze', 'der Hut'], model: MODEL });
     expect(MODEL).toBe('claude-haiku-5-5');
     expect(calls[0]).toMatchObject({ model: MODEL, thinking: { type: 'disabled' }, output_config: { effort: 'low' } });
     expect(calls[0]).not.toHaveProperty('fallbacks');

@@ -3,12 +3,12 @@ import { db } from '../../lib/config';
 import { findKid, UserError } from '../../lib/db';
 import { clipForFamily } from '../../lib/speech-texts';
 import { logTtsFailure, rateLimiter } from '../../lib/tts-failures';
-import { parseClipPath, sideParam } from '../../lib/voices';
+import { clipLabel, parseClipPath } from '../../lib/voices';
 
 /** The browser could not play a clip even after its retries and showed
  * „Kein Ton verfügbar“ (src/scripts/audio.ts): logged in tts_failures
  * (src/lib/tts-failures.ts) for the app admin (MCP tts_failures).
- * Body: { clip: "/api/audio/<vocabId>/<side>" (the clip URL, or null when the
+ * Body: { clip: "/api/audio/<vocabId>/<side>" or "/api/audio/d/<id>" (the clip URL, or null when the
  * card had none), vocabId, kidId, attempts, error }. The spoken text and
  * language are read from D1, never taken from the browser. Behind the login
  * like every /api route; the kid must belong to the family and the word must
@@ -37,24 +37,25 @@ export const POST: APIRoute = async ({ request, locals }) => {
   const error = typeof b.error === 'string' ? b.error.slice(0, 300) : null;
   const clip = ref ? await clipForFamily(db(), family.id, ref) : null;
   if (!ref || !clip) {
-    // The page had no clip URL for this text (spoken text missing) – already logged when the page was made.
-    console.error('tts failure (client): no clip', optId(b.vocabId), ref ? sideParam(ref) : '', kidId ?? '', error ?? '');
+    // The page had no clip URL for this option (no stored source) – already logged when the round was made.
+    console.error('tts failure (client): no clip', optId(b.vocabId), ref ? clipLabel(ref) : '', kidId ?? '', error ?? '');
     return new Response(null, { status: 204 });
   }
-  if (clip.spoken == null || !clip.spoken) {
-    console.error('tts failure (client): spoken text missing', ref.vocabId, sideParam(ref));
+  if (!clip.spoken) {
+    console.error('tts failure (client): nothing to read', clipLabel(ref));
     return new Response(null, { status: 204 });
   }
   await logTtsFailure(db(), {
     lang: clip.lang,
     spoken: clip.spoken,
     text: clip.text,
-    side: sideParam(ref),
+    side: clip.side,
     source: 'client',
     error,
     attempts: typeof b.attempts === 'number' && b.attempts > 0 ? Math.min(b.attempts, 20) : 1,
     kidId,
-    vocabId: ref.vocabId,
+    vocabId: clip.vocabId,
+    distractorId: clip.distractorId,
     listId: clip.listId,
   });
   return new Response(null, { status: 204 });

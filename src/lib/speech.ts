@@ -45,9 +45,8 @@ export const SPEAK_RATE = '-20%';
 const SSML_VERSION = TTS_VERSION;
 
 /** What gets read: the card text, normalised for speech in `lang` (tts-text.ts).
- * Computed when a word is written and stored in D1 (vocab.foreign_speech /
- * native_speech, speech-texts.ts); the play route and the queue read the
- * stored text, never text from a URL. */
+ * Computed on the fly from the card text in D1 (speech-texts.ts) by the play
+ * route, the queue and the page that makes clip URLs – never text from a URL. */
 export const speakableText = (text: string, lang: string): string => ttsText(text, lang);
 
 /** DragonHD (and other HD) voices are multilingual and guess the language of

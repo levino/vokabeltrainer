@@ -59,38 +59,34 @@ export const TTS_VERSION = 'v3';
 /** Prefix of the clip route (src/pages/api/audio/[vocabId]/[side].ts). */
 export const AUDIO_PREFIX = '/api/audio/';
 
-/** Which stored spoken text of a word a clip reads (vocab.foreign_speech /
- * native_speech, or entry `mc` of vocab_distractors.to_foreign_speech /
- * to_native_speech: a multiple-choice option in that language). */
-export interface ClipRef {
-  vocabId: string;
-  side: 'foreign' | 'native';
-  mc?: number;
-}
+/** What a clip reads: one side of a word (vocab.foreign_text / native_text)
+ * or one multiple-choice option (a row of the table distractors). The spoken
+ * text is computed from it on the fly (speech-texts.ts). */
+export type ClipRef = { vocabId: string; side: 'foreign' | 'native' } | { distractorId: string };
 
-/** "foreign", "native", "foreign.2" (distractor 2 in the foreign language). */
-export const sideParam = (r: Pick<ClipRef, 'side' | 'mc'>): string => (r.mc == null ? r.side : `${r.side}.${r.mc}`);
-
-export const parseSide = (s: string): Pick<ClipRef, 'side' | 'mc'> | null => {
-  const m = /^(foreign|native)(?:\.(\d{1,2}))?$/.exec(s);
-  if (!m) return null;
-  return m[2] == null ? { side: m[1] as ClipRef['side'] } : { side: m[1] as ClipRef['side'], mc: Number(m[2]) };
-};
+export const isDistractorRef = (r: ClipRef): r is { distractorId: string } => 'distractorId' in r;
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-/** URL of a clip: /api/audio/<vocabId>/<side>?v=<hash>. No text in the URL:
- * the route reads the spoken text from D1. `hash` (speech.ts#clipHash, made
- * from voice, version and spoken text) changes with the text, so a browser or
- * the service worker never plays an old clip after a word was corrected. */
-export const clipUrl = (r: ClipRef, hash: string): string =>
-  `${AUDIO_PREFIX}${encodeURIComponent(r.vocabId)}/${sideParam(r)}?v=${encodeURIComponent(hash)}`;
+/** Path of a clip: /api/audio/<vocabId>/<side> or /api/audio/d/<distractorId>. */
+export const clipPath = (r: ClipRef): string =>
+  isDistractorRef(r) ? `${AUDIO_PREFIX}d/${encodeURIComponent(r.distractorId)}` : `${AUDIO_PREFIX}${encodeURIComponent(r.vocabId)}/${r.side}`;
 
-/** The word and side of a clip path (null if it is none). */
+/** Short label of a clip for logs and reports: "<vocabId>/foreign" or "d/<distractorId>". */
+export const clipLabel = (r: ClipRef): string => clipPath(r).slice(AUDIO_PREFIX.length);
+
+/** URL of a clip: clipPath + ?v=<hash>. No text in the URL: the route reads
+ * the card text from D1. `hash` (speech.ts#clipHash, made from voice, version
+ * and spoken text) changes with the text, so a browser or the service worker
+ * never plays an old clip after a word was corrected. */
+export const clipUrl = (r: ClipRef, hash: string): string => `${clipPath(r)}?v=${encodeURIComponent(hash)}`;
+
+/** The word and side (or the distractor) of a clip path (null if it is none). */
 export const parseClipPath = (pathname: string): ClipRef | null => {
   if (!pathname.startsWith(AUDIO_PREFIX)) return null;
-  const [id, side, ...rest] = pathname.slice(AUDIO_PREFIX.length).split('/');
-  const s = side == null ? null : parseSide(side);
-  if (rest.length || !id || !ID.test(id) || !s) return null;
-  return { vocabId: id, ...s };
+  const [a, b, ...rest] = pathname.slice(AUDIO_PREFIX.length).split('/');
+  if (rest.length || !a || !b) return null;
+  if (a === 'd') return ID.test(b) ? { distractorId: b } : null;
+  if (!ID.test(a) || (b !== 'foreign' && b !== 'native')) return null;
+  return { vocabId: a, side: b };
 };

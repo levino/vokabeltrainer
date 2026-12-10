@@ -1,4 +1,4 @@
-import { parseClipPath, sideParam, voiceFor } from '../lib/voices';
+import { clipLabel, parseClipPath, voiceFor } from '../lib/voices';
 import { MicError, micOpen, micSupported, type Recording, releaseMic, startRecording } from './recorder';
 
 /** "Problem melden" sheet (src/components/ReportProblem.astro, which
@@ -13,10 +13,10 @@ export interface CardClip {
   side: 'prompt' | 'answer';
   text: string;
   lang: string;
-  /** The clip URL the card played (/api/audio/<vocabId>/<side>?v=…), null if the
-   * spoken text was missing. Older reports: /api/audio/<lang>/<text>. */
+  /** The clip URL the card played (/api/audio/<vocabId>/<side>?v=… or
+   * /api/audio/d/<distractorId>?v=…), null if it had none. Older reports: /api/audio/<lang>/<text>. */
   url: string | null;
-  /** Which stored spoken text: foreign | native (vocab.foreign_speech / native_speech). */
+  /** Which card text the clip reads: "<vocabId>/foreign", "<vocabId>/native" or "d/<distractorId>". */
   stored?: string | null;
   voice: string | null;
   /** Always 'azure' now; 'browser' only in reports from before the browser voice was removed. */
@@ -82,7 +82,7 @@ export const clipsOf = (c: CardContext): CardClip[] =>
     const v = voiceFor(lang);
     if (!v || !text?.trim() || c.serverVoices === false || url === '') return [];
     const ref = url ? parseClipPath(new URL(url, 'https://x').pathname) : null;
-    return [{ side, text, lang, url, stored: ref ? sideParam(ref) : null, voice: v.voice, engine: 'azure' } as CardClip];
+    return [{ side, text, lang, url, stored: ref ? clipLabel(ref) : null, voice: v.voice, engine: 'azure' } as CardClip];
   });
 
 /** What goes to the server: the card context only with consent; kidId always. */

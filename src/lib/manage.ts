@@ -2,7 +2,6 @@ import * as data from './db';
 import { type Exam, type Family, type Kid, type List, type ListDirection, UserError } from './db';
 import { addKidToClass, classListImpact, copyList, type MyClass, myClasses, removeKidFromClass, shareList } from './classes';
 import { enqueueClips, enqueueDistractors, type JobQueue } from './tts-queue';
-import { fillSpeechTexts } from './speech-texts';
 import { audit, type AuditActor, changes } from './audit';
 import { getGoals, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from './gamification';
 
@@ -67,15 +66,12 @@ export const createListIn = async (
   return { list, cls };
 };
 
-/** Renames a list or changes its languages; new languages need new spoken
- * texts (normalising depends on the language) and new clips. */
+/** Renames a list or changes its languages; new languages need new clips. */
 export const updateListChecked = async (ctx: ManageCtx, list: List, patch: { name?: string; foreign_lang?: string; native_lang?: string }) => {
   await data.assertCanModifyList(ctx.db, ctx.family.id, list);
   const n = await data.updateList(ctx.db, list, patch);
-  if (n.foreign_lang !== list.foreign_lang || n.native_lang !== list.native_lang) {
-    for (let i = 0; i < 20 && (await fillSpeechTexts(ctx.db, { listId: n.id, limit: 5000 })) > 0; i++);
+  if (n.foreign_lang !== list.foreign_lang || n.native_lang !== list.native_lang)
     await enqueueClips(ctx.speechQueue, (await data.listVocab(ctx.db, n.id)).map((v) => v.id));
-  }
   const diff = changes(list, n, ['name', 'foreign_lang', 'native_lang']);
   if (diff) await audit(ctx, { action: 'update_list', target: { type: 'list', id: n.id, label: n.name }, ...listScope(n), summary: diff });
   return n;
@@ -114,10 +110,10 @@ export const addVocabWithJobs = async (ctx: ManageCtx, list: List, items: VocabI
   for (const v of added) {
     const given = items.find((it) => it.foreign.trim() === v.foreign_text && it.native.trim() === v.native_text)?.distractors;
     if (given && (given.to_foreign?.length || given.to_native?.length)) {
-      await data.saveDistractors(db, v, list, { toForeign: given.to_foreign ?? [], toNative: given.to_native ?? [] }, 'parent');
+      await data.saveDistractors(db, v, { toForeign: given.to_foreign ?? [], toNative: given.to_native ?? [] }, null);
     } else auto.push(v.id);
   }
-  // Clips of both sides (and of given distractors), from the spoken texts stored with the words.
+  // Clips of both sides (and of given distractors).
   await enqueueClips(speechQueue, added.map((v) => v.id));
   await enqueueDistractors(speechQueue, await data.markDistractorsNeeded(db, auto));
   if (added.length)
@@ -144,7 +140,7 @@ export const updateVocabWithJobs = async (
   const list = await data.findList(db, family.id, v.list_id);
   const ownDistractors = !!distractors && !!(distractors.to_foreign?.length || distractors.to_native?.length);
   if (ownDistractors) {
-    await data.saveDistractors(db, v, list, { toForeign: distractors!.to_foreign ?? [], toNative: distractors!.to_native ?? [] }, 'parent');
+    await data.saveDistractors(db, v, { toForeign: distractors!.to_foreign ?? [], toNative: distractors!.to_native ?? [] }, null);
   } else if (patch.foreign || patch.native) await enqueueDistractors(speechQueue, await data.markDistractorsNeeded(db, [v.id]));
   if (patch.foreign || patch.native || ownDistractors) await enqueueClips(speechQueue, [v.id]);
   const diff = { ...changes(before, v, ['foreign_text', 'native_text', 'example', 'notes']) } as Record<string, unknown>;

@@ -62,9 +62,9 @@ describe('voices', () => {
   });
   it('gives each clip a URL by word and side, never with text (cached by the service worker)', () => {
     expect(clipUrl({ vocabId: 'abc-1', side: 'foreign' }, 'h1')).toBe('/api/audio/abc-1/foreign?v=h1');
-    expect(clipUrl({ vocabId: 'abc-1', side: 'native', mc: 2 }, 'h2')).toBe('/api/audio/abc-1/native.2?v=h2');
+    expect(clipUrl({ distractorId: 'd-9' }, 'h2')).toBe('/api/audio/d/d-9?v=h2');
     expect(parseClipPath('/api/audio/abc-1/foreign')).toEqual({ vocabId: 'abc-1', side: 'foreign' });
-    expect(parseClipPath('/api/audio/abc-1/native.2')).toEqual({ vocabId: 'abc-1', side: 'native', mc: 2 });
+    expect(parseClipPath('/api/audio/d/d-9')).toEqual({ distractorId: 'd-9' });
     for (const p of ['/api/audio/en/the%20dog', '/api/audio/abc', '/api/audio/abc/foreign/x', '/api/audio/a%20b/foreign', '/api/speech', '/api/audio/abc/foreign.x'])
       expect(parseClipPath(p)).toBeNull();
   });

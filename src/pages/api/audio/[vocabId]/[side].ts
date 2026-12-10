@@ -1,16 +1,16 @@
 import type { APIRoute } from 'astro';
-import { audioStore, db, speechFor, speechQueue } from '../../../../lib/config';
+import { audioStore, db, speechFor } from '../../../../lib/config';
 import { cachedSpeech, SpeechError } from '../../../../lib/speech';
 import { clipForFamily } from '../../../../lib/speech-texts';
 import { failureDetail, logTtsFailure } from '../../../../lib/tts-failures';
-import { enqueueClips } from '../../../../lib/tts-queue';
-import { parseClipPath, sideParam, voiceFor } from '../../../../lib/voices';
+import { parseClipPath, voiceFor } from '../../../../lib/voices';
 
 /** GET /api/audio/<vocabId>/<side>?v=<hash> → the read-aloud clip of a word
- * (side: foreign | native | foreign.<n> | native.<n> for a stored
- * multiple-choice distractor; URL from voices.ts#clipUrl, made on the server
- * by speech-texts.ts#withAudio). What is read is the spoken text stored in D1
- * (speech-texts.ts), never text from the URL; language from the word's list.
+ * (side: foreign | native), GET /api/audio/d/<distractorId>?v=<hash> → the
+ * clip of a multiple-choice option (table distractors; this route matches it
+ * with vocabId "d"). URL from voices.ts#clipUrl, made on the server by
+ * speech-texts.ts#withAudio. What is read is computed on the fly: ttsText of
+ * the card text stored in D1 in the list's language – never text from the URL.
  * Only words the family may see (its lists and its classes' lists – the
  * words its kids learn). Behind the login like every /api route.
  * The clip: Azure neural voice, cached in R2 under voice + text (words with
@@ -19,20 +19,14 @@ import { parseClipPath, sideParam, voiceFor } from '../../../../lib/voices';
  * changes with the spoken text, so the URL is immutable: the browser and the
  * PWA service worker (cache-first on /api/audio/) keep it.
  * Errors are answered as such and the browser shows „Kein Ton verfügbar“ – it
- * never reads with its own voice: 404 unknown word/side, 409 spoken text not
- * filled yet (logged, the word is queued to fill it), 502 Azure failed
- * (logged in tts_failures). */
+ * never reads with its own voice: 404 unknown word/side (or nothing to read),
+ * 502 Azure failed (logged in tts_failures). */
 export const GET: APIRoute = async ({ request, url, locals }) => {
   const ref = parseClipPath(new URL(request.url).pathname);
   if (!ref) return new Response('Bad request', { status: 400 });
   const clip = await clipForFamily(db(), locals.family!.id, ref);
   if (!clip) return Response.json({ error: 'Diesen Ton gibt es nicht.' }, { status: 404 });
   if (!voiceFor(clip.lang)) return Response.json({ error: 'Für diese Sprache gibt es keine Stimme.' }, { status: 404 });
-  if (clip.spoken == null) {
-    console.error('tts: spoken text missing', ref.vocabId, sideParam(ref));
-    await enqueueClips(speechQueue(), [ref.vocabId]);
-    return Response.json({ error: 'Kein Ton verfügbar.' }, { status: 409 });
-  }
   if (!clip.spoken) return Response.json({ error: 'Hier gibt es nichts vorzulesen.' }, { status: 404 });
   const { synth } = speechFor(url);
   if (!synth) return Response.json({ error: 'Vorlesen ist nicht eingerichtet.' }, { status: 503 });
@@ -51,8 +45,9 @@ export const GET: APIRoute = async ({ request, url, locals }) => {
       lang: clip.lang,
       spoken: clip.spoken,
       text: clip.text,
-      side: sideParam(ref),
-      vocabId: ref.vocabId,
+      side: clip.side,
+      vocabId: clip.vocabId,
+      distractorId: clip.distractorId,
       listId: clip.listId,
       source: 'endpoint',
       synthId: synth.id,

@@ -1,14 +1,13 @@
-// One-off: enqueue every word for read-aloud pre-generation – run it once
-// after deploying migration 0026 (it also fills the spoken texts of older
-// words: vocab.foreign_speech / native_speech, distractor speech), and again
-// after SSML_VERSION changed in src/lib/speech.ts (every clip then has a new key).
+// Enqueue every word for read-aloud pre-generation (both sides and its
+// multiple-choice distractors), e.g. after SSML_VERSION changed in
+// src/lib/speech.ts (every clip then has a new key).
 //   NODE_USE_ENV_PROXY=1 node scripts/backfill-tts.mjs [--dry-run]
 // Reads all word ids from the production D1 (wrangler d1 execute --remote) and
 // sends {kind: 'clips', vocabId} messages to the queue vokabeltrainer-tts via
 // the Cloudflare API, using wrangler's login (wrangler auth token). The
-// Worker's queue consumer fills missing spoken texts (src/lib/speech-texts.ts),
-// skips clips that already exist and languages without a voice, so running
-// it twice is harmless. No text is sent: the consumer reads it from D1.
+// Worker's queue consumer computes the spoken texts from the card texts in D1
+// (src/lib/speech-texts.ts), skips clips that already exist and languages
+// without a voice, so running it twice is harmless. No text is sent.
 import { execFileSync } from 'node:child_process';
 
 const QUEUE = 'vokabeltrainer-tts';

@@ -134,7 +134,8 @@ export interface DistractorInput {
   /** Some other words of the list, for the topic. */
   context?: DistractorWord[];
 }
-export type DistractorGenerator = (input: DistractorInput) => Promise<DistractorSet>;
+/** Makes the distractors of a word; `model`: the exact model id that made them (stored per option). */
+export type DistractorGenerator = (input: DistractorInput) => Promise<DistractorSet & { model: string }>;
 
 const Output = z.object({
   to_foreign: z.array(z.string()).describe('3–5 falsche Antworten in der Fremdsprache'),
@@ -163,8 +164,9 @@ export const claudeDistractors =
     const client = opts.client ?? new Anthropic({ apiKey, maxRetries: 1, timeout: 60_000 });
     const format = betaZodOutputFormat(Output);
     const context = (input.context ?? []).slice(0, 30).map((w) => `${w.foreign_text} = ${w.native_text}`).join('\n');
+    const model = opts.model ?? MODEL;
     const res = await client.beta.messages.create({
-      model: opts.model ?? MODEL,
+      model,
       max_tokens: 1000,
       thinking: { type: 'disabled' },
       system: SYSTEM,
@@ -185,5 +187,5 @@ export const claudeDistractors =
     if (res.stop_reason === 'refusal' || res.stop_reason === 'max_tokens') throw new Error(`distractors: ${res.stop_reason}`);
     const text = res.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('');
     const parsed = format.parse(text);
-    return { toForeign: cleanDistractors(parsed.to_foreign, input.foreign), toNative: cleanDistractors(parsed.to_native, input.native) };
+    return { toForeign: cleanDistractors(parsed.to_foreign, input.foreign), toNative: cleanDistractors(parsed.to_native, input.native), model };
   };

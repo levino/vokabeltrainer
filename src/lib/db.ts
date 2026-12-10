@@ -9,7 +9,7 @@ import { type ExamIntroInput, examIntros, finalRequired, parseKeys, planSettings
 import { buildTodos, doneKey, sortTodos, TEST_WORDS, TODO_STYLES, type TodoExamInput, type TodoItem, type TodoLangInput } from './plan';
 import { voiceFor } from './voices';
 import { enqueueClips, type JobQueue } from './tts-queue';
-import { answerRef, type CardAudio, distractorSpeech, speechText } from './speech-texts';
+import { answerRef, type CardAudio } from './speech-texts';
 import type { ClipRef } from './voices';
 import {
   ALGORITHM,
@@ -81,9 +81,6 @@ export interface Vocab {
   example: string | null;
   notes: string | null;
   position: number;
-  /** Spoken text of each side (speech-texts.ts; NULL only for rows not filled yet). */
-  foreign_speech?: string | null;
-  native_speech?: string | null;
 }
 /** A word with its tags (free text like "Seite 5", "Unit 1 · 8", "schwierig"). */
 export interface TaggedVocab extends Vocab {
@@ -568,19 +565,16 @@ export const addVocab = async (db: D1Database, list: List, items: VocabInput[]) 
       example: it.example?.trim() || null,
       notes: it.notes?.trim() || null,
       position: ++position,
-      foreign_speech: speechText(foreign, list.foreign_lang),
-      native_speech: speechText(native, list.native_lang),
     });
   }
   const stmt = db.prepare(
-    `INSERT INTO vocab (id, list_id, foreign_text, native_text, example, notes, position, created_at, foreign_speech, native_speech)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    'INSERT INTO vocab (id, list_id, foreign_text, native_text, example, notes, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   );
   for (let i = 0; i < added.length; i += 50) {
     await db.batch(
       added
         .slice(i, i + 50)
-        .map((v) => stmt.bind(v.id, v.list_id, v.foreign_text, v.native_text, v.example, v.notes, v.position, t, v.foreign_speech, v.native_speech)),
+        .map((v) => stmt.bind(v.id, v.list_id, v.foreign_text, v.native_text, v.example, v.notes, v.position, t)),
     );
   }
   await batchChunks(db, added.flatMap((v) => tagStmts(db, v.id, addedTags.get(v.id)!)));
@@ -635,22 +629,21 @@ export const updateVocab = async (
   patch: Partial<VocabInput>,
 ) => {
   const v = await getVocabToModify(db, familyId, vocabId);
-  const list = (await db.prepare('SELECT foreign_lang, native_lang FROM lists WHERE id = ?').bind(v.list_id).first<Pick<List, 'foreign_lang' | 'native_lang'>>())!;
-  const foreign_text = patch.foreign?.trim() || v.foreign_text;
-  const native_text = patch.native?.trim() || v.native_text;
   const next = {
     ...v,
-    foreign_text,
-    native_text,
+    foreign_text: patch.foreign?.trim() || v.foreign_text,
+    native_text: patch.native?.trim() || v.native_text,
     example: patch.example === undefined ? v.example : patch.example?.trim() || null,
     notes: patch.notes === undefined ? v.notes : patch.notes?.trim() || null,
-    foreign_speech: speechText(foreign_text, list.foreign_lang),
-    native_speech: speechText(native_text, list.native_lang),
   };
-  await db
-    .prepare('UPDATE vocab SET foreign_text = ?, native_text = ?, example = ?, notes = ?, foreign_speech = ?, native_speech = ? WHERE id = ?')
-    .bind(next.foreign_text, next.native_text, next.example, next.notes, next.foreign_speech, next.native_speech, v.id)
-    .run();
+  const textChanged = next.foreign_text !== v.foreign_text || next.native_text !== v.native_text;
+  await db.batch([
+    db.prepare('UPDATE vocab SET foreign_text = ?, native_text = ?, example = ?, notes = ? WHERE id = ?').bind(next.foreign_text, next.native_text, next.example, next.notes, v.id),
+    // Distractors were made for the old text: gone, made again (manage.ts queues the job).
+    ...(textChanged
+      ? [db.prepare('DELETE FROM distractors WHERE vocab_id = ?').bind(v.id), db.prepare('UPDATE vocab SET distractors_requested_at = NULL WHERE id = ?').bind(v.id)]
+      : []),
+  ]);
   if (patch.tags !== undefined) {
     // Replaces the word's tags.
     await db.batch([db.prepare('DELETE FROM vocab_tags WHERE vocab_id = ?').bind(v.id), ...tagStmts(db, v.id, cleanTags(patch.tags))]);
@@ -825,7 +818,7 @@ export interface SessionCard {
   intro?: boolean;
   /** Multiple choice (distractors.ts): the options, the answer among them. */
   mc?: string[];
-  /** Where the spoken text of each option is stored (same order as mc; speech-texts.ts). */
+  /** What each option is (same order as mc): a word's side or a distractor – for its clip (speech-texts.ts). */
   mcRefs?: (ClipRef | null)[];
   /** Clip URLs, added when the page is rendered (speech-texts.ts#withAudio), not stored. */
   audio?: CardAudio;
@@ -1160,45 +1153,25 @@ export const buildPackage = async (db: D1Database, kid: Kid, opts: PackageOption
 // ─────────────────────────────── multiple choice ───────────────────────────────
 
 interface DistractorRow {
+  id: string;
   vocab_id: string;
-  foreign_text: string;
-  native_text: string;
-  to_foreign: string;
-  to_native: string;
-  source: 'claude' | 'parent' | 'pending';
-  updated_at: number;
+  direction: 'to_foreign' | 'to_native';
+  position: number;
+  text: string;
+  model: string | null;
 }
 
-const distractorRows = async (db: D1Database, ids: string[]) =>
-  new Map(
-    (
-      await db
-        .prepare('SELECT * FROM vocab_distractors WHERE vocab_id IN (SELECT value FROM json_each(?))')
-        .bind(JSON.stringify([...new Set(ids)]))
-        .all<DistractorRow>()
-    ).results.map((r) => [r.vocab_id, r]),
-  );
-
-/** Stored distractors that fit the word as it is now (not pending, not made for an older text). */
-const parseJsonArray = (s: string): unknown[] => {
-  try {
-    const a = JSON.parse(s);
-    return Array.isArray(a) ? a : [];
-  } catch {
-    return [];
-  }
-};
-
-const validDistractors = (row: DistractorRow | undefined, v: { foreign_text: string; native_text: string }): DistractorSet | null => {
-  if (!row || row.source === 'pending' || row.foreign_text !== v.foreign_text || row.native_text !== v.native_text) return null;
-  const parse = (s: string) => {
-    try {
-      return JSON.parse(s) as unknown[];
-    } catch {
-      return [];
-    }
-  };
-  return { toForeign: cleanDistractors(parse(row.to_foreign), v.foreign_text), toNative: cleanDistractors(parse(row.to_native), v.native_text) };
+/** The stored distractors of words, by word, in order (table distractors). */
+const distractorRows = async (db: D1Database, ids: string[]) => {
+  const out = new Map<string, DistractorRow[]>();
+  const rows = (
+    await db
+      .prepare('SELECT * FROM distractors WHERE vocab_id IN (SELECT value FROM json_each(?)) ORDER BY vocab_id, direction, position')
+      .bind(JSON.stringify([...new Set(ids)]))
+      .all<DistractorRow>()
+  ).results;
+  for (const r of rows) out.set(r.vocab_id, [...(out.get(r.vocab_id) ?? []), r]);
+  return out;
 };
 
 /** Adds the multiple-choice options to every question of a multiple-choice
@@ -1217,19 +1190,22 @@ const withMultipleChoice = async (db: D1Database, cards: SessionCard[], t: numbe
     if (c.intro) return c;
     const word = pool.find((v) => v.vocab_id === c.vocabId);
     if (!word) return c;
-    const valid = validDistractors(stored.get(c.vocabId), word);
-    if (!valid) missing.add(c.vocabId);
+    const rows = stored.get(c.vocabId) ?? [];
+    if (!rows.length) missing.add(c.vocabId);
+    const mine = rows.filter((r) => r.direction === c.direction);
     const side = c.direction === 'to_foreign' ? 'foreign' : 'native';
     const sameList = pool.filter((v) => v.list_id === c.listId);
     const options = mcOptions(
       c.answer,
-      (c.direction === 'to_foreign' ? valid?.toForeign : valid?.toNative) ?? [],
+      cleanDistractors(
+        mine.map((r) => r.text),
+        side === 'foreign' ? word.foreign_text : word.native_text,
+      ),
       [...listDistractors(word, sameList, side), ...listDistractors(word, pool, side)],
       seededRand(`${c.vocabId}|${c.direction}|${day}`),
     );
     if (!options) return c;
-    // Where each option's spoken text is stored: the answer, a stored distractor
-    // (its index in to_foreign / to_native) or another word of the pool.
+    // What each option is (for its clip): the answer, a stored distractor or another word of the pool.
     const refs = new Map<string, ClipRef>();
     const put = (text: unknown, ref: ClipRef) => {
       if (typeof text !== 'string') return;
@@ -1237,86 +1213,61 @@ const withMultipleChoice = async (db: D1Database, cards: SessionCard[], t: numbe
       if (!refs.has(k)) refs.set(k, ref);
     };
     put(c.answer, answerRef(c));
-    if (valid) parseJsonArray(side === 'foreign' ? stored.get(c.vocabId)!.to_foreign : stored.get(c.vocabId)!.to_native).forEach((x, mc) => put(x, { vocabId: c.vocabId, side, mc }));
+    for (const r of mine) put(r.text, { distractorId: r.id });
     for (const w of [...sameList, ...pool]) put(side === 'foreign' ? w.foreign_text : w.native_text, { vocabId: w.vocab_id, side });
     const mcRefs = options.map((o) => refs.get(o.trim().replace(/\s+/g, ' ')) ?? null);
-    if (mcRefs.includes(null)) console.error('mc: option without a stored spoken text', c.vocabId, JSON.stringify(options));
+    if (mcRefs.includes(null)) console.error('mc: option without a stored source', c.vocabId, JSON.stringify(options));
     return { ...c, mc: options, mcRefs };
   });
   return { cards: out, missing: [...missing] };
 };
 
-/** Stores distractors for a word (made by Claude or given by the parents),
- * with the spoken text of each (read aloud as options; speech-texts.ts). */
-export const saveDistractors = (
-  db: D1Database,
-  v: { id: string; foreign_text: string; native_text: string },
-  langs: Pick<List, 'foreign_lang' | 'native_lang'>,
-  set: Partial<DistractorSet>,
-  source: 'claude' | 'parent',
-  t = now(),
-) => {
-  const toForeign = JSON.stringify(cleanDistractors(set.toForeign, v.foreign_text));
-  const toNative = JSON.stringify(cleanDistractors(set.toNative, v.native_text));
-  return db
-    .prepare(
-      `INSERT INTO vocab_distractors (vocab_id, foreign_text, native_text, to_foreign, to_native, source, updated_at, to_foreign_speech, to_native_speech)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(vocab_id) DO UPDATE SET foreign_text = excluded.foreign_text, native_text = excluded.native_text,
-         to_foreign = excluded.to_foreign, to_native = excluded.to_native, source = excluded.source, updated_at = excluded.updated_at,
-         to_foreign_speech = excluded.to_foreign_speech, to_native_speech = excluded.to_native_speech`,
-    )
-    .bind(
-      v.id,
-      v.foreign_text,
-      v.native_text,
-      toForeign,
-      toNative,
-      source,
-      t,
-      distractorSpeech(toForeign, langs.foreign_lang),
-      distractorSpeech(toNative, langs.native_lang),
-    )
-    .run();
+/** Stores the distractors of a word, replacing its old ones (one row per
+ * option, table distractors). `model`: the exact model id that made them;
+ * null = given by hand (parents, MCP). Only if the word still has the text
+ * they were made for (a word corrected meanwhile gets new ones). */
+export const saveDistractors = async (db: D1Database, v: { id: string; foreign_text: string; native_text: string }, set: Partial<DistractorSet>, model: string | null) => {
+  const guard = 'EXISTS (SELECT 1 FROM vocab WHERE id = ? AND foreign_text = ? AND native_text = ?)';
+  const insert = db.prepare(`INSERT INTO distractors (id, vocab_id, direction, position, text, model) SELECT ?, ?, ?, ?, ?, ? WHERE ${guard}`);
+  const rows = [
+    ...cleanDistractors(set.toForeign, v.foreign_text).map((text, i) => ['to_foreign', i, text] as const),
+    ...cleanDistractors(set.toNative, v.native_text).map((text, i) => ['to_native', i, text] as const),
+  ];
+  await db.batch([
+    db.prepare(`DELETE FROM distractors WHERE vocab_id = ? AND ${guard}`).bind(v.id, v.id, v.foreign_text, v.native_text),
+    ...rows.map(([direction, position, text]) => insert.bind(newId(), v.id, direction, position, text, model, v.id, v.foreign_text, v.native_text)),
+  ]);
 };
 
-/** Words that need distractors made: none stored, stale, or pending for over a day. Marks them pending. */
+/** Words that need distractors made: none stored and no job queued within the
+ * last day (vocab.distractors_requested_at). Marks them as queued. */
 export const markDistractorsNeeded = async (db: D1Database, ids: string[], t = now()) => {
   if (!ids.length) return [];
-  const [words, rows] = await Promise.all([
-    db
-      .prepare('SELECT id, foreign_text, native_text FROM vocab WHERE id IN (SELECT value FROM json_each(?))')
-      .bind(JSON.stringify([...new Set(ids)]))
-      .all<{ id: string; foreign_text: string; native_text: string }>()
-      .then((r) => r.results),
-    distractorRows(db, ids),
-  ]);
-  const need = words.filter((v) => {
-    const row = rows.get(v.id);
-    if (!row) return true;
-    const changed = row.foreign_text !== v.foreign_text || row.native_text !== v.native_text;
-    // A pending job is not enqueued again for a day – unless the word changed meanwhile.
-    return changed || (row.source === 'pending' && row.updated_at < t - DAY);
-  });
-  // Pending rows carry the texts they were enqueued for (stored ones stay unused while pending).
-  const stmt = db.prepare(
-    `INSERT INTO vocab_distractors (vocab_id, foreign_text, native_text, source, updated_at) VALUES (?, ?, ?, 'pending', ?)
-     ON CONFLICT(vocab_id) DO UPDATE SET foreign_text = excluded.foreign_text, native_text = excluded.native_text,
-       source = 'pending', updated_at = excluded.updated_at`,
-  );
-  for (let i = 0; i < need.length; i += 50) await db.batch(need.slice(i, i + 50).map((v) => stmt.bind(v.id, v.foreign_text, v.native_text, t)));
-  return need.map((v) => v.id);
+  const need = (
+    await db
+      .prepare(
+        `SELECT v.id FROM vocab v WHERE v.id IN (SELECT value FROM json_each(?1))
+           AND NOT EXISTS (SELECT 1 FROM distractors d WHERE d.vocab_id = v.id)
+           AND (v.distractors_requested_at IS NULL OR v.distractors_requested_at < ?2)`,
+      )
+      .bind(JSON.stringify([...new Set(ids)]), t - DAY)
+      .all<{ id: string }>()
+  ).results.map((r) => r.id);
+  if (need.length) await db.prepare('UPDATE vocab SET distractors_requested_at = ? WHERE id IN (SELECT value FROM json_each(?))').bind(t, JSON.stringify(need)).run();
+  return need;
 };
 
-/** Backfill: words of the kid's active lists without any distractors (at most `limit`). */
-export const kidWordsWithoutDistractors = async (db: D1Database, kid: Kid, limit = 200) =>
+/** Backfill: words of the kid's active lists without any distractors and no
+ * job queued within the last day (at most `limit`). */
+export const kidWordsWithoutDistractors = async (db: D1Database, kid: Kid, limit = 200, t = now()) =>
   (
     await db
       .prepare(
         `SELECT v.id FROM kid_lists kl JOIN vocab v ON v.list_id = kl.list_id
-         WHERE kl.kid_id = ? AND kl.active = 1 AND NOT EXISTS (SELECT 1 FROM vocab_distractors d WHERE d.vocab_id = v.id) LIMIT ?`,
+         WHERE kl.kid_id = ? AND kl.active = 1 AND NOT EXISTS (SELECT 1 FROM distractors d WHERE d.vocab_id = v.id)
+           AND (v.distractors_requested_at IS NULL OR v.distractors_requested_at < ?) LIMIT ?`,
       )
-      .bind(kid.id, limit)
+      .bind(kid.id, t - DAY, limit)
       .all<{ id: string }>()
   ).results.map((r) => r.id);
 
@@ -1337,8 +1288,7 @@ export const makeDistractors = async (
     .bind(vocabId)
     .first<Vocab & { foreign_lang: string; native_lang: string }>();
   if (!v) return 'skipped';
-  const row = (await distractorRows(db, [v.id])).get(v.id);
-  if (row && row.source !== 'pending' && validDistractors(row, v)) return 'skipped';
+  if ((await distractorRows(db, [v.id])).get(v.id)?.length) return 'skipped';
   const context = (
     await db.prepare('SELECT foreign_text, native_text FROM vocab WHERE list_id = ? AND id != ? ORDER BY position LIMIT 30').bind(v.list_id, v.id).all<{ foreign_text: string; native_text: string }>()
   ).results;
@@ -1351,7 +1301,7 @@ export const makeDistractors = async (
     notes: v.notes,
     context,
   });
-  await saveDistractors(db, v, v, set, 'claude', t);
+  await saveDistractors(db, v, set, set.model);
   await enqueueClips(speechQueue, [v.id]);
   return 'made';
 };

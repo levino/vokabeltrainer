@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as data from '../src/lib/db';
 import { clipVersion, speakableText } from '../src/lib/speech';
-import { clipForFamily, clipsOfWord, fillMissingSpeechTexts, fillSpeechTexts, withAudio } from '../src/lib/speech-texts';
+import { clipForFamily, clipsOfWord, speechText, withAudio } from '../src/lib/speech-texts';
 import { clipUrl, parseClipPath, voiceFor } from '../src/lib/voices';
 import { freshDb } from './helpers';
 
@@ -15,8 +15,8 @@ const family = async () => {
   const user = await data.upsertUserFromOidc(db, { sub: `st${++n}`, name: 'Test Eltern' });
   return (await data.familyOf(db, user.id))!;
 };
-const row = (id: string) =>
-  db.prepare('SELECT foreign_speech, native_speech FROM vocab WHERE id = ?').bind(id).first<{ foreign_speech: string | null; native_speech: string | null }>();
+const distractorIds = async (vocabId: string) =>
+  (await db.prepare('SELECT id FROM distractors WHERE vocab_id = ? ORDER BY direction, position').bind(vocabId).all<{ id: string }>()).results.map((r) => r.id);
 
 /** Texts that broke when the text travelled in the URL („3F“ for "?", "%2F" …). */
 const TRICKY: [string, string][] = [
@@ -29,17 +29,19 @@ const TRICKY: [string, string][] = [
   ['  viel   Platz  ', 'en'],
 ];
 
-describe('stored spoken texts', () => {
-  it('addVocab stores the normalised text of each side, exactly as the normaliser makes it', async () => {
+describe('spoken texts, computed on the fly', () => {
+  it('clips read the normalised card text, exactly as the normaliser makes it; nothing is stored', async () => {
     const fam = await family();
     const list = await data.createList(db, fam.id, { name: 'Tricky', foreign_lang: 'en' });
     const { added } = await data.addVocab(db, list, TRICKY.map(([t], i) => ({ foreign: t, native: `der/die ${i}` })));
     for (const v of added) {
-      const r = await row(v.id);
-      expect(r).toEqual({ foreign_speech: speakableText(v.foreign_text, 'en'), native_speech: speakableText(v.native_text, 'de') });
+      const clips = (await clipsOfWord(db, v.id))!;
+      expect(clips.map((c) => c.spoken)).toEqual([speakableText(v.foreign_text, 'en'), speakableText(v.native_text, 'de')]);
     }
-    expect((await row(added[0].id))!.foreign_speech).toBe("What's the matter?");
-    expect((await row(added[0].id))!.native_speech).toBe('der oder die 0');
+    expect(speechText(added[0].foreign_text, 'en')).toBe("What's the matter?");
+    expect((await clipsOfWord(db, added[0].id))![1].spoken).toBe('der oder die 0');
+    const cols = (await db.prepare('PRAGMA table_info(vocab)').all<{ name: string }>()).results.map((c) => c.name);
+    expect(cols.filter((c) => c.includes('speech'))).toEqual([]);
   });
 
   it('gives clip URLs by word and side; the hash changes with the spoken text, not with other edits', async () => {
@@ -48,48 +50,51 @@ describe('stored spoken texts', () => {
     const { added } = await data.addVocab(db, list, [{ foreign: 'le chien', native: 'der Hund' }, { foreign: '~', native: 'Tilde' }]);
     const [v, tilde] = added;
     const card = { vocabId: v.id, direction: 'to_foreign' as const };
-    const first = (await withAudio(db, [card])).cards[0].audio;
+    const first = (await withAudio(db, [card]))[0].audio;
     expect(first.prompt).toBe(clipUrl({ vocabId: v.id, side: 'native' }, await clipVersion(voiceFor('de')!, 'der Hund')));
     expect(first.answer).toBe(clipUrl({ vocabId: v.id, side: 'foreign' }, await clipVersion(voiceFor('fr')!, 'le chien')));
     expect(parseClipPath(new URL(first.answer!, 'https://x').pathname)).toEqual({ vocabId: v.id, side: 'foreign' });
     expect(first.answer).not.toContain('chien');
     await data.updateVocab(db, fam.id, v.id, { notes: 'Notiz' });
-    expect((await withAudio(db, [card])).cards[0].audio).toEqual(first);
+    expect((await withAudio(db, [card]))[0].audio).toEqual(first);
     await data.updateVocab(db, fam.id, v.id, { foreign: 'le chien (m) ' });
-    expect((await withAudio(db, [card])).cards[0].audio).toEqual(first); // same spoken text, same clip
+    expect((await withAudio(db, [card]))[0].audio).toEqual(first); // same spoken text, same clip
     await data.updateVocab(db, fam.id, v.id, { foreign: 'le chiot' });
-    const after = (await withAudio(db, [card])).cards[0].audio;
+    const after = (await withAudio(db, [card]))[0].audio;
     expect(after.answer).not.toBe(first.answer);
     expect(after.prompt).toBe(first.prompt);
     // Nothing to read: '' (no speaker), not an error.
-    expect((await withAudio(db, [{ vocabId: tilde.id, direction: 'to_foreign' }])).cards[0].audio.answer).toBe('');
+    expect((await withAudio(db, [{ vocabId: tilde.id, direction: 'to_foreign' }]))[0].audio.answer).toBe('');
   });
 
-  it('multiple-choice options: stored distractors and other words by reference, unknown options are errors (null)', async () => {
+  it('multiple-choice options: stored distractors by id, other words by reference, unknown options are errors (null)', async () => {
     const fam = await family();
     const list = await data.createList(db, fam.id, { name: 'MC', foreign_lang: 'en' });
     const { added } = await data.addVocab(db, list, [{ foreign: 'the dog', native: 'der Hund' }, { foreign: 'the cat', native: 'die Katze' }]);
     const [dog, cat] = added;
-    await data.saveDistractors(db, dog, list, { toForeign: ['the dot', 'the fog / mist'], toNative: [] }, 'parent');
-    const { cards } = await withAudio(db, [
+    await data.saveDistractors(db, dog, { toForeign: ['the dot', 'the fog / mist'], toNative: [] }, null);
+    const [dot, fog] = await distractorIds(dog.id);
+    const cards = await withAudio(db, [
       {
         vocabId: dog.id,
         direction: 'to_foreign' as const,
         mc: ['the dog', 'the fog / mist', 'the cat', 'the cow'],
-        mcRefs: [{ vocabId: dog.id, side: 'foreign' as const }, { vocabId: dog.id, side: 'foreign' as const, mc: 1 }, { vocabId: cat.id, side: 'foreign' as const }, null],
+        mcRefs: [{ vocabId: dog.id, side: 'foreign' as const }, { distractorId: fog }, { vocabId: cat.id, side: 'foreign' as const }, null],
       },
     ]);
     const mc = cards[0].audio.mc!;
     expect(mc[0]).toBe(cards[0].audio.answer);
-    expect(mc[1]).toBe(clipUrl({ vocabId: dog.id, side: 'foreign', mc: 1 }, await clipVersion(voiceFor('en')!, 'the fog or mist')));
+    expect(mc[1]).toBe(clipUrl({ distractorId: fog }, await clipVersion(voiceFor('en')!, 'the fog or mist')));
+    expect(mc[1]).toMatch(new RegExp(`^/api/audio/d/${fog}\\?v=`));
+    expect(parseClipPath(`/api/audio/d/${fog}`)).toEqual({ distractorId: fog });
     expect(mc[2]).toContain(`/api/audio/${cat.id}/foreign?v=`);
     expect(mc[3]).toBeNull();
     const clips = (await clipsOfWord(db, dog.id))!;
-    expect(clips.map((c) => [c.ref.side, c.ref.mc ?? null, c.spoken])).toEqual([
+    expect(clips.map((c) => [c.side, c.distractorId, c.spoken])).toEqual([
       ['foreign', null, 'the dog'],
       ['native', null, 'der Hund'],
-      ['foreign', 0, 'the dot'],
-      ['foreign', 1, 'the fog or mist'],
+      ['foreign', dot, 'the dot'],
+      ['foreign', fog, 'the fog or mist'],
     ]);
   });
 
@@ -98,30 +103,32 @@ describe('stored spoken texts', () => {
     const other = await family();
     const list = await data.createList(db, fam.id, { name: 'Privat', foreign_lang: 'en' });
     const [v] = (await data.addVocab(db, list, [{ foreign: 'the house?', native: 'das Haus' }])).added;
+    await data.saveDistractors(db, v, { toForeign: ['jdm. etw. geben'], toNative: [] }, null);
+    const [d] = await distractorIds(v.id);
     expect(await clipForFamily(db, fam.id, { vocabId: v.id, side: 'foreign' })).toMatchObject({ lang: 'en', spoken: 'the house?', text: 'the house?', listId: list.id });
     expect(await clipForFamily(db, other.id, { vocabId: v.id, side: 'foreign' })).toBeNull();
-    expect(await clipForFamily(db, fam.id, { vocabId: v.id, side: 'foreign', mc: 0 })).toBeNull();
+    expect(await clipForFamily(db, fam.id, { distractorId: d })).toMatchObject({ lang: 'en', vocabId: v.id, distractorId: d, side: 'foreign', text: 'jdm. etw. geben' });
+    expect(await clipForFamily(db, other.id, { distractorId: d })).toBeNull();
+    expect(await clipForFamily(db, fam.id, { distractorId: 'nope' })).toBeNull();
     expect(await clipForFamily(db, fam.id, { vocabId: 'nope', side: 'foreign' })).toBeNull();
   });
 
-  it('backfill: rows from before migration 0026 (NULL) are errors until filled, then filled like the normaliser', async () => {
+  it('a corrected word loses its distractors (made again), its clips follow the new text', async () => {
     const fam = await family();
-    const list = await data.createList(db, fam.id, { name: 'Alt', foreign_lang: 'de' });
-    const { added } = await data.addVocab(db, list, [{ foreign: 'jdm. etw. geben', native: 'jemandem etwas geben' }]);
-    const v = added[0];
-    await data.saveDistractors(db, v, list, { toForeign: ['etw. nehmen'], toNative: [] }, 'parent');
-    await db.prepare('UPDATE vocab SET foreign_speech = NULL, native_speech = NULL WHERE id = ?').bind(v.id).run();
-    await db.prepare('UPDATE vocab_distractors SET to_foreign_speech = NULL, to_native_speech = NULL WHERE vocab_id = ?').bind(v.id).run();
-    const before = await withAudio(db, [{ vocabId: v.id, direction: 'to_foreign' }]);
-    expect(before.cards[0].audio).toEqual({ prompt: null, answer: null });
-    expect(before.missing).toEqual([v.id]);
-    expect((await clipForFamily(db, fam.id, { vocabId: v.id, side: 'foreign' }))!.spoken).toBeNull();
-    expect(await fillMissingSpeechTexts(db)).toBeGreaterThanOrEqual(2);
-    expect(await row(v.id)).toEqual({ foreign_speech: 'jemandem etwas geben', native_speech: 'jemandem etwas geben' });
-    expect((await clipForFamily(db, fam.id, { vocabId: v.id, side: 'foreign', mc: 0 }))!.spoken).toBe('etwas nehmen');
-    expect(await fillSpeechTexts(db, { missingOnly: true })).toBe(0);
-    const after = await withAudio(db, [{ vocabId: v.id, direction: 'to_foreign' }]);
-    expect(after.missing).toEqual([]);
-    expect(after.cards[0].audio.answer).toContain(`/api/audio/${v.id}/foreign?v=`);
+    const list = await data.createList(db, fam.id, { name: 'Edit', foreign_lang: 'de' });
+    const [v] = (await data.addVocab(db, list, [{ foreign: 'jdm. etw. geben', native: 'jemandem etwas geben' }])).added;
+    await data.saveDistractors(db, v, { toForeign: ['etw. nehmen'], toNative: [] }, 'claude-haiku-5-5');
+    expect((await clipsOfWord(db, v.id))!.map((c) => c.spoken)).toEqual(['jemandem etwas geben', 'jemandem etwas geben', 'etwas nehmen']);
+    expect(await data.markDistractorsNeeded(db, [v.id])).toEqual([]);
+    await data.updateVocab(db, fam.id, v.id, { notes: 'nur Notiz' });
+    expect(await distractorIds(v.id)).toHaveLength(1);
+    await data.updateVocab(db, fam.id, v.id, { foreign: 'jdm. etw. schenken' });
+    expect(await distractorIds(v.id)).toEqual([]);
+    expect((await clipsOfWord(db, v.id))!.map((c) => c.spoken)).toEqual(['jemandem etwas schenken', 'jemandem etwas geben']);
+    expect(await data.markDistractorsNeeded(db, [v.id])).toEqual([v.id]);
+    expect(await data.markDistractorsNeeded(db, [v.id])).toEqual([]); // queued: not again within a day
+    // Made for the old text: not stored.
+    await data.saveDistractors(db, v, { toForeign: ['alt'], toNative: [] }, 'claude-haiku-5-5');
+    expect(await distractorIds(v.id)).toEqual([]);
   });
 });

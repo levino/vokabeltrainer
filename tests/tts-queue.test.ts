@@ -63,19 +63,22 @@ describe('consumer', () => {
       },
     };
   };
-  const clip = (vocabId: string, side: 'foreign' | 'native', lang: string, spoken: string | null, mc?: number): Clip => ({
-    ref: mc == null ? { vocabId, side } : { vocabId, side, mc },
+  const clip = (vocabId: string, side: 'foreign' | 'native', lang: string, spoken: string, distractorId?: string): Clip => ({
+    ref: distractorId == null ? { vocabId, side } : { distractorId },
+    vocabId,
+    distractorId: distractorId ?? null,
+    side,
     listId: 'l',
     lang,
     spoken,
-    text: spoken ?? '?',
+    text: spoken,
   });
   const words: Record<string, Clip[]> = {
-    dog: [clip('dog', 'foreign', 'en', 'the dog'), clip('dog', 'native', 'de', 'der Hund'), clip('dog', 'foreign', 'en', 'the cat', 0)],
+    dog: [clip('dog', 'foreign', 'en', 'the dog'), clip('dog', 'native', 'de', 'der Hund'), clip('dog', 'foreign', 'en', 'the cat', 'd0')],
     boom: [clip('boom', 'foreign', 'en', 'boom'), clip('boom', 'native', 'de', 'Bumm')],
     latin: [clip('latin', 'foreign', 'la', 'amare'), clip('latin', 'native', 'de', '')],
     cow: [clip('cow', 'foreign', 'en', 'the cow')],
-    missing: [clip('missing', 'foreign', 'en', null)],
+    empty: [clip('empty', 'foreign', 'en', '')],
   };
   const clips = async (id: string) => words[id] ?? null;
 
@@ -96,12 +99,12 @@ describe('consumer', () => {
     const junk = msg({ nope: 1 });
     const old = msg({ text: 'the dog', lang: 'en' });
     const gone = msg({ kind: 'clips', vocabId: 'deleted' });
-    const missing = msg({ kind: 'clips', vocabId: 'missing' });
-    const stats = await consumeClips([bad, junk, old, gone, missing], { store: store(), synth: t, clips });
+    const empty = msg({ kind: 'clips', vocabId: 'empty' });
+    const stats = await consumeClips([bad, junk, old, gone, empty], { store: store(), synth: t, clips });
     expect(stats).toEqual({ generated: 0, existing: 0, skipped: 3, retried: 1 });
     expect(bad.acked).toBe(false);
     expect(bad.retried).toEqual({ delaySeconds: 120 });
-    expect([junk.acked, old.acked, gone.acked, missing.acked]).toEqual([true, true, true, true]);
+    expect([junk.acked, old.acked, gone.acked, empty.acked]).toEqual([true, true, true, true]);
     expect(t.calls).toEqual(['boom']);
     // No Azure key (previews): nothing to do, nothing piles up.
     const none = msg({ kind: 'clips', vocabId: 'dog' });
@@ -116,8 +119,8 @@ describe('consumer', () => {
       store: store(),
       synth: synth('boom'),
       clips,
-      failed: async (c: Clip, _e: unknown, n: number) => void failed.push([c.ref.vocabId, c.spoken!, n]),
-      made: async (c: Clip) => void made.push(c.spoken!),
+      failed: async (c: Clip, _e: unknown, n: number) => void failed.push([c.vocabId, c.spoken, n]),
+      made: async (c: Clip) => void made.push(c.spoken),
     };
     await consumeClips([msg({ kind: 'clips', vocabId: 'boom' }, QUEUE_MAX_RETRIES)], deps);
     expect(failed).toEqual([]);

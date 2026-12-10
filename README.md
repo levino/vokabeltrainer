@@ -177,33 +177,30 @@ stattdessen `ANTHROPIC_API_KEY=…` in `.dev.vars` eintragen.
 ## Vorlesen und Sprache (Azure AI Speech) 🔊
 
 - **Vorlesen** nur mit Azure-Neural-Stimmen – der Browser liest nie selbst (kein `speechSynthesis`):
-  `GET /api/audio/<vocabId>/<seite>?v=<hash>` (`seite` = `foreign`, `native` oder `foreign.<n>` /
-  `native.<n>` für den n-ten gespeicherten Multiple-Choice-Distraktor). In der URL steht **kein
-  Text**: Vorgelesen wird der in D1 gespeicherte **Sprechtext** (Migration 0026,
-  `src/lib/speech-texts.ts`): `vocab.foreign_speech` / `native_speech` und
-  `vocab_distractors.to_foreign_speech` / `to_native_speech` (JSON-Arrays), normalisiert mit `ttsText`
-  (`src/lib/tts-text.ts`) für die Sprache der Liste. Geschrieben von jedem Schreibpfad (`addVocab`,
-  `updateVocab`, `saveDistractors`; bei geänderter Listensprache neu berechnet). Die Route prüft, dass
-  die Familie das Wort sieht (eigene Listen und Listen ihrer Klassen), liest Sprache und Sprechtext aus
-  D1 und holt den Clip aus **R2** (`vokabeltrainer-audio`, Binding `AUDIO`; Schlüssel
+  `GET /api/audio/<vocabId>/<seite>?v=<hash>` (`seite` = `foreign` oder `native`) bzw.
+  `GET /api/audio/d/<distractorId>?v=<hash>` für eine Multiple-Choice-Antwortmöglichkeit (Tabelle
+  `distractors`). In der URL steht **kein Text**: Der **Sprechtext** wird bei jedem Aufruf aus dem in D1
+  gespeicherten Kartentext berechnet (`vocab.foreign_text` / `native_text` bzw. `distractors.text`,
+  normalisiert mit `ttsText` aus `src/lib/tts-text.ts` für die Sprache der Liste;
+  `src/lib/speech-texts.ts`) – gespeichert wird er nirgends. Die Route prüft, dass die Familie das
+  Wort sieht (eigene Listen und Listen ihrer Klassen), berechnet Sprache und Sprechtext und holt den
+  Clip aus **R2** (`vokabeltrainer-audio`, Binding `AUDIO`; Schlüssel
   `tts/azure/<stimme>/sha256(version, stimme, tempo, sprechtext)` – gleiche Texte teilen sich den Clip)
   oder erzeugt ihn per REST (SSML, `-20 %` Tempo, mp3 24 kHz/48 kbit) und legt ihn ab. Die URLs macht
-  der Server beim Ausliefern der Übungsseite (`withAudio`); `v` ist ein kurzer Hash aus Stimme,
-  Version und Sprechtext, ändert sich also mit dem Text – Browser und PWA-Service-Worker (cache-first
+  der Server beim Ausliefern der Übungsseite (`withAudio`); `v` ist ein kurzer Hash aus Version,
+  Stimme und Sprechtext, ändert sich also mit dem Text – Browser und PWA-Service-Worker (cache-first
   auf `/api/audio/`, `cache-control: private, max-age=31536000, immutable`) spielen nach einer Korrektur
-  nie den alten Clip. Fehlt ein Sprechtext (Altbestand vor dem Backfill), ist das ein Fehler: geloggt,
-  „Kein Ton verfügbar“, das Wort kommt in die Queue (die füllt ihn) – nie der Kartentext als Ersatz.
+  nie den alten Clip. Ergibt der Text nichts Sprechbares (z. B. nur „~“), gibt es keinen 🔊-Knopf.
 - **Vorab erzeugen:** `add_vocab`, `update_vocab`, `update_list` (geänderte Sprache), die
   Eltern-Formulare, Klassenlisten und gespeicherte Distraktoren legen je Wort eine Nachricht
   `{kind: 'clips', vocabId}` in die **Queue** `vokabeltrainer-tts`; ebenso jede Übungsseite für alle
   Wörter ihrer Runde (auch die Wörter, deren Text als MC-Option dient). Der `queue()`-Handler in
-  `src/worker.ts` füllt fehlende Sprechtexte des Worts (Backfill), liest sie aus D1 und erzeugt fehlende
-  Clips (beide Seiten und Distraktoren; vorhandene überspringt er per R2-`head`); Fehler → `retry` mit
+  `src/worker.ts` berechnet die Sprechtexte des Worts und seiner Distraktoren und erzeugt fehlende
+  Clips (vorhandene überspringt er per R2-`head`); Fehler → `retry` mit
   Backoff, nach 5 Versuchen in die Dead-Letter-Queue `vokabeltrainer-tts-dlq`. Hängt die Queue, erzeugt
-  die Abspiel-Route den Clip beim ersten Tippen (≈ 0,8 s). Der tägliche Cron füllt ebenfalls fehlende
-  Sprechtexte. Einmalig nach dem Deploy von Migration 0026 (füllt alle Sprechtexte und erzeugt die
-  Clips): `NODE_USE_ENV_PROXY=1 node scripts/backfill-tts.mjs` (`--dry-run` zählt nur; auch nach einer
-  Änderung von `SSML_VERSION`, dann haben alle Clips neue Schlüssel).
+  die Abspiel-Route den Clip beim ersten Tippen (≈ 0,8 s). Alle Clips vorab erzeugen (z. B. nach einer
+  Änderung von `SSML_VERSION`, dann haben alle Clips neue Schlüssel):
+  `NODE_USE_ENV_PROXY=1 node scripts/backfill-tts.mjs` (`--dry-run` zählt nur).
 - **Stimmen** (`src/lib/voices.ts`): Azure-Standard-Neural-Stimmen (de Katja, en-GB Sonia,
   fr Denise, es Elvira, it Elsa, nl Fenna, pt-PT Raquel, ru Svetlana, pl Zofia, tr Emel, zh Xiaoxiao,
   ja Nanami, el Athina, sv Sofie, da Christel), alle mit `<prosody rate="-20%">` (`SPEAK_RATE`) langsamer
@@ -216,11 +213,11 @@ stattdessen `ANTHROPIC_API_KEY=…` in `.dev.vars` eintragen.
   `src/lib/play-retry.ts`); klappt es nicht, zeigt der Lautsprecher kurz 🔇 und eine kleine Leiste
   „Kein Ton verfügbar“ – nie die Browserstimme. Ohne Azure (Previews ohne Schlüssel) gibt es keine
   🔊-Knöpfe. Die Browser-Spracherkennung (`webkitSpeechRecognition`) ist ebenfalls entfernt.
-- **Fehlerprotokoll** (`tts_failures`, `src/lib/tts-failures.ts`): je Sprache + gespeichertem Sprechtext
+- **Fehlerprotokoll** (`tts_failures`, `src/lib/tts-failures.ts`): je Sprache + Sprechtext
   mit Anzahl, erstem/letztem Auftreten, Quelle (`queue` nach dem letzten Queue-Versuch, `endpoint`,
   `client` = „Kein Ton verfügbar“ über `POST /api/tts-failures`, Login, Kind der Familie,
   begrenzt; der Browser schickt nur die Clip-URL, Text und Sprache liest der Server aus D1),
-  Fehler/Status, Versuchen, R2-Schlüssel und Wort (mit Seite)/Liste/Kind. App-Admins sehen es per
+  Fehler/Status, Versuchen, R2-Schlüssel und Wort (mit Seite und ggf. Antwortmöglichkeit `distractor_id`)/Liste/Kind. App-Admins sehen es per
   MCP-Tool `tts_failures` (Filter `lang`, `since`, `status`, `limit`; `action=resolve` markiert
   erledigt, `action=retry` stellt die Wörter neu in die Queue und erledigt sie bei Erfolg selbst).
 - **Erkennung:** `POST /api/speech?vocab=…&direction=…&target=answer|foreign` mit WAV-Body (im Browser
@@ -318,8 +315,11 @@ plausiblen Ablenkern ist schon Abrufübung (Little, Bjork et al. 2012), das frei
 - **Ablenker:** Claude Haiku 5.5 (`MODEL` in `src/lib/distractors.ts`, Thinking aus, Effort low) schreibt beim
   Anlegen/Ändern eines Worts 3–5 falsche Antworten je Richtung – gleiche Wortart, ähnlich geschrieben
   oder klingend bzw. aus demselben Thema, nie ein Synonym. Das läuft in derselben Queue wie die
-  Vorlese-Clips (`DistractorJob` in `src/lib/tts-queue.ts`) und wird in `vocab_distractors` gespeichert
-  (Migration 0017; veraltet, sobald sich der Worttext ändert). Bestehende Wörter werden beim Üben
+  Vorlese-Clips (`DistractorJob` in `src/lib/tts-queue.ts`) und wird in der Tabelle `distractors`
+  gespeichert (Migration 0027): eine Zeile je Antwortmöglichkeit (`direction`, `position`, `text`,
+  `model` = exakte Modell-ID, `NULL` = von Hand). Ändert sich der Worttext, werden seine Distraktoren
+  gelöscht und neu erzeugt; `vocab.distractors_requested_at` verhindert, dass ein Wort öfter als einmal
+  am Tag in die Queue kommt. Bestehende Wörter werden beim Üben
   nachgezogen (je Aufruf bis zu 100). Eltern können über MCP (`add_vocab`/`update_vocab`,
   `distractors`) eigene angeben. Solange keine da sind (Job noch in der Queue, oder ein fehlgeschlagener
   Claude-Aufruf wird von der Queue geloggt und wiederholt), dienen andere Wörter der Liste als Ablenker
