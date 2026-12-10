@@ -14,7 +14,7 @@ import { conjKey, type FormWarning, tenseLabel, warningText } from '../conjugati
 import * as data from '../db';
 import type { RegisterTool, ToolContext } from './tools';
 import { audit } from '../audit';
-import type { ManageCtx } from '../manage';
+import { type ManageCtx, wakeVocabQueue } from '../manage';
 
 /** Paragraph for the server INSTRUCTIONS. */
 export const CONJ_INSTRUCTIONS = `Verben (experimentell): Verbformen (Konjugation) per add_conjugation an ein Verb einer Liste hängen, z. B. aus einem Foto der Grammatikseite (source=photo). Formen vollständig mit Pronomen („j'ai“, „nous sommes“, „he has got / he's got“). Ergänzt die KI Formen selbst, source=ai: dann erst die Tabelle zeigen und nach Zustimmung mit confirm=true eintragen. Die Kinder üben Verben auf einer eigenen Seite (Link „Verben üben (experimentell)“ unten auf ihrer Startseite), ohne Punkte und nicht in „Heute zu tun“.`;
@@ -34,7 +34,7 @@ const tableText = (verb: string, native: string | null, tense: string, lang: str
 const warningsText = (ws: FormWarning[]) => (ws.length ? `\n⚠️ Bitte prüfen:\n${ws.map((w) => `  ${w.row}: ${warningText(w)}`).join('\n')}` : '');
 
 /** MCP tools for verb forms (experimental, see docs/plans/konjugation.md). Registered by registerTools. */
-export const registerConjTools = (tool: RegisterTool, { db, family, speechQueue }: ToolContext, mctx?: ManageCtx) => {
+export const registerConjTools = (tool: RegisterTool, { db, family, user, speechQueue }: ToolContext, mctx?: ManageCtx) => {
   const log = mctx ? (e: Parameters<typeof audit>[1]) => audit(mctx, e) : async () => {};
   const required = (desc: string) => z.string().refine((s) => s.trim() !== '', 'darf nicht leer sein').describe(desc);
   const listRef = required('Name oder ID der Vokabelliste');
@@ -67,9 +67,10 @@ export const registerConjTools = (tool: RegisterTool, { db, family, speechQueue 
     async (a) => {
       const l = await data.findList(db, family.id, a.list);
       const results: AddConjugationResult[] = [];
-      for (const it of a.items) results.push(await addConjugation(db, family.id, l, it, a.source, { confirm: a.confirm }));
-      // Clips of new verbs: refreshClips (cron) makes them.
+      for (const it of a.items) results.push(await addConjugation(db, family.id, l, it, a.source, { confirm: a.confirm, userId: user.id }));
       const added = results.flatMap((r) => (r.status === 'added' ? [r] : []));
+      // New verbs wait in the word queue (distractors, clips), their forms with them.
+      if (added.some((r) => r.createdVerb)) await wakeVocabQueue(mctx ?? { db, speechQueue });
       if (added.length)
         await log({
           action: 'add_conjugation',

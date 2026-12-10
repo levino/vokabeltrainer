@@ -293,6 +293,13 @@ const adopt = async (db: D1Database, deps: QueueDeps, e: QueuedWord, t: number) 
       db.prepare(`INSERT INTO distractors (id, vocab_id, position, text, model) SELECT ?, ?, ?, ?, ? WHERE ${live}`).bind(optionIds[i], vocabId, i, text, model),
     ),
     ...clips.map((c) => clipInsert(db, c, c.side === 'option' ? { vocabId: null, distractorId: optionIds[c.option!] } : { vocabId, distractorId: null }, t, live)),
+    // Verb forms entered with a new verb (add_conjugation).
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO verb_forms (vocab_id, tense, row, position, text, cue, source, verified_at, notes, created_at)
+         SELECT ?, tense, row, position, text, cue, source, verified_at, notes, created_at FROM vocab_queue_verb_forms WHERE queue_id = ? AND ${live}`,
+      )
+      .bind(vocabId, e.id),
     db.prepare('DELETE FROM vocab_queue WHERE id = ?').bind(e.id),
   );
   await db.batch(stmts);
@@ -337,29 +344,51 @@ const voiceIdSql = (synthId: string, langCol: string) => {
 };
 
 /**
- * Backfill and voice change (cron): finished words whose side or option has
- * no clip of the current voice get their clips made and their audio_clips
- * rows replaced. Words without a voice for a language are left alone.
+ * Backfill and voice change (cron, every 5 minutes – so right after a deploy
+ * too): finished words whose side or option has no clip of the current voice
+ * get their clips and their audio_clips rows replaced. A clip already in R2
+ * (same voice and spoken text → same key) is only checked (head), not made
+ * again. Left alone: languages without a voice and texts with nothing to read
+ * (empty spoken text) – decided here, so such a word is not picked again and
+ * again. Up to `limit` words per run, 8 at a time.
  */
-export const refreshClips = async (db: D1Database, deps: QueueDeps, t = Date.now(), limit = 25) => {
+export const refreshClips = async (db: D1Database, deps: QueueDeps, t = Date.now(), limit = 200) => {
   const { synth } = deps;
   if (!synth || !deps.store) return 0;
   const fv = voiceIdSql(synth.id, 'l.foreign_lang');
   const nv = voiceIdSql(synth.id, 'l.native_lang');
-  const words = (
+  type Candidate = { id: string; list_id: string; foreign_text: string; native_text: string; fm: number; nm: number; om: number } & ListLangs;
+  const candidates = (
     await db
       .prepare(
-        `SELECT v.id, v.list_id, v.foreign_text, v.native_text, l.foreign_lang, l.native_lang FROM vocab v JOIN lists l ON l.id = v.list_id
-         WHERE NOT EXISTS (SELECT 1 FROM vocab_queue q WHERE q.vocab_id = v.id) AND (
-           (${fv} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM audio_clips c WHERE c.vocab_id = v.id AND c.side = 'foreign' AND c.voice = ${fv}))
-           OR (${nv} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM audio_clips c WHERE c.vocab_id = v.id AND c.side = 'native' AND c.voice = ${nv}))
-           OR (${fv} IS NOT NULL AND EXISTS (SELECT 1 FROM distractors d WHERE d.vocab_id = v.id
-                AND NOT EXISTS (SELECT 1 FROM audio_clips c WHERE c.distractor_id = d.id AND c.voice = ${fv}))))
-         ORDER BY random() LIMIT ?`,
+        `SELECT * FROM (
+           SELECT v.id, v.list_id, v.foreign_text, v.native_text, l.foreign_lang, l.native_lang,
+             (${fv} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM audio_clips c WHERE c.vocab_id = v.id AND c.side = 'foreign' AND c.voice = ${fv})) AS fm,
+             (${nv} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM audio_clips c WHERE c.vocab_id = v.id AND c.side = 'native' AND c.voice = ${nv})) AS nm,
+             (${fv} IS NOT NULL AND EXISTS (SELECT 1 FROM distractors d WHERE d.vocab_id = v.id
+                AND NOT EXISTS (SELECT 1 FROM audio_clips c WHERE c.distractor_id = d.id AND c.voice = ${fv}))) AS om
+           FROM vocab v JOIN lists l ON l.id = v.list_id
+           WHERE NOT EXISTS (SELECT 1 FROM vocab_queue q WHERE q.vocab_id = v.id))
+         WHERE fm OR nm OR om ORDER BY id`,
       )
-      .bind(limit)
-      .all<{ id: string; list_id: string; foreign_text: string; native_text: string } & ListLangs>()
+      .all<Candidate>()
   ).results;
+  const words: Candidate[] = [];
+  for (const w of candidates) {
+    if (words.length >= limit) break;
+    let needed = (!!w.fm && !!speechText(w.foreign_text, w.foreign_lang)) || (!!w.nm && !!speechText(w.native_text, w.native_lang));
+    if (!needed && w.om) {
+      const missing = (
+        await db
+          .prepare(`SELECT d.text FROM distractors d JOIN vocab v ON v.id = d.vocab_id JOIN lists l ON l.id = v.list_id
+                    WHERE d.vocab_id = ? AND NOT EXISTS (SELECT 1 FROM audio_clips c WHERE c.distractor_id = d.id AND c.voice = ${fv})`)
+          .bind(w.id)
+          .all<{ text: string }>()
+      ).results;
+      needed = missing.some((o) => !!speechText(o.text, w.foreign_lang));
+    }
+    if (needed) words.push(w);
+  }
   let n = 0;
   for (let i = 0; i < words.length; i += PARALLEL) {
     await Promise.all(
@@ -411,23 +440,3 @@ export const storedClip = async (
   'distractorId' in ref
     ? db.prepare('SELECT r2_key FROM audio_clips WHERE distractor_id = ? AND voice = ? AND spoken = ?').bind(ref.distractorId, voice, spoken).first<{ r2_key: string }>()
     : db.prepare('SELECT r2_key FROM audio_clips WHERE vocab_id = ? AND side = ? AND voice = ? AND spoken = ?').bind(ref.vocabId, ref.side, voice, spoken).first<{ r2_key: string }>();
-
-/** Records a clip the play route made on a miss (transition until refreshClips has run everywhere). */
-export const recordClip = async (
-  db: D1Database,
-  ref: ClipRef,
-  voice: string,
-  spoken: string,
-  r2Key: string,
-  t = Date.now(),
-) => {
-  const isOption = 'distractorId' in ref;
-  await db
-    .prepare(
-      `INSERT OR REPLACE INTO audio_clips (id, vocab_id, distractor_id, side, voice, spoken, r2_key, created_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE ${isOption ? 'EXISTS (SELECT 1 FROM distractors WHERE id = ?3)' : 'EXISTS (SELECT 1 FROM vocab WHERE id = ?2)'}`,
-    )
-    .bind(newId(), isOption ? null : ref.vocabId, isOption ? ref.distractorId : null, isOption ? 'option' : ref.side, voice, spoken, r2Key, t)
-    .run();
-};
-

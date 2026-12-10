@@ -3,8 +3,6 @@ import {
   type AudioStore,
   azureRecognizer,
   azureSynthesizer,
-  cachedSpeech,
-  ensureSpeech,
   judgeSpoken,
   parsePronunciation,
   parseRecognition,
@@ -249,53 +247,6 @@ describe('text to speech', () => {
     expect(await speechCacheKey('azure', en, 'the Dog')).not.toBe(k);
     expect(await speechCacheKey('stub', en, 'the dog')).not.toBe(k);
     expect(await speechCacheKey('azure', voiceFor('de')!, 'the dog')).not.toBe(k);
-  });
-
-  const memoryStore = () => {
-    const m = new Map<string, ArrayBuffer>();
-    const store: AudioStore & { m: typeof m; puts: number } = {
-      m,
-      puts: 0,
-      get: async (k) => (m.has(k) ? { arrayBuffer: async () => m.get(k)! } : null),
-      head: async (k) => (m.has(k) ? {} : null),
-      put: async (k, v) => {
-        store.puts++;
-        m.set(k, v);
-      },
-    };
-    return store;
-  };
-  const countingSynth = () => {
-    const s: Synthesizer & { calls: string[] } = {
-      id: 'test',
-      contentType: 'audio/mpeg',
-      calls: [],
-      synthesize: async (text) => {
-        s.calls.push(text);
-        return new TextEncoder().encode(text).buffer as ArrayBuffer;
-      },
-    };
-    return s;
-  };
-
-  it('synthesizes once, then serves from the store', async () => {
-    const store = memoryStore();
-    const synth = countingSynth();
-    const a = await cachedSpeech(store, synth, 'the dog', 'en');
-    const b = await cachedSpeech(store, synth, 'the dog', 'en');
-    expect([a.cached, b.cached]).toEqual([false, true]);
-    expect(synth.calls).toEqual(['the dog']);
-    expect(new TextDecoder().decode(b.audio)).toBe('the dog');
-    await expect(cachedSpeech(store, synth, 'amo', 'la')).rejects.toBeInstanceOf(SpeechError);
-    await expect(cachedSpeech(store, synth, '', 'en')).rejects.toBeInstanceOf(SpeechError);
-  });
-  it('pre-generation skips existing clips and shares keys with the play route', async () => {
-    const store = memoryStore();
-    const synth = countingSynth();
-    expect(await ensureSpeech(store, synth, 'le chien', 'fr')).toBe(true);
-    expect(await ensureSpeech(store, synth, 'le chien', 'fr')).toBe(false);
-    expect((await cachedSpeech(store, synth, 'le chien', 'fr')).cached).toBe(true);
-    expect(synth.calls).toEqual(['le chien']);
   });
 });
 

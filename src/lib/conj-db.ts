@@ -24,7 +24,8 @@ import {
   rowOfPronoun,
   roundTasks,
 } from './conjugation';
-import { addVocab, assertCanModifyList, getVocabInFamily, type Kid, type List, listVocab, UserError, type Vocab } from './db';
+import { queuedWords, queueNewWords } from './vocab-queue';
+import { assertCanModifyList, getVocabInFamily, type Kid, type List, listVocab, UserError, type Vocab } from './db';
 import { berlinDate } from './exam';
 import { roundCap } from './packages';
 import { type Grade, reviewCard } from './srs';
@@ -123,30 +124,42 @@ export const addConjugation = async (
   list: List,
   input: AddConjugationInput,
   source: FormSource,
-  opts: { confirm?: boolean; t?: number } = {},
+  opts: { confirm?: boolean; t?: number; userId?: string | null } = {},
 ): Promise<AddConjugationResult> => {
   const t = opts.t ?? Date.now();
   await assertCanModifyList(db, familyId, list);
   const tense = tenseOrThrow(input.tense);
-  let verb = await findVerb(db, list, input.verb);
+  // The verb: a word of the list, else one waiting in the word queue (its forms wait with it).
+  const word = await findVerb(db, list, input.verb);
+  const want = normalizeInfinitive(input.verb);
+  const waiting = word
+    ? null
+    : ((await queuedWords(db, list.id)).find((q) => !q.vocab_id && normalizeInfinitive(q.foreign_text) === want) ?? null);
+  const verb = word ?? (waiting && { id: waiting.id, foreign_text: waiting.foreign_text, native_text: waiting.native_text });
   const infinitive = verb?.foreign_text ?? input.verb.trim();
   if (!verb && !input.native?.trim())
     throw new UserError(`„${input.verb}“ steht noch nicht in „${list.name}“. Bitte native (deutsche Bedeutung, z. B. „sein“) angeben, dann lege ich das Verb an.`);
-  if (verb && (await tenseForms(db, verb.id, tense)).length) return { status: 'exists', verb: verb.foreign_text, tense };
+  const formsTable = word ? 'verb_forms' : 'vocab_queue_verb_forms';
+  const owner = word ? 'vocab_id' : 'queue_id';
+  if (verb && (await db.prepare(`SELECT 1 FROM ${formsTable} WHERE ${owner} = ? AND tense = ? LIMIT 1`).bind(verb.id, tense).first()))
+    return { status: 'exists', verb: verb.foreign_text, tense };
   const rows = prepareRows(list.foreign_lang, input.rows);
   const warnings = checkForms(list.foreign_lang, infinitive, tense, rows);
   const base = { verb: infinitive, native: verb?.native_text ?? input.native?.trim() ?? null, tense, rows, warnings };
   if (source === 'ai' && opts.confirm !== true) return { status: 'preview', ...base, createdVerb: !verb };
-  let createdVerb = false;
-  if (!verb) {
-    verb = (await addVocab(db, list, [{ foreign: infinitive, native: input.native!.trim() }])).added[0];
-    createdVerb = true;
+  let ownerId = verb?.id;
+  if (!ownerId) {
+    // A new verb is a new word: through the word queue like every word (distractors, clips).
+    const { queued } = await queueNewWords(db, list.id, [{ foreign: infinitive, native: input.native!.trim() }], opts.userId ?? null, t);
+    if (!queued.length) throw new UserError(`„${infinitive}“ steht schon in „${list.name}“.`);
+    ownerId = queued[0].id;
   }
   const stmt = db.prepare(
-    'INSERT INTO verb_forms (vocab_id, tense, row, position, text, cue, source, verified_at, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    `INSERT INTO ${formsTable} (${owner}, tense, row, position, text, cue, source, verified_at, notes, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
-  await db.batch(rows.map((r) => stmt.bind(verb!.id, tense, r.row, r.position, r.text, r.cue, source, t, r.notes, t)));
-  return { status: 'added', ...base, createdVerb };
+  await db.batch(rows.map((r) => stmt.bind(ownerId, tense, r.row, r.position, r.text, r.cue, source, t, r.notes, t)));
+  return { status: 'added', ...base, createdVerb: !verb };
 };
 
 export interface ConjTable {

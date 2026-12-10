@@ -138,11 +138,13 @@ describe('day record (stored)', () => {
     expect((await playRound(kid, 'mc', 'fr', { words: ids(frWords, 10), answered: 2, startedAt: T + 70_000 }, T + 90_000)).counted).toBe(false);
     expect((await record(kid.id, '2026-12-06'))!.done).toEqual(['en:mc', 'en:oral', 'en:written', 'fr:oral']);
 
-    // French deleted in the evening: its to-dos go (with its words and answers, also the round done); the day is "geschafft".
+    // French deleted in the evening (with its words and answers): its open to-dos go, the one done stays
+    // (sessions.counted – history does not change); the day is "geschafft".
     await data.deleteList(db, fr);
     const evening = await data.kidTodos(db, kid, T + 8 * 3_600_000);
     expect(evening.allDone).toBe(true);
-    expect((await record(kid.id, '2026-12-06'))!.required.sort()).toEqual(['en:mc', 'en:oral', 'en:written']);
+    expect((await record(kid.id, '2026-12-06'))!.required.sort()).toEqual(['en:mc', 'en:oral', 'en:written', 'fr:oral']);
+    expect((await record(kid.id, '2026-12-06'))!.done).toEqual(['en:mc', 'en:oral', 'en:written', 'fr:oral']);
 
     // The night run fixes the required to-dos; later changes never touch them.
     expect(await data.closeDays(db, NIGHT)).toBeGreaterThanOrEqual(1);

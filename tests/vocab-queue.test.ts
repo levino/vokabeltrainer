@@ -3,8 +3,9 @@ import * as data from '../src/lib/db';
 import type { DistractorGenerator } from '../src/lib/distractors';
 import { addVocabWithJobs, updateVocabWithJobs } from '../src/lib/manage';
 import { type AudioStore, clipVoiceId, speechCacheKey, type Synthesizer } from '../src/lib/speech';
+import { addConjugation, listConjugations } from '../src/lib/conj-db';
 import { kickVocabQueue } from '../src/lib/tts-queue';
-import { backoffMs, NO_DEPS, processVocabQueue, type QueueDeps, queuedWords, recordClip, refreshClips, storedClip } from '../src/lib/vocab-queue';
+import { backoffMs, NO_DEPS, processVocabQueue, type QueueDeps, queuedWords, refreshClips, storedClip } from '../src/lib/vocab-queue';
 import { voiceFor } from '../src/lib/voices';
 import { freshDb } from './helpers';
 
@@ -144,7 +145,7 @@ describe('word queue', () => {
 });
 
 describe('clips of finished words', () => {
-  it('makes missing clips of the current voice (backfill, voice change) and records clips the play route made', async () => {
+  it('makes missing clips of the current voice (backfill, voice change)', async () => {
     const { family, list } = await setup('q-refresh');
     await addVocabWithJobs({ db, family }, list, [{ foreign: 'green', native: 'grün', distractors: { to_foreign: ['blue', 'red', 'black'] } }]);
     const [w] = await data.listVocab(db, list.id);
@@ -157,10 +158,40 @@ describe('clips of finished words', () => {
     deps.synth.calls.length = 0;
     await refreshClips(db, deps, Date.now(), 1000);
     expect(deps.synth.calls).not.toContain('green');
-    // A clip made by the play route is recorded (once per side and voice).
-    const en = voiceFor('en')!;
-    await recordClip(db, { vocabId: w.id, side: 'foreign' }, 'other-voice', 'green', 'tts/x');
-    expect(await storedClip(db, { vocabId: w.id, side: 'foreign' }, 'other-voice', 'green')).toEqual({ r2_key: 'tts/x' });
-    expect(await storedClip(db, { vocabId: w.id, side: 'foreign' }, clipVoiceId('azure', en), 'grün')).toBeNull();
+    // A clip whose spoken text no longer fits is not played.
+    expect(await storedClip(db, { vocabId: w.id, side: 'foreign' }, clipVoiceId('azure', voiceFor('en')!), 'grün')).toBeNull();
+  });
+
+  it('leaves out texts with nothing to read, deterministically (not picked again and again)', async () => {
+    const { family, list } = await setup('q-empty');
+    await addVocabWithJobs({ db, family }, list, [{ foreign: '(m)', native: 'männlich' }]);
+    const [w] = await data.listVocab(db, list.id);
+    const deps = { generate: null, synth: synth(), store: store() };
+    await refreshClips(db, deps, Date.now(), 1000);
+    expect((await db.prepare('SELECT side FROM audio_clips WHERE vocab_id = ?').bind(w.id).all<{ side: string }>()).results.map((r) => r.side)).toEqual(['native']);
+    // Only the foreign side is missing, and it has nothing to read: nothing to do any more.
+    deps.synth.calls.length = 0;
+    expect(await refreshClips(db, deps, Date.now(), 1000)).toBe(0);
+    expect(deps.synth.calls).toEqual([]);
+  });
+});
+
+describe('verbs (add_conjugation)', () => {
+  it('a new verb goes through the word queue; its forms wait with it and come with it', async () => {
+    const { family } = await setup('q-verb');
+    const fr = await data.createList(db, family.id, { name: 'Verben', foreign_lang: 'fr' });
+    const r = await addConjugation(db, family.id, fr, { verb: 'être', native: 'sein', tense: 'present', rows: [{ row: '1s', text: 'je suis' }, { row: '3s', text: 'il est' }] }, 'parent');
+    expect(r).toMatchObject({ status: 'added', createdVerb: true });
+    expect(await data.listVocab(db, fr.id)).toEqual([]);
+    // Another tense of the waiting verb waits too; the same tense again is "exists".
+    expect(await addConjugation(db, family.id, fr, { verb: 'être', tense: 'present', rows: [{ row: '1s', text: 'je suis' }] }, 'parent')).toMatchObject({ status: 'exists' });
+    expect(await addConjugation(db, family.id, fr, { verb: 'être', tense: 'passe_compose', rows: [{ row: '1s', text: "j'ai été" }] }, 'parent')).toMatchObject({ status: 'added', createdVerb: false });
+    await processVocabQueue(db, NO_DEPS);
+    const [verb] = await data.listVocab(db, fr.id);
+    expect(verb).toMatchObject({ foreign_text: 'être', native_text: 'sein' });
+    expect((await listConjugations(db, fr)).map((c) => [c.tense, c.forms.map((f) => f.text)])).toEqual([
+      ['passe_compose', ["j'ai été"]],
+      ['present', ['je suis', 'il est']],
+    ]);
   });
 });

@@ -178,32 +178,6 @@ export interface AudioStore {
   put(key: string, value: ArrayBuffer, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
 }
 
-/** The clip of a stored spoken text in `lang`: from the store, else
- * synthesized and stored. Same text and voice → same key (shared by words). */
-export const cachedSpeech = async (store: AudioStore | null, synth: Synthesizer, spoken: string, lang: string) => {
-  const voice = voiceFor(lang);
-  if (!voice) throw new SpeechError('Für diese Sprache gibt es keine Stimme.', 'nothing');
-  if (!spoken) throw new SpeechError('Hier gibt es nichts vorzulesen.', 'nothing');
-  const key = await speechCacheKey(synth.id, voice, spoken);
-  const hit = await store?.get(key);
-  if (hit) return { audio: await hit.arrayBuffer(), cached: true };
-  const audio = await synth.synthesize(spoken, voice);
-  await store?.put(key, audio, { httpMetadata: { contentType: synth.contentType } });
-  return { audio, cached: false };
-};
-
-/** Pre-generation (queue consumer): makes sure the clip of a stored spoken
- * text exists, without downloading it. Returns false when it was already there. */
-export const ensureSpeech = async (store: AudioStore, synth: Synthesizer, spoken: string, lang: string) => {
-  const voice = voiceFor(lang);
-  if (!voice || !spoken) return false;
-  const key = await speechCacheKey(synth.id, voice, spoken);
-  if (await store.head(key)) return false;
-  const audio = await synth.synthesize(spoken, voice);
-  await store.put(key, audio, { httpMetadata: { contentType: synth.contentType } });
-  return true;
-};
-
 // ─────────────────────────────── speech to text ───────────────────────────────
 
 export interface WordScore {

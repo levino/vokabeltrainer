@@ -1,5 +1,5 @@
 import { berlinDate, berlinDayStart } from '../exam';
-import { countedRounds, examForKidSql, type Kid, kidById, kidExams, roundDoneKeys, roundOf, todayRecord, UserError } from '../db';
+import { countedRounds, countsWhenFinished, examForKidSql, type Kid, kidById, kidExams, roundDoneKeys, roundOf, todayRecord, UserError } from '../db';
 import { LEARNING_ANSWERS, loadCardStates } from '../answers';
 import { doneKey } from '../plan';
 import { DAY, masteryOf } from '../srs';
@@ -138,17 +138,17 @@ export const roundFinishedAt = (startedAt: number, durationMs: number | null | u
   return Math.min(t, startedAt + Math.max(0, Math.min(MAX_ROUND_DURATION, durationMs!)));
 };
 
-/** A learning round is over: marks its session finished and books its bonus
- * points when it counts (at least half of its tasks answered, computed from
- * its answers – roundOf). "Heute zu tun" follows from the counted rounds. */
+/** A learning round is over: marks its session finished – and whether it
+ * counts (at least half of its tasks answered, sessions.counted) – and books
+ * its bonus points when it does. "Heute zu tun" follows from the counted rounds. */
 export const recordRound = async (db: D1Database, kid: KidRef, r: RoundInput, t = now()) => {
   if (!/^[\w-]{8,64}$/.test(r.id)) throw new UserError('Ungültige Runde.');
   const before = await roundOf(db, kid.id, r.id);
   if (!before) return { counted: false, startedAt: t, perfect: false };
   if (before.finished_at == null)
     await db
-      .prepare('UPDATE sessions SET finished_at = ? WHERE id = ? AND finished_at IS NULL')
-      .bind(roundFinishedAt(before.started_at, r.durationMs, t), r.id)
+      .prepare('UPDATE sessions SET finished_at = ?, counted = ? WHERE id = ? AND finished_at IS NULL')
+      .bind(roundFinishedAt(before.started_at, r.durationMs, t), countsWhenFinished(before) ? 1 : 0, r.id)
       .run();
   const round = (await roundOf(db, kid.id, r.id))!;
   const perfect = isPerfectRound(round.answered, round.first_try_good);

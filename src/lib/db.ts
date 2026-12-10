@@ -1538,16 +1538,16 @@ export const saveTestReading = async (db: D1Database, test: Test, results: TestR
 export const finishTest = async (db: D1Database, kid: Kid, test: Test, t = now()) => {
   if (test.kid_id !== kid.id) throw new UserError('Dieser Test gehört einem anderen Kind.');
   if (!test.results) throw new UserError('Mach erst ein Foto von deinem Zettel.');
-  const claimed = await db.prepare('UPDATE sessions SET finished_at = ? WHERE id = ? AND finished_at IS NULL').bind(t, test.id).run();
+  const counted = roundCounts(test.results.filter((r) => r.read).length, test.total);
+  const claimed = await db.prepare('UPDATE sessions SET finished_at = ?, counted = ? WHERE id = ? AND finished_at IS NULL').bind(t, counted ? 1 : 0, test.id).run();
   const done = (await loadTest(db, 'WHERE s.id = ?', test.id))!;
   const score = done.score ?? 0;
   if (!claimed.meta.changes) return { score, total: done.total, alreadyFinished: true, counted: false };
-  const answered = done.results!.filter((r) => r.read).length;
   return {
     score,
     total: done.total,
     alreadyFinished: false,
-    counted: roundCounts(answered, done.total),
+    counted,
     wrong: done.items.filter((it) => done.results!.find((r) => r.n === it.n)?.grade === 'again').map((it) => it.vocab_id),
   };
 };
@@ -1917,36 +1917,35 @@ export interface RoundRow {
 const FIRST_ANSWER = `NOT EXISTS (SELECT 1 FROM answers b WHERE b.session_id = a.session_id AND b.vocab_id = a.vocab_id
   AND (b.at < a.at OR (b.at = a.at AND b.rowid < a.rowid)))`;
 
-const ROUND_SQL = `SELECT s.id, s.kind, s.exam_id, s.lang, s.started_at, s.finished_at,
+const ROUND_SQL = `SELECT s.id, s.kind, s.exam_id, s.lang, s.started_at, s.finished_at, s.counted,
     (SELECT COUNT(*) FROM session_words w WHERE w.session_id = s.id AND w.intro = 0) AS tasks,
     (SELECT COUNT(DISTINCT a.vocab_id) FROM answers a WHERE a.session_id = s.id AND (s.kind <> 'daily_written' OR a.given IS NOT NULL)) AS answered,
     (SELECT COUNT(*) FROM answers a WHERE a.session_id = s.id AND a.result <> 'wrong' AND ${FIRST_ANSWER}) AS first_try_good
   FROM sessions s`;
 const withStyle = (r: Omit<RoundRow, 'style'>): RoundRow => ({ ...r, style: KIND_STYLE[r.kind] ?? null });
 
-/** The rounds of a kid finished in (from, to] that count (roundCounts). */
+/** The rounds of a kid finished in (from, to] that count (sessions.counted,
+ * fixed when the round was finished – a deleted list does not change it). */
 export const countedRounds = async (db: D1Database, kidId: string, from: number, to: number): Promise<RoundRow[]> =>
   (
     await db
-      .prepare(
-        `${ROUND_SQL} WHERE s.student_id = ?1 AND s.finished_at > ?2 AND s.finished_at <= ?3 AND s.kind NOT IN ('legacy', 'practice', 'exam_training_test')
-         ORDER BY s.finished_at`,
-      )
+      .prepare(`${ROUND_SQL} WHERE s.student_id = ?1 AND s.counted = 1 AND s.finished_at > ?2 AND s.finished_at <= ?3 ORDER BY s.finished_at`)
       .bind(kidId, from, to)
       .all<Omit<RoundRow, 'style'>>()
-  ).results
-    .filter((r) => roundCounts(r.answered, r.tasks))
-    .map(withStyle);
+  ).results.map(withStyle);
+
+/** Whether a round counts when it is finished now (at least half of its tasks answered). */
+export const countsWhenFinished = (r: Pick<RoundRow, 'kind' | 'answered' | 'tasks'>) =>
+  !['legacy', 'practice', 'exam_training_test'].includes(r.kind) && roundCounts(r.answered, r.tasks);
 
 /** One round of the kid with its numbers (finished or not); counted = finished and counts. */
 export const roundOf = async (db: D1Database, kidId: string, id: string) => {
-  const r = await db.prepare(`${ROUND_SQL} WHERE s.id = ? AND s.student_id = ?`).bind(id, kidId).first<Omit<RoundRow, 'style'> & { finished_at: number | null }>();
+  const r = await db
+    .prepare(`${ROUND_SQL} WHERE s.id = ? AND s.student_id = ?`)
+    .bind(id, kidId)
+    .first<Omit<RoundRow, 'style'> & { finished_at: number | null; counted: number }>();
   if (!r) return null;
-  return {
-    ...withStyle({ ...r, finished_at: r.finished_at ?? 0 }),
-    finished_at: r.finished_at,
-    counted: r.finished_at != null && !['legacy', 'practice', 'exam_training_test'].includes(r.kind) && roundCounts(r.answered, r.tasks),
-  };
+  return { ...withStyle({ ...r, finished_at: r.finished_at ?? 0 }), finished_at: r.finished_at, counted: r.counted === 1 };
 };
 
 /** Language × style keys (plan.ts doneKey) of a set of rounds. */

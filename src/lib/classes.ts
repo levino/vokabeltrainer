@@ -10,7 +10,6 @@ import {
   type List,
   type ListWithCount,
   listVocab,
-  addVocab,
   type User,
   UserError,
 } from './db';

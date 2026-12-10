@@ -99,8 +99,9 @@ geübten (als Übung), dann mit weiteren neuen. Weniger nur, wenn die Sprache in
 Es gibt kein „fertig für heute“. Nichts türmt sich auf: nach einem ausgelassenen Tag stehen einfach wieder die heutigen
 Aufgaben da. Am **Testtag** einer Sprache sind ihre Aufgaben freiwillig. Abgehakt wird eine Aufgabe,
 sobald heute eine zählende Runde in dieser Sprache und Art fertig wurde (`POST /api/rounds` beendet die
-Sitzung in `sessions`; der Test bucht sich selbst beim „Fertig“). „Erledigt“ wird aus den beendeten
-Sitzungen abgeleitet, nicht gespeichert.
+Sitzung in `sessions`; der Test bucht sich selbst beim „Fertig“). Ob eine Runde zählt, wird beim Beenden
+festgehalten (`sessions.counted`, Migration 0030); „erledigt“, Serie und Wochenziel lesen nur das. So
+ändert eine später gelöschte Liste (mit ihren Wörtern und Antworten) die Geschichte nicht.
 
 **Runden entstehen erst beim Antippen** (Tabellen `sessions` + `session_words`): Erst dann werden die
 Wörter gewählt und die Runde mit ihren Karten (Inhalte kopiert) gespeichert. Jede Antwort zählt sofort
@@ -139,7 +140,7 @@ MC-Antworten auf schon bekannte Wörter und „Zum Schluss nochmal“ sind Übun
 
 **Tagesbilanz** (`src/lib/day-record.ts`, Tabelle `day_tasks`): Für jedes Kind und jeden deutschen
 Kalendertag steht fest, was **Pflicht** war (eine Zeile je Aufgabe, z. B. Sprache `en` + Art `written`);
-was **erledigt** wurde, ergibt sich aus den beendeten Sitzungen des Tages. Während des Tages wird der Eintrag bei jeder Berechnung von „Heute zu
+was **erledigt** wurde, ergibt sich aus den gezählten Runden des Tages (`sessions.counted`). Während des Tages wird der Eintrag bei jeder Berechnung von „Heute zu
 tun“ nachgeführt (neue Aufgaben kommen dazu, offene Aufgaben einer gelöschten/pausierten Liste fallen
 weg, erledigte bleiben) und jede fertige Runde eingetragen. **Nachts um 03:00 deutscher Zeit**
 (Cron `0 1 * * *` und `0 2 * * *` UTC, es arbeitet nur der Lauf, der in Deutschland 3 Uhr ist;
@@ -196,7 +197,8 @@ stattdessen `ANTHROPIC_API_KEY=…` in `.dev.vars` eintragen.
   auf `/api/audio/`, `cache-control: private, max-age=31536000, immutable`) spielen nach einer Korrektur
   nie den alten Clip. Ergibt der Text nichts Sprechbares (z. B. nur „~“), gibt es keinen 🔊-Knopf.
 - **Wörter entstehen über eine Warteschlange** (`vocab_queue`, Migration 0029, `src/lib/vocab-queue.ts`):
-  `add_vocab`, `update_vocab`, die Eltern-Formulare und Klassenlisten schreiben nur dorthin (Tags und
+  `add_vocab`, `update_vocab`, `add_conjugation` (neue Verben; ihre Formen warten in
+  `vocab_queue_verb_forms`), die Eltern-Formulare und Klassenlisten schreiben nur dorthin (Tags und
   von Hand vorgegebene Ablenker als eigene Zeilen); in `vocab` stehen nur fertige Wörter. Der Worker
   (8 parallel) macht je Eintrag die Ablenker (Haiku), die Clips beider Seiten und aller Optionen in R2
   und übernimmt das Wort dann in **einem** D1-Batch (vocab, distractors, `audio_clips`, vocab_tags,
@@ -204,10 +206,12 @@ stattdessen `ANTHROPIC_API_KEY=…` in `.dev.vars` eintragen.
   (Backoff über `next_attempt_at`, Fehler in `last_error` und `tts_failures`) übernimmt der Cron alle
   5 Minuten. Die Eltern sehen offene Einträge als „wird vorbereitet“. Ohne Queue (Previews, Tests) wird
   sofort übernommen, ohne Haiku/Azure ohne Ablenker und Clips.
-- **Abspielen:** die Route liest den R2-Schlüssel aus `audio_clips` (Stimme = `clipVoiceId`: Synthesizer,
-  Stimme, Tempo, SSML-Version). Fehlt er (Wörter von vor `audio_clips`, Stimmwechsel), erzeugt sie den
-  Clip beim ersten Tippen und trägt ihn ein (Übergang); der Cron (`refreshClips`) zieht fehlende Clips der
-  aktuellen Stimme im Hintergrund nach.
+- **Abspielen:** die Route spielt nur ab: sie liest den R2-Schlüssel aus `audio_clips` (Stimme =
+  `clipVoiceId`: Synthesizer, Stimme, Tempo, SSML-Version); fehlt er, „Kein Ton verfügbar“. Fehlende
+  Clips der aktuellen Stimme (Bestandswörter nach dem Deploy, Stimmwechsel) zieht der Cron alle 5 Minuten
+  nach (`refreshClips`, bis 200 Wörter je Lauf, 8 parallel): ein Clip, der in R2 schon liegt (gleicher
+  Schlüssel aus Stimme und Text), wird nur per `head` geprüft und eingetragen, sonst neu erzeugt. Texte
+  ohne Sprechbares werden dabei ausgelassen.
 - **Stimmen** (`src/lib/voices.ts`): Azure-Standard-Neural-Stimmen (de Katja, en-GB Sonia,
   fr Denise, es Elvira, it Elsa, nl Fenna, pt-PT Raquel, ru Svetlana, pl Zofia, tr Emel, zh Xiaoxiao,
   ja Nanami, el Athina, sv Sofie, da Christel), alle mit `<prosody rate="-20%">` (`SPEAK_RATE`) langsamer

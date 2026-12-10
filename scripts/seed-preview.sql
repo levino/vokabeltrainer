@@ -97,8 +97,8 @@ SELECT 'demo-exam-en1', id FROM vocab WHERE list_id = 'demo-list-en1' AND positi
 
 -- Yesterday's to-do rounds (written and oral, over the words Mia knows), so
 -- the week view shows a complete day for Mia.
-INSERT OR IGNORE INTO sessions (id, student_id, kind, lang, started_at, finished_at)
-SELECT 'demo-round-' || r.column1, 'demo-kid-mia', r.column1, 'en', t.now - 86400000 - 600000, t.now - 86400000
+INSERT OR IGNORE INTO sessions (id, student_id, kind, lang, started_at, finished_at, counted)
+SELECT 'demo-round-' || r.column1, 'demo-kid-mia', r.column1, 'en', t.now - 86400000 - 600000, t.now - 86400000, 1
 FROM (SELECT CAST(strftime('%s','now') AS INTEGER) * 1000 AS now) t, (VALUES ('written'), ('oral')) r;
 INSERT OR IGNORE INTO session_words (session_id, position, vocab_id)
 SELECT 'demo-round-' || r.column1, v.position, v.id
