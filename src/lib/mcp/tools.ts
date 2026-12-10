@@ -10,7 +10,8 @@ import { planSettings } from '../day-record';
 import { NEW_WORDS_PER_ROUND } from '../packages';
 import { STYLE_LABEL } from '../plan';
 import { levelSummary } from '../srs';
-import { enqueueClips, type JobQueue } from '../tts-queue';
+import type { JobQueue } from '../tts-queue';
+import { queuedWords, queueWordChange } from '../vocab-queue';
 import { formatTtsFailure, listTtsFailures, markTtsFailuresResolved } from '../tts-failures';
 import {
   addVocabWithJobs,
@@ -32,6 +33,7 @@ import {
   updateKidLogged,
   updateListChecked,
   updateVocabWithJobs,
+  wakeVocabQueue,
 } from '../manage';
 import { actorOf, audit, AUDIT_DEFAULT_LIMIT, formatAudit, listAudit } from '../audit';
 import { classLabel, classListImpact, myClasses, classLists } from '../classes';
@@ -65,8 +67,8 @@ Klassenlisten und Klassentests dürfen alle Familien der Klasse anlegen, ändern
 Nichts erfinden: Wörter nur aus Unterlagen des Menschen übernehmen; bei Unklarheit nachfragen. Löschen nur nach ausdrücklicher Zustimmung (erst Vorschau, dann confirm=true).
 ${CONJ_INSTRUCTIONS}`;
 
-const kidLine = (k: Kid) => {
-  const s = planSettings(k);
+const kidLine = async (db: D1Database, k: Kid) => {
+  const s = await data.kidSettings(db, k.id);
   return `${k.emoji} ${k.name} (id ${k.id}) · ${k.session_size} Aufgaben/Runde · bis ${NEW_WORDS_PER_ROUND} neue Wörter/Runde, ${data.newWordsPerDay(k)} pro Tag und Sprache · Sprachen: ${s.langs ? s.langs.map(languageName).join(', ') : 'alle'} · Aufgaben: ${s.styles.length === 3 ? 'alle' : s.styles.map((x) => STYLE_LABEL[x]).join(', ')}`;
 };
 
@@ -98,12 +100,11 @@ const listRef = required('Name oder ID der Vokabelliste');
 const optBool = (desc: string) => z.boolean().describe(desc).optional();
 const distractorsArg = z
   .object({
-    to_foreign: z.array(z.string()).max(5).optional().describe('Falsche Antworten in der Fremdsprache (für Deutsch → Fremdsprache)'),
-    to_native: z.array(z.string()).max(5).optional().describe('Falsche Antworten auf Deutsch (für Fremdsprache → Deutsch)'),
+    to_foreign: z.array(z.string()).max(5).optional().describe('Falsche Antworten in der Fremdsprache (gefragt wird Deutsch → Fremdsprache)'),
   })
   .optional()
   .describe(
-    'Optional: 3–5 falsche Antwortmöglichkeiten je Richtung für das Multiple Choice neuer Wörter (gleiche Wortart, ähnlich, aber eindeutig falsch – nie ein Synonym). Ohne Angabe erzeugt die App sie selbst.',
+    'Optional: 3–5 falsche Antwortmöglichkeiten für das Multiple Choice neuer Wörter (gleiche Wortart, ähnlich, aber eindeutig falsch – nie ein Synonym). Ohne Angabe erzeugt die App sie selbst.',
   );
 const vocabItem = z.object({
   foreign: z.string().describe('Wort/Ausdruck in der Fremdsprache, z. B. "the dog" oder "avoir faim"'),
@@ -163,7 +164,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       const [kids, lists] = await Promise.all([data.listKids(db, family.id), data.listLists(db, family.id)]);
       const lines = [family.name, '', `Kinder (${kids.length}):`];
       for (const k of kids) {
-        lines.push(`- ${kidLine(k)}`);
+        lines.push(`- ${await kidLine(db, k)}`);
         for (const a of await data.kidAssignments(db, k.id))
           lines.push(`    lernt „${a.name}“${a.active ? '' : ' – pausiert'}`);
         for (const e of await data.kidExams(db, k)) lines.push(`    Vokabeltest ${examLine(e)}`);
@@ -201,7 +202,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         session_size: kidSettingsSchema.session_size,
       },
     },
-    async (a) => `Angelegt: ${kidLine(await createKidLogged(mctx, a))}`,
+    async (a) => `Angelegt: ${await kidLine(db, await createKidLogged(mctx, a))}`,
   );
 
   tool(
@@ -223,7 +224,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     async ({ kid: ref, daily_goal, weekly_goal, languages, task_types, ...patch }) => {
       const kid = await data.findKid(db, family.id, ref);
       const { kid: next, goals } = await updateKidLogged(mctx, kid, { ...patch, plan_langs: languages, plan_styles: task_types }, { daily: daily_goal, weekly: weekly_goal });
-      return `Gespeichert: ${kidLine(next)} · Tagesziel ${goals.daily} Karten · Wochenziel ${goals.weekly} Tage`;
+      return `Gespeichert: ${await kidLine(db, next)} · Tagesziel ${goals.daily} Karten · Wochenziel ${goals.weekly} Tage`;
     },
   );
 
@@ -332,8 +333,17 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     },
     async (a) => {
       const l = await data.findList(db, family.id, a.list);
-      const all = await data.listTaggedVocab(db, l.id);
-      if (!all.length) return `„${l.name}“ ist noch leer.`;
+      const [all, queued] = await Promise.all([data.listTaggedVocab(db, l.id), queuedWords(db, l.id)]);
+      const pending = queued.length
+        ? [
+            `Wird vorbereitet (${queued.length}; Antwortmöglichkeiten und Vorlesen entstehen gerade):`,
+            ...queued.map(
+              (q) =>
+                `- ${q.foreign_text} = ${q.native_text}${q.vocab_id ? ` (Änderung von [id ${q.vocab_id}])` : ''}${q.last_error ? ` · hängt (${q.attempts} Versuche): ${q.last_error}` : ''}`,
+            ),
+          ]
+        : [];
+      if (!all.length) return [`„${l.name}“ ist noch leer.`, ...pending].join('\n');
       const want = a.tag?.trim() ? data.tagKey(a.tag) : null;
       const shown = all.map((w, i) => ({ w, n: i + 1 })).filter(({ w }) => !want || w.tags.some((t) => data.tagKey(t) === want));
       if (!shown.length) return `In „${l.name}“ hat kein Wort den Tag „${a.tag}“. Tags zeigt list_tags.`;
@@ -343,6 +353,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
           ({ w, n }) =>
             `${n}. ${w.foreign_text} = ${w.native_text}${w.example ? ` · Bsp.: ${w.example}` : ''}${w.notes ? ` · Hinweis: ${w.notes}` : ''}${tagsText(w.tags)} [id ${w.id}]`,
         ),
+        ...pending,
       ].join('\n');
     },
   );
@@ -447,7 +458,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     async (a) => {
       const kid = await data.findKid(db, family.id, a.kid);
       const l = await data.findList(db, family.id, a.list);
-      await assignListLogged(mctx, kid, l, 'to_foreign');
+      await assignListLogged(mctx, kid, l);
       return `${kid.name} lernt jetzt „${l.name}“.`;
     },
   );
@@ -512,7 +523,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         'Details:',
         `Heute: ${p.reviewsToday} Abfragen, davon ${p.correctToday} gewusst`,
         `Heute zu tun: ${todos.items.filter((i) => i.done).length} von ${todos.items.length} erledigt${todos.items.length ? ` (${todos.items.map((i) => `${i.done ? '✅' : i.started ? '⏸️' : '⬜'} ${i.title}${i.started ? ` (angefangen${i.style !== 'written' ? `, ${i.started.answered} von ${i.started.tasks}` : ''})` : ''}${i.tag ? ` – ${i.tag}` : ''}${i.optional ? ' (freiwillig, Testtag)' : ''}`).join('; ')})` : ''}`,
-        `Einstellungen: ${kidLine(kid)}`,
+        `Einstellungen: ${await kidLine(db, kid)}`,
         ...intros
           .filter((l) => l.exams.length)
           .map((l) => `Testwörter ${languageName(l.lang)}: ${l.exams.map((e) => `Test am ${dateLabel(e.date)}: die nächste Multiple-Choice-Runde führt ${e.introduce.length} Testwörter ein (noch ${e.stillNew} nie geübt; alle spätestens 3 Tage vorher)${e.fits ? '' : ' – WARNUNG: bei höchstens 10 neuen Wörtern pro Tag nicht rechtzeitig zu schaffen'}`).join('; ')}`),
@@ -828,12 +839,21 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         return `${n} Eintr${n === 1 ? 'ag' : 'äge'} als erledigt markiert.`;
       }
       if (action === 'retry') {
-        if (!ctx.speechQueue) throw new UserError('Die TTS-Queue ist hier nicht verfügbar.');
         const withWord = rows.filter((r) => r.vocab_id);
-        const n = await enqueueClips(ctx.speechQueue, withWord.map((r) => r.vocab_id!), { retry: true });
+        const ids = [...new Set(withWord.map((r) => r.vocab_id!))];
+        let n = 0;
+        for (const vid of ids) {
+          const v = await db.prepare('SELECT * FROM vocab WHERE id = ?').bind(vid).first<data.Vocab>();
+          if (!v) continue;
+          // Same texts and distractors: the worker makes the missing clips again.
+          await queueWordChange(db, v, v, undefined, user.id);
+          n++;
+        }
+        if (n) await markTtsFailuresResolved(db, withWord.map((r) => r.id));
+        await wakeVocabQueue(mctx);
         const without = rows.length - withWord.length;
         return (
-          `${n} Wort${n === 1 ? '' : 'e'} neu in die Queue gestellt (alle Clips des Worts); gelingt die Erzeugung, wird der Eintrag automatisch erledigt.` +
+          `${n} Wort${n === 1 ? '' : 'e'} neu in die Warteschlange gestellt (alle Clips des Worts); schlägt die Erzeugung wieder fehl, erscheint der Eintrag erneut.` +
           (without ? ` ${without} Eintr${without === 1 ? 'ag' : 'äge'} ohne Wort-ID (ältere Einträge) können nicht neu erzeugt werden.` : '')
         );
       }

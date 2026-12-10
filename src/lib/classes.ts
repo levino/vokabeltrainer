@@ -1,4 +1,5 @@
 import { newId } from './crypto';
+import { queueNewWords } from './vocab-queue';
 import {
   assertCanModifyList,
   assertListNameFree,
@@ -9,7 +10,6 @@ import {
   type List,
   type ListWithCount,
   listVocab,
-  addVocab,
   type User,
   UserError,
 } from './db';
@@ -40,7 +40,7 @@ import {
  * db.visibleToFamilySql('e', '?'), guard update/delete with
  * db.canModifyOwned, and default to the family's only class like create_list
  * does. Exam *results* stay per kid, like learning progress. Kids targeted by
- * a class exam: class_kids.
+ * a class exam: class_students.
  */
 
 export type ClassRole = 'admin' | 'member';
@@ -75,7 +75,7 @@ export const myClasses = async (db: D1Database, familyId: string): Promise<MyCla
       .prepare(
         `SELECT c.id, c.name, c.school, c.created_at, c.idp_project_id, m.role,
                 (SELECT COUNT(*) FROM class_members o WHERE o.class_id = c.id) AS family_count,
-                (SELECT COUNT(*) FROM class_kids ck WHERE ck.class_id = c.id) AS kid_count
+                (SELECT COUNT(*) FROM class_students ck WHERE ck.class_id = c.id) AS kid_count
          FROM classes c JOIN class_members m ON m.class_id = c.id
          WHERE m.family_id = ? ORDER BY m.created_at`,
       )
@@ -85,7 +85,7 @@ export const myClasses = async (db: D1Database, familyId: string): Promise<MyCla
   const kids = (
     await db
       .prepare(
-        `SELECT ck.class_id, k.id, k.name, k.emoji FROM class_kids ck JOIN kids k ON k.id = ck.kid_id
+        `SELECT ck.class_id, k.id, k.name, k.emoji FROM class_students ck JOIN students k ON k.id = ck.student_id
          WHERE k.family_id = ? ORDER BY k.created_at`,
       )
       .bind(familyId)
@@ -173,27 +173,38 @@ export const shareList = async (db: D1Database, familyId: string, list: List, c:
 };
 
 /** Copies a (class) list with its words into the family, to change it
- * privately. Progress does not carry over (the copy has new words). */
-export const copyList = async (db: D1Database, familyId: string, list: List, name?: string) => {
+ * privately. Progress does not carry over (the copy has new words). The words
+ * go through vocab_queue (with the distractors of the originals); the caller
+ * wakes the worker (manage.ts#copyListLogged). */
+export const copyList = async (db: D1Database, familyId: string, list: List, name?: string, userId: string | null = null) => {
   const copy = await createList(db, familyId, {
     name: name?.trim() || list.name,
     foreign_lang: list.foreign_lang,
     native_lang: list.native_lang,
   });
   const words = await listVocab(db, list.id);
-  const { added } = await addVocab(
+  const options = new Map<string, string[]>();
+  for (const d of (
+    await db
+      .prepare('SELECT d.vocab_id, d.text FROM distractors d JOIN vocab v ON v.id = d.vocab_id WHERE v.list_id = ? ORDER BY d.vocab_id, d.position')
+      .bind(list.id)
+      .all<{ vocab_id: string; text: string }>()
+  ).results)
+    options.set(d.vocab_id, [...(options.get(d.vocab_id) ?? []), d.text]);
+  const { queued } = await queueNewWords(
     db,
-    copy,
-    words.map((w) => ({ foreign: w.foreign_text, native: w.native_text, example: w.example, notes: w.notes })),
+    copy.id,
+    words.map((w) => ({ foreign: w.foreign_text, native: w.native_text, example: w.example, notes: w.notes, distractors: options.get(w.id) })),
+    userId,
   );
-  return { list: copy, words: added.length };
+  return { list: copy, words: queued.length };
 };
 
 /** Puts one of the family's kids into a class; optionally assigns all lists
- * of the class to the kid (both directions; existing assignments stay). */
+ * of the class to the kid (existing assignments stay). */
 export const addKidToClass = async (db: D1Database, kid: Kid, c: MyClass, opts: { assignLists?: boolean } = {}) => {
   await db
-    .prepare('INSERT OR IGNORE INTO class_kids (class_id, kid_id, created_at) VALUES (?, ?, ?)')
+    .prepare('INSERT OR IGNORE INTO class_students (class_id, student_id, created_at) VALUES (?, ?, ?)')
     .bind(c.id, kid.id, now())
     .run();
   let assigned = 0;
@@ -202,19 +213,19 @@ export const addKidToClass = async (db: D1Database, kid: Kid, c: MyClass, opts: 
       await db
         .prepare(
           `SELECT l.* FROM lists l WHERE l.class_id = ?
-           AND NOT EXISTS (SELECT 1 FROM kid_lists kl WHERE kl.kid_id = ? AND kl.list_id = l.id)`,
+           AND NOT EXISTS (SELECT 1 FROM student_lists kl WHERE kl.student_id = ? AND kl.list_id = l.id)`,
         )
         .bind(c.id, kid.id)
         .all<List>()
     ).results;
-    for (const l of lists) await assignList(db, kid, l, 'both');
+    for (const l of lists) await assignList(db, kid, l);
     assigned = lists.length;
   }
   return { assigned };
 };
 
 export const removeKidFromClass = (db: D1Database, kid: Kid, c: MyClass) =>
-  db.prepare('DELETE FROM class_kids WHERE class_id = ? AND kid_id = ?').bind(c.id, kid.id).run();
+  db.prepare('DELETE FROM class_students WHERE class_id = ? AND student_id = ?').bind(c.id, kid.id).run();
 
 /** The family leaves a class: its kids leave the class and stop learning the
  * class lists (their progress stays stored). Lists the family created stay
@@ -224,12 +235,12 @@ export const leaveClass = async (db: D1Database, familyId: string, c: MyClass) =
   await db.batch([
     db
       .prepare(
-        `DELETE FROM kid_lists WHERE kid_id IN (SELECT id FROM kids WHERE family_id = ?1)
+        `DELETE FROM student_lists WHERE student_id IN (SELECT id FROM students WHERE family_id = ?1)
          AND list_id IN (SELECT id FROM lists WHERE class_id = ?2)`,
       )
       .bind(familyId, c.id),
     db
-      .prepare('DELETE FROM class_kids WHERE class_id = ?2 AND kid_id IN (SELECT id FROM kids WHERE family_id = ?1)')
+      .prepare('DELETE FROM class_students WHERE class_id = ?2 AND student_id IN (SELECT id FROM students WHERE family_id = ?1)')
       .bind(familyId, c.id),
     db.prepare('DELETE FROM class_members WHERE class_id = ? AND family_id = ?').bind(c.id, familyId),
   ]);
@@ -253,8 +264,8 @@ export const leaveClass = async (db: D1Database, familyId: string, c: MyClass) =
 export const classListImpact = async (db: D1Database, list: List) =>
   db
     .prepare(
-      `SELECT COUNT(DISTINCT kl.kid_id) AS kids, COUNT(DISTINCT k.family_id) AS families
-       FROM kid_lists kl JOIN kids k ON k.id = kl.kid_id WHERE kl.list_id = ?`,
+      `SELECT COUNT(DISTINCT kl.student_id) AS kids, COUNT(DISTINCT k.family_id) AS families
+       FROM student_lists kl JOIN students k ON k.id = kl.student_id WHERE kl.list_id = ?`,
     )
     .bind(list.id)
     .first<{ kids: number; families: number }>();

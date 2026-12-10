@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as data from '../src/lib/db';
 import { berlinDate, examWordsPerRound } from '../src/lib/exam';
-import { freshDb } from './helpers';
+import { answer as record, freshDb } from './helpers';
 
 /**
  * Simulation of the learning logic over several weeks with a test: a kid
@@ -29,7 +29,7 @@ describe('simulation', () => {
     await data.addVocab(db, list, Array.from({ length: 80 }, (_, i) => ({ foreign: `w${i + 1}`, native: `W${i + 1}`, tags: i >= 68 ? ['Test'] : [] })));
     // Ten days of normal practice: all three to-dos every day, always full rounds.
     const start = at(2026, 11, 25);
-    await data.assignList(db, kid, list, 'both', start - 3_600_000);
+    await data.assignList(db, kid, list, start - 3_600_000);
 
     let answer = 0;
     const grade = () => (++answer % 5 === 0 ? 'again' : 'good');
@@ -44,7 +44,7 @@ describe('simulation', () => {
           const avail = ctx.cands.filter((c) => examIds?.has(c.vocabId) && c.known && !c.secure).length;
           const test = await data.createTest(db, kid, { lang: 'en' }, tt);
           await data.saveTestReading(db, test, data.gradeAnswers(test.items, test.items.map((it) => ({ number: it.n, text: grade() === 'good' ? it.expected : 'xyz', legible: true }))));
-          const r = await data.finishTest(db, kid, await data.getTest(db, family.id, test.id), {}, tt + 60_000);
+          const r = await data.finishTest(db, kid, await data.getTest(db, family.id, test.id), tt + 60_000);
           expect(r.counted).toBe(true);
           out.push({ style: 'written', testWords: test.items.filter((it) => examIds?.has(it.vocab_id)).length, tasks: test.items.length, avail });
           continue;
@@ -53,7 +53,7 @@ describe('simulation', () => {
         for (const [i, c] of pkg.cards.entries()) {
           if (c.intro) continue;
           const g = item.style === 'mc' ? (grade() === 'good' ? 'hard' : 'again') : grade();
-          await data.recordReview(db, kid, { vocabId: c.vocabId, direction: c.direction, grade: g, mode: c.practice ? 'practice' : 'learn', style: item.style === 'mc' ? 'mc' : 'oral' }, tt + i * 20_000);
+          await record(db, kid, { vocabId: c.vocabId, grade: g, format: item.style === 'mc' ? 'mc' : 'oral', practice: c.practice }, tt + i * 20_000);
         }
         out.push({ style: item.style, testWords: new Set(pkg.cards.filter((c) => !c.intro && examIds?.has(c.vocabId)).map((c) => c.vocabId)).size, tasks: pkg.tasks });
         log(berlinDate(t), item.style, pkg.tasks, pkg.cards.map((c) => `${c.answer}${c.intro ? 'i' : ''}${c.practice ? 'p' : ''}`).join(' '));
@@ -92,7 +92,7 @@ describe('simulation', () => {
       }
       // Every test word has met the kid 3 days before the test.
       if (daysLeft === 3) {
-        const seen = await db.prepare('SELECT COUNT(DISTINCT vocab_id) AS n FROM reviews WHERE kid_id = ? AND vocab_id IN (SELECT value FROM json_each(?))').bind(kid.id, JSON.stringify([...examIds])).first<{ n: number }>();
+        const seen = await db.prepare('SELECT COUNT(DISTINCT vocab_id) AS n FROM answers WHERE student_id = ? AND vocab_id IN (SELECT value FROM json_each(?))').bind(kid.id, JSON.stringify([...examIds])).first<{ n: number }>();
         expect(seen?.n).toBe(examIds.size);
       }
     }

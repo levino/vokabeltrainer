@@ -22,7 +22,7 @@ try {
 }
 const [words, lists, canModify] = await Promise.all([examWords(db(), exam.id), examLists(db(), exam.id), canModifyOwned(db(), family.id, exam)]);
 const cls = exam.class_id ? await findClass(db(), family.id, exam.class_id).catch(() => null) : null;
-const kid = exam.kid_id ? await findKid(db(), family.id, exam.kid_id).catch(() => null) : null;
+const kid = exam.student_id ? await findKid(db(), family.id, exam.student_id).catch(() => null) : null;
 // Lists a new word selection may come from: the class's lists for a class test, else all visible ones.
 const choices = exam.class_id
   ? await classLists(db(), exam.class_id, family.id)

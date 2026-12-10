@@ -166,38 +166,17 @@ export const clipVersion = async (voice: Voice, spoken: string): Promise<string>
 export const speechCacheKey = async (synthId: string, voice: Voice, spoken: string): Promise<string> =>
   `tts/${synthId}/${voice.voice}/${await clipHash(voice, spoken)}`;
 
+/** The voice of a stored clip (audio_clips.voice): synthesizer, voice,
+ * speaking rate and SSML version. A new voice or rate gives a new id, so the
+ * rows of the old one no longer match (refreshClips makes the new ones). */
+export const clipVoiceId = (synthId: string, voice: Voice): string => `${synthId}/${voice.voice}/${SPEAK_RATE}/${SSML_VERSION}`;
+
 /** The part of R2Bucket the cache needs (a Map-backed fake in tests). */
 export interface AudioStore {
   get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer> } | null>;
   head(key: string): Promise<unknown>;
   put(key: string, value: ArrayBuffer, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
 }
-
-/** The clip of a stored spoken text in `lang`: from the store, else
- * synthesized and stored. Same text and voice → same key (shared by words). */
-export const cachedSpeech = async (store: AudioStore | null, synth: Synthesizer, spoken: string, lang: string) => {
-  const voice = voiceFor(lang);
-  if (!voice) throw new SpeechError('Für diese Sprache gibt es keine Stimme.', 'nothing');
-  if (!spoken) throw new SpeechError('Hier gibt es nichts vorzulesen.', 'nothing');
-  const key = await speechCacheKey(synth.id, voice, spoken);
-  const hit = await store?.get(key);
-  if (hit) return { audio: await hit.arrayBuffer(), cached: true };
-  const audio = await synth.synthesize(spoken, voice);
-  await store?.put(key, audio, { httpMetadata: { contentType: synth.contentType } });
-  return { audio, cached: false };
-};
-
-/** Pre-generation (queue consumer): makes sure the clip of a stored spoken
- * text exists, without downloading it. Returns false when it was already there. */
-export const ensureSpeech = async (store: AudioStore, synth: Synthesizer, spoken: string, lang: string) => {
-  const voice = voiceFor(lang);
-  if (!voice || !spoken) return false;
-  const key = await speechCacheKey(synth.id, voice, spoken);
-  if (await store.head(key)) return false;
-  const audio = await synth.synthesize(spoken, voice);
-  await store.put(key, audio, { httpMetadata: { contentType: synth.contentType } });
-  return true;
-};
 
 // ─────────────────────────────── speech to text ───────────────────────────────
 

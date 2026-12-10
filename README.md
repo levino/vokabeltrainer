@@ -44,8 +44,11 @@ Kartenstände mit Wiederholungen von vor Multiple Choice), gelten als **bekannt*
 **✏️ Schriftlicher Test** (Standard, siehe unten): 10 bekannte Wörter auf einem Bildschirm, auf Papier
 schreiben, **ein Foto**, die App bewertet.
 
-Jede Antwort speichert, **wie** sie gegeben wurde (`reviews.style`: `mc`, `oral`, `photo`; `written`
-nur bei älteren, selbst bewerteten Antworten).
+Jede Antwort ist eine Zeile in `answers` (die Quelle der Wahrheit) und speichert, **wie** sie gegeben
+wurde (`format`: `mc`, `typed`, `oral`, `handwritten`; `written` nur bei älteren, selbst bewerteten
+Antworten) und in welcher Sitzung (`sessions.kind`: Tagesaufgabe, freie Runde, Übung, Test …). Der
+Lernstand jedes Worts (FSRS, Stufen) wird aus den Antworten nachgespielt (`loadCardStates` in
+`src/lib/answers.ts`), nicht gespeichert.
 
 **Eine Runde ist begrenzt durch Aufwand, nicht durch Erfolg:** feste Aufgaben (Standard 10, wählbar
 10 / 15 / 20) und höchstens etwa 6 Minuten **sichtbare** Zeit (ist die Seite verdeckt, läuft die Uhr
@@ -58,7 +61,7 @@ höchstens 2 Stunden lang; `roundFinishedAt` in `src/lib/gamification/store.ts`)
 
 **Punkte** gibt es nur für Antworten, die die App geprüft hat (MC, Spracherkennung, Foto):
 richtig 10, fast richtig 5, falsch 2. Ältere selbst bewertete Antworten (`style = 'written'`) bringen
-unabhängig von der Bewertung 2 Punkte (Trigger `reviews_points`, `migrations/0021_day_snapshots.sql`).
+unabhängig von der Bewertung 2 Punkte (Trigger auf `answers`, `migrations/0028_db_umbau.sql`).
 
 ## Bewertung: richtig, fast richtig, falsch
 
@@ -95,10 +98,12 @@ bekannte Wörter für Test/mündlich, wird mit zuletzt geübten, dann mit neuen 
 geübten (als Übung), dann mit weiteren neuen. Weniger nur, wenn die Sprache insgesamt weniger Wörter hat – das Tageslimit für neue Wörter macht eine Runde nie kürzer.
 Es gibt kein „fertig für heute“. Nichts türmt sich auf: nach einem ausgelassenen Tag stehen einfach wieder die heutigen
 Aufgaben da. Am **Testtag** einer Sprache sind ihre Aufgaben freiwillig. Abgehakt wird eine Aufgabe,
-sobald heute eine zählende Runde in dieser Sprache und Art fertig wurde (`POST /api/rounds`, Tabelle
-`rounds`; der Test bucht sich selbst beim „Fertig“).
+sobald heute eine zählende Runde in dieser Sprache und Art fertig wurde (`POST /api/rounds` beendet die
+Sitzung in `sessions`; der Test bucht sich selbst beim „Fertig“). Ob eine Runde zählt, wird beim Beenden
+festgehalten (`sessions.counted`, Migration 0030); „erledigt“, Serie und Wochenziel lesen nur das. So
+ändert eine später gelöschte Liste (mit ihren Wörtern und Antworten) die Geschichte nicht.
 
-**Runden entstehen erst beim Antippen** (Tabelle `task_rounds`, Migration `0023`): Erst dann werden die
+**Runden entstehen erst beim Antippen** (Tabellen `sessions` + `session_words`): Erst dann werden die
 Wörter gewählt und die Runde mit ihren Karten (Inhalte kopiert) gespeichert. Jede Antwort zählt sofort
 einzeln (wie bisher) und schickt den Stand der Runde mit (`saveRoundProgress`); die Aufgabe zeigt dann
 „angefangen · 3 von 10“ und „Weiter ▶“, und ein Neuladen oder späteres Antippen **am selben Tag** macht
@@ -133,21 +138,20 @@ MC-Antworten auf schon bekannte Wörter und „Zum Schluss nochmal“ sind Übun
 
 **Englisch und Französisch sind getrennte Welten:** alles wird je Sprache berechnet.
 
-**Tagesbilanz** (`src/lib/day-record.ts`, Tabelle `day_records`, Migration `0023`): Für jedes Kind und
-jeden deutschen Kalendertag steht fest, was **Pflicht** war (`required`, Schlüssel wie `en:written`) und
-was **erledigt** wurde (`done`). Während des Tages wird der Eintrag bei jeder Berechnung von „Heute zu
+**Tagesbilanz** (`src/lib/day-record.ts`, Tabelle `day_tasks`): Für jedes Kind und jeden deutschen
+Kalendertag steht fest, was **Pflicht** war (eine Zeile je Aufgabe, z. B. Sprache `en` + Art `written`);
+was **erledigt** wurde, ergibt sich aus den gezählten Runden des Tages (`sessions.counted`). Während des Tages wird der Eintrag bei jeder Berechnung von „Heute zu
 tun“ nachgeführt (neue Aufgaben kommen dazu, offene Aufgaben einer gelöschten/pausierten Liste fallen
 weg, erledigte bleiben) und jede fertige Runde eingetragen. **Nachts um 03:00 deutscher Zeit**
 (Cron `0 1 * * *` und `0 2 * * *` UTC, es arbeitet nur der Lauf, der in Deutschland 3 Uhr ist;
 `closeDays` in `src/lib/db.ts`) wird der Vortag abgeschlossen: Hat das Kind die App nicht geöffnet,
 bekommt der Tag die Aufgaben, die er gehabt hätte; danach ändert sich der Eintrag nie mehr. Dabei werden
 nicht beendete Runden des Vortags gelöscht. **Woche, Serie und Eltern-Ampel lesen für vergangene Tage nur
-diese Einträge, für heute den Live-Stand.** Die alten Tagespläne (`daily_plans`, Migrationen `0016`/`0021`)
-wurden übernommen und werden nicht mehr gelesen. Alle Tagesgrenzen sind deutsche Kalendertage
+diese Einträge, für heute den Live-Stand.** Alle Tagesgrenzen sind deutsche Kalendertage
 (`berlinDate`), auch in `kidProgress`, Statistik und Lernplan.
 
-**Einstellungen je Kind** (nur per MCP `update_kid`, kein UI; Spalten `kids.plan_langs`,
-`kids.plan_styles`, Migration `0023`): `languages` (welche Sprachen auf „Heute zu tun“ stehen; Standard:
+**Einstellungen je Kind** (nur per MCP `update_kid`, kein UI; Tabellen `student_languages`,
+`student_task_types`): `languages` (welche Sprachen auf „Heute zu tun“ stehen; Standard:
 alle Sprachen der aktiven Listen), `task_types` (`mc`, `written`, `oral`; Standard: alle),
 `daily_new_limit` (neue Wörter pro Tag und Sprache, Standard 10; Testwörter werden trotzdem eingeführt) und
 `session_size` (Aufgaben pro Runde, Standard 10). `list_kids`/`kid_progress` zeigen sie an.
@@ -192,16 +196,22 @@ stattdessen `ANTHROPIC_API_KEY=…` in `.dev.vars` eintragen.
   Stimme und Sprechtext, ändert sich also mit dem Text – Browser und PWA-Service-Worker (cache-first
   auf `/api/audio/`, `cache-control: private, max-age=31536000, immutable`) spielen nach einer Korrektur
   nie den alten Clip. Ergibt der Text nichts Sprechbares (z. B. nur „~“), gibt es keinen 🔊-Knopf.
-- **Vorab erzeugen:** `add_vocab`, `update_vocab`, `update_list` (geänderte Sprache), die
-  Eltern-Formulare, Klassenlisten und gespeicherte Distraktoren legen je Wort eine Nachricht
-  `{kind: 'clips', vocabId}` in die **Queue** `vokabeltrainer-tts`; ebenso jede Übungsseite für alle
-  Wörter ihrer Runde (auch die Wörter, deren Text als MC-Option dient). Der `queue()`-Handler in
-  `src/worker.ts` berechnet die Sprechtexte des Worts und seiner Distraktoren und erzeugt fehlende
-  Clips (vorhandene überspringt er per R2-`head`); Fehler → `retry` mit
-  Backoff, nach 5 Versuchen in die Dead-Letter-Queue `vokabeltrainer-tts-dlq`. Hängt die Queue, erzeugt
-  die Abspiel-Route den Clip beim ersten Tippen (≈ 0,8 s). Alle Clips vorab erzeugen (z. B. nach einer
-  Änderung von `SSML_VERSION`, dann haben alle Clips neue Schlüssel):
-  `NODE_USE_ENV_PROXY=1 node scripts/backfill-tts.mjs` (`--dry-run` zählt nur).
+- **Wörter entstehen über eine Warteschlange** (`vocab_queue`, Migration 0029, `src/lib/vocab-queue.ts`):
+  `add_vocab`, `update_vocab`, `add_conjugation` (neue Verben; ihre Formen warten in
+  `vocab_queue_verb_forms`), die Eltern-Formulare und Klassenlisten schreiben nur dorthin (Tags und
+  von Hand vorgegebene Ablenker als eigene Zeilen); in `vocab` stehen nur fertige Wörter. Der Worker
+  (8 parallel) macht je Eintrag die Ablenker (Haiku), die Clips beider Seiten und aller Optionen in R2
+  und übernimmt das Wort dann in **einem** D1-Batch (vocab, distractors, `audio_clips`, vocab_tags,
+  Eintrag löschen). Geweckt wird er über die Queue `vokabeltrainer-tts` (`{kind: 'vocab'}`), Wiederholungen
+  (Backoff über `next_attempt_at`, Fehler in `last_error` und `tts_failures`) übernimmt der Cron alle
+  5 Minuten. Die Eltern sehen offene Einträge als „wird vorbereitet“. Ohne Queue (Previews, Tests) wird
+  sofort übernommen, ohne Haiku/Azure ohne Ablenker und Clips.
+- **Abspielen:** die Route spielt nur ab: sie liest den R2-Schlüssel aus `audio_clips` (Stimme =
+  `clipVoiceId`: Synthesizer, Stimme, Tempo, SSML-Version); fehlt er, „Kein Ton verfügbar“. Fehlende
+  Clips der aktuellen Stimme (Bestandswörter nach dem Deploy, Stimmwechsel) zieht der Cron alle 5 Minuten
+  nach (`refreshClips`, bis 200 Wörter je Lauf, 8 parallel): ein Clip, der in R2 schon liegt (gleicher
+  Schlüssel aus Stimme und Text), wird nur per `head` geprüft und eingetragen, sonst neu erzeugt. Texte
+  ohne Sprechbares werden dabei ausgelassen.
 - **Stimmen** (`src/lib/voices.ts`): Azure-Standard-Neural-Stimmen (de Katja, en-GB Sonia,
   fr Denise, es Elvira, it Elsa, nl Fenna, pt-PT Raquel, ru Svetlana, pl Zofia, tr Emel, zh Xiaoxiao,
   ja Nanami, el Athina, sv Sofie, da Christel), alle mit `<prosody rate="-20%">` (`SPEAK_RATE`) langsamer
@@ -259,8 +269,7 @@ Auf der Kinder-Startseite steht nur die Serie („🔥 3 Tage in Folge“). Alle
   Wörter, Erste Runde, 50/100/500 sicher, 3/7/30 Tage am Stück, Tagesziel, Zielsicher, Wochenziel, 4 Wochen in Folge,
   Perfekte Runde, Erster/Perfekter Test, Frühaufsteher, Nachteule, Mehrsprachig, Beide Modi,
   Aussprache-Profi, Comeback, Fleißbiene, Testheld (versteckt bis Klassenarbeiten angebunden sind).
-  „Beide Modi“/„Aussprache-Profi“ erkennen Antwortarten am Namen in `reviews.mode` (oder einer Spalte wie
-  `input`), z. B. `oral`/`spoken` bzw. `pronunciation`.
+  „Beide Modi“/„Aussprache-Profi“ erkennen Antwortarten am Antwortformat (`answers.format`) und der Sitzungsart (`sessions.kind`), z. B. `oral`/`spoken` bzw. `pronunciation`.
 - Nach jeder Runde meldet das Tablet `POST /api/rounds` (nachdem alle Antworten übertragen sind), nach
   einem Test liefert `/api/tests/<id>/finish` dasselbe mit; das Tablet zeigt davon nur neue Abzeichen
   als Überraschung mit CSS-Konfetti (ohne Animation bei `prefers-reduced-motion`). Eltern sehen Level, Punkte,
@@ -306,8 +315,7 @@ Kinder sehen statt Zahlen vier **Stufen** (`dayLevel` in `src/lib/srs/days.ts`),
 **deutschen Kalendertagen**, nicht in einzelnen Antworten: *Noch nicht dran* (nie gefragt), *Wird
 geübt* (zuletzt falsch oder nur am Kennenlern-Tag richtig), *Fast sicher* (zuletzt richtig, an einem
 späteren Tag richtig), *Sitzt* (zuletzt richtig, an mindestens zwei späteren Tagen richtig). Eine
-richtige Multiple-Choice-Antwort zählt dafür nicht. Gespeichert in `card_state.good_days` /
-`last_good_day` (Migration `0018`). Dieselben Stufen zeigen Kind, Eltern-Seite, Test-Ampel und
+richtige Multiple-Choice-Antwort zählt dafür nicht. Berechnet aus den Antworten (`replayCards`). Dieselben Stufen zeigen Kind, Eltern-Seite, Test-Ampel und
 `kid_progress`. Pro Kind gibt es ein Limit für neue Wörter pro Tag und Karten pro Runde.
 ## Multiple Choice und Ablenker 🔘
 
@@ -319,16 +327,12 @@ plausiblen Ablenkern ist schon Abrufübung (Little, Bjork et al. 2012), das frei
 (`style = 'mc'`); MC auf schon bekannte Wörter (Auffüllen, Übung nach dem Test) ändert nichts.
 
 - **Ablenker:** Claude Haiku 5.5 (`MODEL` in `src/lib/distractors.ts`, Thinking aus, Effort low) schreibt beim
-  Anlegen/Ändern eines Worts 3–5 falsche Antworten je Richtung – gleiche Wortart, ähnlich geschrieben
-  oder klingend bzw. aus demselben Thema, nie ein Synonym. Das läuft in derselben Queue wie die
-  Vorlese-Clips (`DistractorJob` in `src/lib/tts-queue.ts`) und wird in der Tabelle `distractors`
-  gespeichert (Migration 0027): eine Zeile je Antwortmöglichkeit (`direction`, `position`, `text`,
-  `model` = exakte Modell-ID, `NULL` = von Hand). Ändert sich der Worttext, werden seine Distraktoren
-  gelöscht und neu erzeugt; `vocab.distractors_requested_at` verhindert, dass ein Wort öfter als einmal
-  am Tag in die Queue kommt. Bestehende Wörter werden beim Üben
-  nachgezogen (je Aufruf bis zu 100). Eltern können über MCP (`add_vocab`/`update_vocab`,
-  `distractors`) eigene angeben. Solange keine da sind (Job noch in der Queue, oder ein fehlgeschlagener
-  Claude-Aufruf wird von der Queue geloggt und wiederholt), dienen andere Wörter der Liste als Ablenker
+  Anlegen/Ändern eines Worts 3–5 falsche Antworten in der Fremdsprache (gefragt wird nur Deutsch →
+  Fremdsprache) – gleiche Wortart, ähnlich geschrieben oder klingend bzw. aus demselben Thema, nie ein
+  Synonym. Das macht der Worker der Wort-Warteschlange (siehe Vorlesen); gespeichert in `distractors`:
+  eine Zeile je Antwortmöglichkeit (`position`, `text`, `model` = exakte Modell-ID, `NULL` = von Hand).
+  Eltern können über MCP (`add_vocab`/`update_vocab`, `distractors.to_foreign`) eigene angeben. Hat ein
+  Wort keine (ohne Haiku übernommen), dienen andere Wörter der Liste als Ablenker
   (`listDistractors`: gleicher Artikel, ähnliche Länge zuerst, nie ein Wort mit derselben Bedeutung).
 
 ## Vokabeltests 📅
@@ -639,7 +643,10 @@ Lernseite auf iPhone SE (375 × 667), iPhone 14 und iPad: kein Scrollen der Seit
 
 **Migrationen:** `0001`, `0002` (in Produktion angewandt), `0005_gamification` (Punkte, `rounds`),
 `0006_exams` (Tests, Tags, nur noch FSRS, `rounds` um Sprache/Art erweitert, `reviews.style`,
-`kids.practice_direction`), `0007_classes`, `0008_class_exams`, …, `0014_round_size` (Rundengröße 20 und mehr → 10). `0003`/`0004` gibt es nicht (frühere
+`kids.practice_direction`), `0007_classes`, `0008_class_exams`, …, `0014_round_size` (Rundengröße 20 und mehr → 10), …,
+`0028_db_umbau` (neues Datenmodell: `students`, `answers`, `sessions`/`session_words`, `day_tasks`,
+`audit_changes`, `audio_clips`; keine JSON-Spalten, kein gespeicherter Lernstand, keine Richtung mehr),
+`0029_vocab_queue` (Warteschlange für neue und geänderte Wörter). `0003`/`0004` gibt es nicht (frühere
 Zweige).
 
 ## App-Gefühl

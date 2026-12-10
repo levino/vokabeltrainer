@@ -1,7 +1,8 @@
 import * as data from './db';
-import { type Exam, type Family, type Kid, type List, type ListDirection, UserError } from './db';
+import { type Exam, type Family, type Kid, type List, UserError } from './db';
 import { addKidToClass, classListImpact, copyList, type MyClass, myClasses, removeKidFromClass, shareList } from './classes';
-import { enqueueClips, enqueueDistractors, type JobQueue } from './tts-queue';
+import { type JobQueue, kickVocabQueue } from './tts-queue';
+import { NO_DEPS, processVocabQueue, type QueueDeps, queueNewWords, queueWordChange } from './vocab-queue';
 import { audit, type AuditActor, changes } from './audit';
 import { getGoals, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeeklyGoal } from './gamification';
 
@@ -16,11 +17,20 @@ import { getGoals, setDailyGoal, setWeeklyGoal, validateDailyGoal, validateWeekl
 export interface ManageCtx {
   db: D1Database;
   family: Family;
-  /** Pre-generates read-aloud clips and distractors (absent on previews and in tests). */
+  /** Wakes the word worker (vocab-queue.ts); absent on previews and in tests. */
   speechQueue?: JobQueue | null;
+  /** Without a queue the words are worked here and now with these (default: no distractors, no clips). */
+  queueDeps?: QueueDeps;
   /** The acting parent, for the audit trail (absent: nothing is logged). */
   actor?: AuditActor | null;
 }
+
+/** After queueing words: wake the worker (if that fails, the cron takes
+ * them); without a queue (previews, tests) the words are worked here and now. */
+export const wakeVocabQueue = async (ctx: Pick<ManageCtx, 'db' | 'speechQueue' | 'queueDeps'>) => {
+  if (ctx.speechQueue) await kickVocabQueue(ctx.speechQueue);
+  else await processVocabQueue(ctx.db, ctx.queueDeps ?? NO_DEPS);
+};
 
 /** Class content is logged with its class (visible to all its families). */
 const listScope = (list: Pick<List, 'id' | 'class_id'>) => ({ listId: list.id, classId: list.class_id });
@@ -66,12 +76,10 @@ export const createListIn = async (
   return { list, cls };
 };
 
-/** Renames a list or changes its languages; new languages need new clips. */
+/** Renames a list or changes its languages (new clips: refreshClips in the cron). */
 export const updateListChecked = async (ctx: ManageCtx, list: List, patch: { name?: string; foreign_lang?: string; native_lang?: string }) => {
   await data.assertCanModifyList(ctx.db, ctx.family.id, list);
   const n = await data.updateList(ctx.db, list, patch);
-  if (n.foreign_lang !== list.foreign_lang || n.native_lang !== list.native_lang)
-    await enqueueClips(ctx.speechQueue, (await data.listVocab(ctx.db, n.id)).map((v) => v.id));
   const diff = changes(list, n, ['name', 'foreign_lang', 'native_lang']);
   if (diff) await audit(ctx, { action: 'update_list', target: { type: 'list', id: n.id, label: n.name }, ...listScope(n), summary: diff });
   return n;
@@ -98,54 +106,60 @@ export const deleteListChecked = async (ctx: ManageCtx, list: List) => {
 };
 
 export interface VocabItemInput extends data.VocabInput {
-  distractors?: { to_foreign?: string[]; to_native?: string[] };
+  /** Hand-given wrong answers in the foreign language (else Haiku makes them). */
+  distractors?: { to_foreign?: string[] };
 }
 
-/** Adds words (exact duplicates are skipped) and queues their read-aloud
- * clips and – unless given – their multiple-choice distractors. */
+/** Adds words: they go into vocab_queue (exact duplicates are skipped) and
+ * become words once their distractors and clips are made (vocab-queue.ts). */
 export const addVocabWithJobs = async (ctx: ManageCtx, list: List, items: VocabItemInput[]) => {
-  const { db, speechQueue } = ctx;
-  const { added, skipped } = await data.addVocab(db, list, items);
-  const auto: string[] = [];
-  for (const v of added) {
-    const given = items.find((it) => it.foreign.trim() === v.foreign_text && it.native.trim() === v.native_text)?.distractors;
-    if (given && (given.to_foreign?.length || given.to_native?.length)) {
-      await data.saveDistractors(db, v, { toForeign: given.to_foreign ?? [], toNative: given.to_native ?? [] }, null);
-    } else auto.push(v.id);
-  }
-  // Clips of both sides (and of given distractors).
-  await enqueueClips(speechQueue, added.map((v) => v.id));
-  await enqueueDistractors(speechQueue, await data.markDistractorsNeeded(db, auto));
-  if (added.length)
+  for (const it of items) if (!it.foreign?.trim() || !it.native?.trim()) throw new UserError('Jede Vokabel braucht Fremdwort und Übersetzung.');
+  const { queued, skipped } = await queueNewWords(
+    ctx.db,
+    list.id,
+    items.map((it) => ({ ...it, tags: data.cleanTags(it.tags), distractors: it.distractors?.to_foreign })),
+    ctx.actor?.userId ?? null,
+  );
+  await wakeVocabQueue(ctx);
+  if (queued.length)
     await audit(ctx, {
       action: 'add_vocab',
       target: { type: 'list', id: list.id, label: list.name },
       ...listScope(list),
-      summary: { added: added.length, skipped: skipped.length, words: added.slice(0, 30).map(wordLabel) },
+      summary: { added: queued.length, skipped: skipped.length, words: queued.slice(0, 30).map(wordLabel) },
     });
-  return { added, skipped };
+  return { added: queued, skipped };
 };
 
-/** Corrects a word (progress stays); changed text gets new clips and distractors. */
+/** Corrects a word (progress stays): tags at once, texts and own distractors via vocab_queue. */
 export const updateVocabWithJobs = async (
   ctx: ManageCtx,
   id: string,
   patch: Partial<data.VocabInput>,
-  distractors?: { to_foreign?: string[]; to_native?: string[] },
+  distractors?: { to_foreign?: string[] },
 ) => {
-  const { db, family, speechQueue } = ctx;
+  const { db, family } = ctx;
   const before = await data.getVocabToModify(db, family.id, id);
-  const oldTags = patch.tags !== undefined ? (await data.listTaggedVocab(db, before.list_id)).find((w) => w.id === before.id)?.tags ?? [] : [];
-  const v = await data.updateVocab(db, family.id, id, patch);
-  const list = await data.findList(db, family.id, v.list_id);
-  const ownDistractors = !!distractors && !!(distractors.to_foreign?.length || distractors.to_native?.length);
-  if (ownDistractors) {
-    await data.saveDistractors(db, v, { toForeign: distractors!.to_foreign ?? [], toNative: distractors!.to_native ?? [] }, null);
-  } else if (patch.foreign || patch.native) await enqueueDistractors(speechQueue, await data.markDistractorsNeeded(db, [v.id]));
-  if (patch.foreign || patch.native || ownDistractors) await enqueueClips(speechQueue, [v.id]);
+  const list = await data.findList(db, family.id, before.list_id);
+  const oldTags = patch.tags !== undefined ? ((await data.listTaggedVocab(db, before.list_id)).find((w) => w.id === before.id)?.tags ?? []) : [];
+  if (patch.tags !== undefined) await data.setVocabTags(db, before.id, patch.tags);
+  const v = data.patchedVocab(before, patch);
+  const own = distractors?.to_foreign?.length ? distractors.to_foreign : undefined;
   const diff = { ...changes(before, v, ['foreign_text', 'native_text', 'example', 'notes']) } as Record<string, unknown>;
+  if (diff.foreign_text || diff.native_text || own) {
+    // New spoken texts or options: through the queue (distractors, clips).
+    await queueWordChange(db, before, v, own, ctx.actor?.userId ?? null);
+    await wakeVocabQueue(ctx);
+  } else if (diff.example || diff.notes) {
+    // Only example or notes: at once (also into a waiting change of the word).
+    await db.batch(
+      ['vocab', 'vocab_queue'].map((table) =>
+        db.prepare(`UPDATE ${table} SET example = ?, notes = ? WHERE ${table === 'vocab' ? 'id' : 'vocab_id'} = ?`).bind(v.example, v.notes, v.id),
+      ),
+    );
+  }
   if (patch.tags !== undefined && JSON.stringify(oldTags) !== JSON.stringify(patch.tags)) diff.tags = [oldTags, patch.tags];
-  if (ownDistractors) diff.distractors = distractors;
+  if (own) diff.distractors = own;
   if (Object.keys(diff).length)
     await audit(ctx, { action: 'update_vocab', target: { type: 'vocab', id: v.id, label: wordLabel(v) }, ...listScope(list), summary: diff });
   return v;
@@ -185,12 +199,12 @@ export const createExamFor = async (
     classId,
     kidId: classId ? null : kid?.id,
     listId: r.list.id,
-    summary: { name: r.exam.name, date: r.exam.date, list: r.list.name, words: r.vocab.length, direction: r.direction, for: classId ? 'class' : kid?.name },
+    summary: { name: r.exam.name, date: r.exam.date, list: r.list.name, words: r.vocab.length, for: classId ? 'class' : kid?.name },
   });
   return { ...r, classId, kid };
 };
 
-const examScope = (exam: Exam) => ({ examId: exam.id, classId: exam.class_id, kidId: exam.kid_id });
+const examScope = (exam: Exam) => ({ examId: exam.id, classId: exam.class_id, kidId: exam.student_id });
 
 /** Changes name, date or words of a test (any family of the class for a class test). */
 export const updateExamChecked = async (
@@ -203,7 +217,7 @@ export const updateExamChecked = async (
   const diff = { ...changes(exam, r.exam, ['name', 'date']) } as Record<string, unknown>;
   if (r.selection) {
     const after = (await data.examWords(ctx.db, exam.id)).length;
-    diff.words = { list: r.selection.list.name, mode: patch.add ? 'add' : 'replace', before, after, direction: r.selection.direction };
+    diff.words = { list: r.selection.list.name, mode: patch.add ? 'add' : 'replace', before, after };
   }
   if (Object.keys(diff).length)
     await audit(ctx, {
@@ -264,12 +278,17 @@ export const updateKidLogged = async (ctx: ManageCtx, kid: Kid, patch: data.KidI
   const { db } = ctx;
   if (goals.daily !== undefined) validateDailyGoal(goals.daily);
   if (goals.weekly !== undefined) validateWeeklyGoal(goals.weekly);
-  const oldGoals = await getGoals(db, kid);
+  const [oldGoals, oldPlan] = await Promise.all([getGoals(db, kid), data.kidSettings(db, kid.id)]);
   const next = await data.updateKid(db, kid, patch);
   if (goals.daily !== undefined) await setDailyGoal(db, kid, goals.daily);
   if (goals.weekly !== undefined) await setWeeklyGoal(db, kid, goals.weekly);
-  const newGoals = await getGoals(db, kid);
-  const diff = { ...changes(kid, next, ['name', 'emoji', 'color', 'daily_new_limit', 'session_size', 'plan_langs', 'plan_styles']), ...changes(oldGoals, newGoals, ['daily', 'weekly']) };
+  const [newGoals, newPlan] = await Promise.all([getGoals(db, kid), data.kidSettings(db, kid.id)]);
+  const plan = (p: typeof oldPlan) => ({ plan_langs: p.langs?.join(', ') ?? 'alle', plan_styles: p.styles.join(', ') });
+  const diff = {
+    ...changes(kid, next, ['name', 'emoji', 'color', 'daily_new_limit', 'session_size']),
+    ...changes(plan(oldPlan), plan(newPlan), ['plan_langs', 'plan_styles']),
+    ...changes(oldGoals, newGoals, ['daily', 'weekly']),
+  };
   if (Object.keys(diff).length) await audit(ctx, { action: 'update_kid', target: { type: 'kid', id: kid.id, label: next.name }, kidId: kid.id, summary: diff });
   return { kid: next, goals: newGoals };
 };
@@ -280,18 +299,18 @@ export const deleteKidLogged = async (ctx: ManageCtx, kid: Kid) => {
 };
 
 const assignmentOf = (db: D1Database, kid: Kid, list: List) =>
-  db.prepare('SELECT direction, active FROM kid_lists WHERE kid_id = ? AND list_id = ?').bind(kid.id, list.id).first<{ direction: ListDirection; active: number }>();
+  db.prepare('SELECT active FROM student_lists WHERE student_id = ? AND list_id = ?').bind(kid.id, list.id).first<{ active: number }>();
 
 /** Assignments are the family's business: logged per kid, never with the class. */
-export const assignListLogged = async (ctx: ManageCtx, kid: Kid, list: List, direction: ListDirection) => {
+export const assignListLogged = async (ctx: ManageCtx, kid: Kid, list: List) => {
   const before = await assignmentOf(ctx.db, kid, list);
-  await data.assignList(ctx.db, kid, list, direction);
+  await data.assignList(ctx.db, kid, list);
   await audit(ctx, {
     action: 'assign_list',
     target: { type: 'list', id: list.id, label: list.name },
     kidId: kid.id,
     listId: list.id,
-    summary: { kid: kid.name, direction, before: before ? { direction: before.direction, active: !!before.active } : null },
+    summary: { kid: kid.name, before: before ? { active: !!before.active } : null },
   });
 };
 
@@ -359,7 +378,8 @@ export const shareListLogged = async (ctx: ManageCtx, list: List, c: MyClass) =>
 };
 
 export const copyListLogged = async (ctx: ManageCtx, src: List, name?: string) => {
-  const r = await copyList(ctx.db, ctx.family.id, src, name);
+  const r = await copyList(ctx.db, ctx.family.id, src, name, ctx.actor?.userId ?? null);
+  await wakeVocabQueue(ctx);
   await audit(ctx, {
     action: 'copy_list',
     target: { type: 'list', id: r.list.id, label: r.list.name },
@@ -376,8 +396,8 @@ export const familyExams = async (db: D1Database, familyId: string) =>
       .prepare(
         `SELECT e.*, k.name AS kid_name, k.emoji AS kid_emoji, c.name AS class_name,
                 (SELECT COUNT(DISTINCT ev.vocab_id) FROM exam_vocab ev WHERE ev.exam_id = e.id) AS word_count
-         FROM exams e LEFT JOIN kids k ON k.id = e.kid_id LEFT JOIN classes c ON c.id = e.class_id
-         WHERE ${data.visibleToFamilySql('e', '?1')} AND (e.kid_id IS NULL OR k.family_id = ?1)
+         FROM exams e LEFT JOIN students k ON k.id = e.student_id LEFT JOIN classes c ON c.id = e.class_id
+         WHERE ${data.visibleToFamilySql('e', '?1')} AND (e.student_id IS NULL OR k.family_id = ?1)
          ORDER BY e.date DESC, e.created_at DESC`,
       )
       .bind(familyId)
@@ -388,21 +408,15 @@ export const familyExams = async (db: D1Database, familyId: string) =>
 export const kidDeletePreview = async (db: D1Database, kid: Kid) => {
   const r = await db
     .prepare(
-      `SELECT (SELECT COUNT(*) FROM kid_lists WHERE kid_id = ?1) AS lists,
-              (SELECT COUNT(*) FROM reviews WHERE kid_id = ?1) AS answers,
-              (SELECT COUNT(*) FROM card_state WHERE kid_id = ?1) AS cards,
-              (SELECT COUNT(*) FROM tests WHERE kid_id = ?1 AND finished_at IS NOT NULL) AS tests,
-              (SELECT COUNT(*) FROM exams WHERE kid_id = ?1) AS exams`,
+      `SELECT (SELECT COUNT(*) FROM student_lists WHERE student_id = ?1) AS lists,
+              (SELECT COUNT(*) FROM answers WHERE student_id = ?1) AS answers,
+              (SELECT COUNT(DISTINCT vocab_id) FROM answers WHERE student_id = ?1) AS cards,
+              (SELECT COUNT(*) FROM sessions WHERE student_id = ?1 AND kind = 'daily_written' AND finished_at IS NOT NULL) AS tests,
+              (SELECT COUNT(*) FROM exams WHERE student_id = ?1) AS exams`,
     )
     .bind(kid.id)
     .first<{ lists: number; answers: number; cards: number; tests: number; exams: number }>();
   return r ?? { lists: 0, answers: 0, cards: 0, tests: 0, exams: 0 };
-};
-
-export const DIRECTION_LABEL: Record<ListDirection, string> = {
-  to_native: 'Fremdsprache → Deutsch',
-  to_foreign: 'Deutsch → Fremdsprache',
-  both: 'beide Richtungen',
 };
 
 /** The lists an exam's words come from. */

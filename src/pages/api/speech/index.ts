@@ -7,15 +7,14 @@ import { pcmWavDuration } from '../../../lib/wav';
 
 const MAX_MS = 10_000;
 
-/** POST /api/speech?vocab=…&direction=to_native|to_foreign&target=answer|foreign
+/** POST /api/speech?vocab=…&target=answer|foreign
  * with a 16 kHz mono 16-bit WAV body (recorded and encoded in the browser).
  * Recognises the clip (Azure), decides right/wrong with the same fuzzy match
  * as the written test, and adds pronunciation scores for foreign words. */
 export const POST: APIRoute = async ({ request, url, locals }) => {
   const vocabId = url.searchParams.get('vocab');
-  const direction = url.searchParams.get('direction') ?? '';
   const target = url.searchParams.get('target') ?? 'answer';
-  if (!vocabId || !['to_native', 'to_foreign'].includes(direction) || !['answer', 'foreign'].includes(target))
+  if (!vocabId || !['answer', 'foreign'].includes(target))
     return new Response('Bad request', { status: 400 });
   const wav = await request.arrayBuffer();
   const ms = pcmWavDuration(wav);
@@ -24,7 +23,7 @@ export const POST: APIRoute = async ({ request, url, locals }) => {
 
   let t;
   try {
-    t = await spokenTarget(db(), locals.family!.id, vocabId, direction, target);
+    t = await spokenTarget(db(), locals.family!.id, vocabId);
   } catch (e) {
     if (e instanceof UserError) return Response.json({ error: e.message }, { status: 404 });
     throw e;

@@ -10,20 +10,10 @@ const OUTBOX = 'vt-outbox';
 
 interface RoundReport {
   kidId: string;
+  /** The round's session id (given by the page). */
   roundId: string;
-  mode: string;
-  cards: number;
-  firstTryGood: number;
-  startedAt: number;
   /** Visible time of the round (ms): booked on the day it was played, also when sent later. */
   durationMs?: number;
-  /** Tasks of the round (it counts with at least half of them answered). */
-  tasks?: number;
-  /** What the round was about ("Heute zu tun": language × style). */
-  listId?: string | null;
-  examId?: string | null;
-  lang?: string | null;
-  style?: string | null;
 }
 
 const loadPending = (): RoundReport[] => {
@@ -72,42 +62,10 @@ const outboxDrained = async () => {
   }
 };
 
-const newId = () =>
-  typeof crypto !== 'undefined' && 'randomUUID' in crypto
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-
-/** Hook for the learning page: call once when the round is done. */
-export const reportRound = async (opts: {
-  kidId: string;
-  mode: string;
-  cards: number;
-  firstTryGood: number;
-  /** When the round started (points since then are summed up). */
-  startedAt: number;
-  durationMs?: number;
-  tasks?: number;
-  /** Given by the page, so a reload after the round never counts twice. */
-  roundId?: string;
-  listId?: string | null;
-  examId?: string | null;
-  lang?: string | null;
-  style?: string | null;
-}) => {
-  const report: RoundReport = {
-    kidId: opts.kidId,
-    roundId: opts.roundId ?? newId(),
-    mode: opts.mode,
-    cards: opts.cards,
-    firstTryGood: opts.firstTryGood,
-    startedAt: opts.startedAt,
-    durationMs: opts.durationMs,
-    tasks: opts.tasks,
-    listId: opts.listId ?? null,
-    examId: opts.examId ?? null,
-    lang: opts.lang ?? null,
-    style: opts.style ?? null,
-  };
+/** Hook for the learning page: call once when the round is done. Whether it
+ * counts is worked out on the server from its answers. */
+export const reportRound = async (opts: { kidId: string; roundId: string; durationMs?: number }) => {
+  const report: RoundReport = { kidId: opts.kidId, roundId: opts.roundId, durationMs: opts.durationMs };
   savePending([...loadPending(), report]);
   await outboxDrained();
   const c = await post(report);

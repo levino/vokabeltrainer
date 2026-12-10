@@ -89,7 +89,7 @@ export const parseReport = (raw: unknown): ReportInput => {
 
 /** Fields of the card context that are kept (everything else is dropped). */
 const CONTEXT_KEYS = new Set([
-  'phase', 'kidId', 'vocabId', 'listId', 'listName', 'direction', 'prompt', 'promptLang', 'answer', 'answerLang',
+  'phase', 'kidId', 'vocabId', 'sessionId', 'answerId', 'listId', 'listName', 'direction', 'prompt', 'promptLang', 'answer', 'answerLang',
   'foreign', 'native', 'style', 'mode', 'serverVoices', 'clips', 'answerGiven', 'grade', 'autoGrade', 'pronunciation',
   'pageUrl', 'appBuild', 'userAgent', 'at',
 ]);
@@ -332,28 +332,63 @@ export const submitReport = async (
   }
 
   const createdAt = input.at && input.at <= now + 60_000 && input.at > now - 30 * 86_400_000 ? input.at : now;
-  await deps.db
-    .prepare(
-      `INSERT INTO problem_reports (id, family_id, kid_id, user_id, created_at, category, text, transcript, summary,
-         suggested_category, repro_hint, context_json, audio_key, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')`,
-    )
-    .bind(
-      input.id,
-      who.familyId,
-      kid.id,
-      who.userId,
-      createdAt,
-      input.category,
-      input.text,
-      transcript,
-      sum?.summary ?? null,
-      sum?.category ?? null,
-      sum?.repro ?? null,
-      enriched ? JSON.stringify(enriched) : null,
-      audioKey,
-    )
-    .run();
+  const c = enriched ?? {};
+  const str = (v: unknown) => (typeof v === 'string' ? v : null);
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null);
+  const pron = (c.pronunciation && typeof c.pronunciation === 'object' ? c.pronunciation : {}) as Record<string, unknown>;
+  const vocabId = (c.vocab as { id?: string } | undefined)?.id ?? null;
+  const clips = Array.isArray(c.clips) ? (c.clips as unknown[]).filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)) : [];
+  const weak = Array.isArray(pron.weakWords) ? (pron.weakWords as unknown[]).filter((x): x is string => typeof x === 'string') : [];
+  await deps.db.batch([
+    deps.db
+      .prepare(
+        `INSERT INTO problem_reports (id, family_id, student_id, user_id, created_at, category, text, transcript, summary,
+           suggested_category, repro_hint, audio_key, status,
+           vocab_id, session_id, answer_id, phase, direction, format, mode, prompt, expected, given, grade, auto_grade,
+           pronunciation_score, server_voices, url, app_version, user_agent, context_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'open',
+           (SELECT id FROM vocab WHERE id = ?13), (SELECT id FROM sessions WHERE id = ?14 AND student_id = ?3),
+           (SELECT id FROM answers WHERE id = ?15 AND student_id = ?3), ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)`,
+      )
+      .bind(
+        input.id,
+        who.familyId,
+        kid.id,
+        who.userId,
+        createdAt,
+        input.category,
+        input.text,
+        transcript,
+        sum?.summary ?? null,
+        sum?.category ?? null,
+        sum?.repro ?? null,
+        audioKey,
+        vocabId,
+        str(c.sessionId),
+        str(c.answerId),
+        str(c.phase),
+        str(c.direction),
+        str(c.style),
+        str(c.mode),
+        str(c.prompt),
+        str(c.answer),
+        str(c.answerGiven),
+        str(c.grade),
+        str(c.autoGrade),
+        num(pron.score),
+        typeof c.serverVoices === 'boolean' ? Number(c.serverVoices) : num(c.serverVoices),
+        str(c.pageUrl),
+        str(c.appBuild),
+        str(c.userAgent),
+        num(c.at),
+      ),
+    ...clips.map((x, i) =>
+      deps.db
+        .prepare('INSERT INTO problem_report_clips (report_id, position, side, text, lang, url, stored, voice, engine) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(input.id, i, str(x.side), str(x.text), str(x.lang), str(x.url), x.stored == null ? null : String(x.stored), str(x.voice), str(x.engine)),
+    ),
+    ...weak.map((w, i) => deps.db.prepare('INSERT INTO problem_report_weak_words (report_id, position, word) VALUES (?, ?, ?)').bind(input.id, i, w)),
+  ]);
   return { id: input.id, duplicate: false, transcript, summary: sum?.summary ?? null };
 };
 
@@ -370,7 +405,7 @@ export interface ReportRow {
   id: string;
   family_id: string;
   family_name: string | null;
-  kid_id: string | null;
+  student_id: string | null;
   kid_name: string | null;
   user_email: string | null;
   created_at: number;
@@ -380,7 +415,30 @@ export interface ReportRow {
   summary: string | null;
   suggested_category: string | null;
   repro_hint: string | null;
-  context_json: string | null;
+  vocab_id: string | null;
+  session_id: string | null;
+  answer_id: string | null;
+  phase: string | null;
+  direction: string | null;
+  format: string | null;
+  mode: string | null;
+  prompt: string | null;
+  expected: string | null;
+  given: string | null;
+  grade: string | null;
+  auto_grade: string | null;
+  pronunciation_score: number | null;
+  server_voices: number | null;
+  url: string | null;
+  app_version: string | null;
+  user_agent: string | null;
+  context_at: number | null;
+  /** Word of the card (joined from vocab). */
+  vocab_foreign: string | null;
+  vocab_native: string | null;
+  /** problem_report_clips as lines „side lang: text (voice)“, joined by „ | “. */
+  clips: string | null;
+  weak_words: string | null;
   audio_key: string | null;
   status: 'open' | 'resolved';
   resolved_at: number | null;
@@ -406,10 +464,16 @@ export const listReports = async (
   args.push(Math.max(1, Math.min(200, opts.limit ?? 50)));
   const { results } = await db
     .prepare(
-      `SELECT r.*, f.name AS family_name, k.name AS kid_name, u.email AS user_email
+      `SELECT r.*, f.name AS family_name, k.name AS kid_name, u.email AS user_email,
+         v.foreign_text AS vocab_foreign, v.native_text AS vocab_native,
+         (SELECT group_concat(COALESCE(c.side, '?') || ' ' || COALESCE(c.lang, '?') || ': ' || COALESCE(c.text, '') ||
+                 CASE WHEN c.voice IS NULL THEN '' ELSE ' (' || c.voice || ')' END, ' | ')
+            FROM problem_report_clips c WHERE c.report_id = r.id) AS clips,
+         (SELECT group_concat(w.word, ', ') FROM problem_report_weak_words w WHERE w.report_id = r.id) AS weak_words
        FROM problem_reports r
+       LEFT JOIN vocab v ON v.id = r.vocab_id
        LEFT JOIN families f ON f.id = r.family_id
-       LEFT JOIN kids k ON k.id = r.kid_id
+       LEFT JOIN students k ON k.id = r.student_id
        LEFT JOIN users u ON u.id = r.user_id
        ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
        ORDER BY r.created_at DESC LIMIT ?`,
@@ -451,8 +515,25 @@ export const formatReport = (r: ReportRow, opts: { showFamily: boolean }): strin
   if (r.text) lines.push(`  Text: ${r.text}`);
   if (r.transcript) lines.push(`  Sprachnachricht: „${r.transcript}“`);
   if (r.repro_hint) lines.push(`  Nachstellen: ${r.repro_hint}`);
-  if (r.context_json) lines.push(`  Kontext: ${r.context_json}`);
-  else lines.push('  Kontext: nicht mitgeschickt');
+  const ctx = [
+    r.vocab_id && `Wort ${r.vocab_foreign ?? '?'} → ${r.vocab_native ?? '?'} [id ${r.vocab_id}]`,
+    r.phase && `Phase ${r.phase}`,
+    r.direction && `Richtung ${r.direction}`,
+    r.format && `Format ${r.format}`,
+    r.mode && `Modus ${r.mode}`,
+    r.prompt && `Frage „${r.prompt}“`,
+    r.expected && `Erwartet „${r.expected}“`,
+    r.given && `Gegeben „${r.given}“`,
+    r.grade && `Bewertung ${r.grade}${r.auto_grade ? ` (automatisch ${r.auto_grade})` : ''}`,
+    r.pronunciation_score != null && `Aussprache ${r.pronunciation_score}${r.weak_words ? ` (schwach: ${r.weak_words})` : ''}`,
+    r.server_voices != null && `Serverstimmen ${r.server_voices ? 'ja' : 'nein'}`,
+    r.clips && `Clips: ${r.clips}`,
+    r.session_id && `Runde ${r.session_id}`,
+    r.url && `Seite ${r.url}`,
+    r.app_version && `Build ${r.app_version}`,
+    r.user_agent && `Browser ${r.user_agent}`,
+  ].filter(Boolean);
+  lines.push(ctx.length ? `  Kontext: ${ctx.join(' · ')}` : '  Kontext: nicht mitgeschickt');
   if (r.audio_key) lines.push(`  Audio: /api/reports/${r.id}/audio (R2 ${r.audio_key})`);
   if (r.resolution_note) lines.push(`  Erledigt-Notiz: ${r.resolution_note}`);
   return lines.join('\n');

@@ -14,7 +14,8 @@ describe('tts_failures log', () => {
     expect(await logTtsFailure(db, { lang: 'en', spoken: 'to do something', text: 'to do sth.', source: 'queue', error: 'busy', status: 503, attempts: 2 }, 1000)).toBe(true);
     await logTtsFailure(db, { lang: 'EN', spoken: 'to do something', text: 'to  do sth.', side: 'foreign', source: 'client', error: 'media network', attempts: 3, kidId: 'k1', vocabId: 'v1' }, 2000);
     const [r] = await listTtsFailures(db);
-    expect(r).toMatchObject({ lang: 'en', spoken: 'to do something', text: 'to  do sth.', source: 'client', error: 'media network', status: null, attempts: 3, count: 2, first_at: 1000, last_at: 2000, kid_id: 'k1', vocab_id: 'v1', side: 'foreign', resolved_at: null });
+    // Unknown kid and word ids (from the browser) are not kept: the columns are foreign keys.
+    expect(r).toMatchObject({ lang: 'en', spoken: 'to do something', text: 'to  do sth.', source: 'client', error: 'media network', status: null, attempts: 3, count: 2, first_at: 1000, last_at: 2000, student_id: null, vocab_id: null, side: null, resolved_at: null });
     expect(r.cache_key).toBe(await speechCacheKey('azure', voiceFor('en')!, speakableText('to do sth.', 'en')));
   });
   it('ignores languages without a voice and never throws', async () => {

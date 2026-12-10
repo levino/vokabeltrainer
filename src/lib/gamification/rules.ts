@@ -107,7 +107,7 @@ export const isValidDailyGoal = (v: unknown): v is number =>
 
 export interface DailyGoal {
   goal: number;
-  /** Cards (word × direction) answered today, or to-dos of "Heute zu tun" done (unit). */
+  /** Words answered today, or to-dos of "Heute zu tun" done (unit). */
   done: number;
   /** What is counted: "Aufgaben" (to-dos, the normal case) or "Karten" (no lists yet). */
   unit: 'Karten' | 'Aufgaben';
@@ -340,7 +340,7 @@ export const encouragement = (o: {
 
 /** Everything the achievement rules look at. Built by store.ts#loadStats. */
 export interface KidStats {
-  /** Cards (word × direction) the kid has seen. */
+  /** Words the kid has seen. */
   cardsSeen: number;
   /** Cards the scheduler considers "sicher" (mastery ≥ 0.5), as on the kid home. */
   cardsMastered: number;
@@ -353,8 +353,8 @@ export interface KidStats {
   localHours: number[];
   /** Foreign languages of the words the kid answered. */
   languages: string[];
-  /** Distinct answer modes/inputs found in the review log (reviews.mode and
-   * similar columns other features may add, e.g. "oral"). See classifyModes. */
+  /** Distinct answer formats and session kinds of the kid's answers
+   * (answers.format, sessions.kind, e.g. "oral"). See classifyModes. */
   answerModes: string[];
   /** Answers marked as pronunciation practice that were right. */
   pronunciationGood: number;
@@ -418,8 +418,8 @@ export const longestPause = (days: number[]) => {
   return gap;
 };
 
-/** Answer modes are the values of reviews.mode and reviews.style ('written',
- * 'oral', 'photo', 'test', …), recognised by name. A written test is written. */
+/** Answer modes are the values of answers.format and sessions.kind ('typed',
+ * 'oral', 'handwritten', 'daily_written', …), recognised by name. A written test is written. */
 const WRITTEN = /writ|schreib|schrift|typ|tipp|test|paper|zettel|photo|foto/i;
 const ORAL = /oral|speak|spoken|speech|voice|say|sprech|mündlich|muendlich/i;
 export const PRONUNCIATION = /pronun|aussprache/i;

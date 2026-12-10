@@ -118,19 +118,18 @@ export const NO_NEW_BEFORE_EXAM_DAYS = 3;
 
 // ────────────────────────────────── readiness ──────────────────────────────────
 
-/** One exam card (word × direction) with the kid's graded answers to it,
- * by days (srs/days.ts: last answer, day it was met, later days right). */
+/** One exam word with the kid's counted answers to it, by days (srs/days.ts:
+ * last answer, day it was met, later days right). */
 export interface ExamItemState extends DayProgress {
   vocabId: string;
-  direction: string;
 }
 
 export type ReadinessLevel = 'ready' | 'almost' | 'work' | 'start' | 'empty';
 
 export interface Readiness {
-  /** Words (a word asked in both directions counts once). */
+  /** Words. */
   total: number;
-  /** "sicher" (Sitzt): every asked direction right on two later days than the day it was met, last answer right. */
+  /** "sicher" (Sitzt): right on two later days than the day it was met, last answer right. */
   secure: number;
   /** "fast sicher": last answer right, right on one later day. */
   almost: number;
@@ -166,20 +165,18 @@ const timeTip = (date: string, daysLeft: number) =>
  * readiness at the exam date then).
  */
 export const examReadiness = (items: ExamItemState[], date: string, daysLeft: number | null): Readiness => {
-  const byWord = new Map<string, ExamItemState[]>();
-  for (const it of items) byWord.set(it.vocabId, [...(byWord.get(it.vocabId) ?? []), it]);
   let secure = 0;
   let almost = 0;
   let shaky = 0;
   let unseen = 0;
-  for (const dirs of byWord.values()) {
-    const levels = dirs.map(dayLevel);
-    if (levels.includes('learning')) shaky++;
-    else if (levels.every((l) => l === 'secure')) secure++;
-    else if (levels.every((l) => l !== 'new')) almost++;
+  for (const it of items) {
+    const level = dayLevel(it);
+    if (level === 'learning') shaky++;
+    else if (level === 'secure') secure++;
+    else if (level !== 'new') almost++;
     else unseen++;
   }
-  const total = byWord.size;
+  const total = items.length;
   const ratio = total ? secure / total : 0;
   const open = shaky + unseen;
   const base = { total, secure, almost, shaky, unseen, ratio };

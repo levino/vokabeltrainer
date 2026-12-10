@@ -40,39 +40,57 @@ export interface AuditCtx {
   actor?: AuditActor | null;
 }
 
-const MAX_SUMMARY = 4000;
+const MAX_VALUE = 1000;
+
+/** A summary value as text (audit_changes stores text, no JSON). */
+const textOf = (v: unknown): string | null => {
+  if (v === null || v === undefined) return null;
+  if (Array.isArray(v)) return v.map((e) => textOf(e) ?? '–').join(' | ');
+  if (typeof v === 'object') return Object.entries(v as Record<string, unknown>).map(([k, x]) => `${k}: ${textOf(x) ?? '–'}`).join(', ');
+  return String(v);
+};
+const clipValue = (s: string | null) => (s && s.length > MAX_VALUE ? `${s.slice(0, MAX_VALUE - 1)}…` : s);
+
+/** The summary as audit_changes rows: for update_* actions a [before, after] pair gives old and new value. */
+export const changeRows = (action: string, summary: Record<string, unknown> | undefined) =>
+  Object.entries(summary ?? {}).map(([field, v]) => {
+    const pair = action.startsWith('update_') && Array.isArray(v) && v.length === 2;
+    return { field, old: clipValue(pair ? textOf(v[0]) : null), new: clipValue(textOf(pair ? v[1] : v)) };
+  });
 
 /** Writes one entry. Never fails the change it records (errors are only logged). */
 export const audit = async (ctx: AuditCtx, e: AuditEntry, t = Date.now()) => {
   const a = ctx.actor;
   if (!a) return;
-  let summary = e.summary ? JSON.stringify(e.summary) : null;
-  if (summary && summary.length > MAX_SUMMARY) summary = `${summary.slice(0, MAX_SUMMARY - 1)}…`;
+  const id = newId();
   try {
-    await ctx.db
-      .prepare(
-        `INSERT INTO audit_log (id, at, actor_user_id, actor_name, actor_email, family_id, via, action, target_type, target_id, target_label, class_id, kid_id, list_id, exam_id, summary)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        newId(),
-        t,
-        a.userId,
-        a.name,
-        a.email,
-        ctx.family.id,
-        a.via,
-        e.action,
-        e.target.type,
-        e.target.id ?? null,
-        e.target.label ?? null,
-        e.classId ?? null,
-        e.kidId ?? null,
-        e.listId ?? null,
-        e.examId ?? null,
-        summary,
-      )
-      .run();
+    await ctx.db.batch([
+      ctx.db
+        .prepare(
+          `INSERT INTO audit_log (id, at, actor_user_id, actor_name, actor_email, family_id, via, action, target_type, target_id, target_label, class_id, student_id, list_id, exam_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          id,
+          t,
+          a.userId,
+          a.name,
+          a.email,
+          ctx.family.id,
+          a.via,
+          e.action,
+          e.target.type,
+          e.target.id ?? null,
+          e.target.label ?? null,
+          e.classId ?? null,
+          e.kidId ?? null,
+          e.listId ?? null,
+          e.examId ?? null,
+        ),
+      ...changeRows(e.action, e.summary).map((c) =>
+        ctx.db.prepare('INSERT OR REPLACE INTO audit_changes (audit_id, field, old_value, new_value) VALUES (?, ?, ?, ?)').bind(id, c.field, c.old, c.new),
+      ),
+    ]);
   } catch (err) {
     console.error('audit failed', e.action, err);
   }
@@ -102,9 +120,10 @@ export interface AuditRow {
   target_id: string | null;
   target_label: string | null;
   class_id: string | null;
-  kid_id: string | null;
+  student_id: string | null;
   list_id: string | null;
   exam_id: string | null;
+  /** The audit_changes rows as one line. */
   summary: string | null;
   class_name: string | null;
   family_name: string | null;
@@ -135,14 +154,18 @@ export const listAudit = async (db: D1Database, familyId: string | null, f: Audi
   return (
     await db
       .prepare(
-        `SELECT a.*, c.name AS class_name, f.name AS family_name FROM audit_log a
+        `SELECT a.*, c.name AS class_name, f.name AS family_name,
+           (SELECT group_concat(ch.field || ': ' || CASE WHEN ch.old_value IS NULL THEN COALESCE(ch.new_value, '–')
+                     ELSE ch.old_value || ' → ' || COALESCE(ch.new_value, '–') END, '; ')
+              FROM audit_changes ch WHERE ch.audit_id = a.id) AS summary
+         FROM audit_log a
            LEFT JOIN classes c ON c.id = a.class_id LEFT JOIN families f ON f.id = a.family_id
          WHERE (?1 IS NULL OR a.family_id = ?1 OR a.class_id IN (SELECT cm.class_id FROM class_members cm WHERE cm.family_id = ?1))
            AND (?9 IS NULL OR a.family_id = ?9)
            AND (?2 IS NULL OR a.class_id = ?2)
            AND (?3 IS NULL OR a.list_id = ?3)
            AND (?4 IS NULL OR a.exam_id = ?4)
-           AND (?5 IS NULL OR a.kid_id = ?5)
+           AND (?5 IS NULL OR a.student_id = ?5)
            AND (?6 IS NULL OR a.actor_user_id = ?6 OR instr(lower(coalesce(a.actor_name, '')), ?6) > 0 OR instr(lower(coalesce(a.actor_email, '')), ?6) > 0)
            AND (?7 IS NULL OR a.at >= ?7)
          ORDER BY a.at DESC, a.rowid DESC LIMIT ?8`,

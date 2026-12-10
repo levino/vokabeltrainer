@@ -79,7 +79,7 @@ describe('exam_practice (database)', () => {
   beforeAll(async () => ({ db, dispose } = await freshDb()));
   afterAll(() => dispose());
 
-  it('stores training tests without touching reviews or card states', async () => {
+  it('stores training tests as their own sessions; they do not move the cards', async () => {
     const user = await data.upsertUserFromOidc(db, { sub: 'ep1', name: 'Eltern' });
     const family = (await data.familyOf(db, user.id))!;
     const kid = await data.createKid(db, family.id, { name: 'Kid' });
@@ -89,7 +89,7 @@ describe('exam_practice (database)', () => {
       { foreign: 'dog', native: 'Hund' },
       { foreign: 'cat', native: 'Katze' },
     ]);
-    await data.assignList(db, kid, list, 'to_foreign');
+    await data.assignList(db, kid, list);
     const { exam } = await data.createExam(db, family.id, kid, { name: 'Test 1', date: '2099-01-01', list: list.id }, Date.UTC(2026, 11, 9));
     const { words } = await p.examForPractice(db, kid, exam.id);
     expect(words.map((w) => w.prompt)).toEqual(['Haus', 'Hund', 'Katze']);
@@ -99,9 +99,11 @@ describe('exam_practice (database)', () => {
     const history = await p.examPractices(db, kid.id, exam.id);
     expect(history.map((h) => [h.correct, h.close, h.total])).toEqual([[3, 0, 3], [1, 0, 3]]);
     expect(p.nextPracticeWords(words.map((w) => w.vocabId), history[1])).toEqual([words[1].vocabId, words[2].vocabId]);
-    const sum = (await p.practiceSummaries(db, kid.id)).get(history[0].exam_id)!;
-    expect(p.summaryText(sum)).toBe('Training: 2× geübt, zuletzt 3/3');
-    const reviews = await db.prepare('SELECT COUNT(*) AS n FROM reviews WHERE kid_id = ?').bind(kid.id).first<{ n: number }>();
-    expect(reviews?.n).toBe(0);
+    // Typed answers are stored (with their session), but not for learning: no card moves.
+    const stored = await db.prepare("SELECT COUNT(*) AS n FROM answers WHERE student_id = ? AND format = 'typed'").bind(kid.id).first<{ n: number }>();
+    expect(stored?.n).toBe(6);
+    const learning = await db.prepare('SELECT COUNT(*) AS n FROM learning_answers WHERE student_id = ?').bind(kid.id).first<{ n: number }>();
+    expect(learning?.n).toBe(0);
+    expect((await data.kidProgress(db, kid)).lists[0].seen).toBe(0);
   });
 });

@@ -7,6 +7,7 @@ import { canModifyOwned, findList, LANGUAGES, languageName, listAssignments, lis
 import { classLabel, findClass, myClasses } from '../../../../lib/classes';
 import { MAX_BULK_WORDS } from '../../../../lib/eltern-forms';
 import { pagePost, refill } from '../../../../lib/eltern-page';
+import { queuedWords } from '../../../../lib/vocab-queue';
 
 const post = await pagePost(Astro);
 if (post.response) return post.response;
@@ -18,12 +19,13 @@ try {
   if (e instanceof UserError) return Astro.redirect('/eltern/verwalten');
   throw e;
 }
-const [words, learners, kids, classes, canModify] = await Promise.all([
+const [words, learners, kids, classes, canModify, pending] = await Promise.all([
   listTaggedVocab(db(), list.id),
   listAssignments(db(), list.id, family.id),
   listKids(db(), family.id),
   myClasses(db(), family.id),
   canModifyOwned(db(), family.id, list),
+  queuedWords(db(), list.id),
 ]);
 const cls = list.class_id ? await findClass(db(), family.id, list.class_id) : null;
 const learning = new Set(learners.map((a) => a.kid_id));
@@ -111,6 +113,21 @@ const fl = languageName(list.foreign_lang);
     </details>
     <p class="small muted">Foto der Vokabelliste: geht über Claude mit dem Vokabeltrainer-Connector („Hier ist ein Foto von Unit 4 – trage die Wörter in {list.name} ein“).</p>
 
+    {pending.length > 0 && (
+      <div class="card pending">
+        <strong>Wird vorbereitet</strong>
+        <span class="small muted"> – Antwortmöglichkeiten und Vorlesen entstehen gerade (meist in wenigen Sekunden; Seite neu laden).</span>
+        <ul>
+          {pending.map((q) => (
+            <li>
+              <strong>{q.foreign_text}</strong> = {q.native_text}
+              {q.vocab_id && <span class="small muted"> (Änderung)</span>}
+              {q.last_error && <span class="small err"> · hängt nach {q.attempts} Versuchen: {q.last_error}</span>}
+            </li>
+          ))}
+        </ul>
+      </div>
+    )}
     <h2>{words.length} {words.length === 1 ? 'Wort' : 'Wörter'}</h2>
     {words.length === 0 ? <div class="card muted">Noch keine Wörter.</div> : (
       <div class="card">
@@ -186,6 +203,8 @@ const fl = languageName(list.foreign_lang);
   .bulk summary { cursor: pointer; font-weight: 700; }
   .bulk form { margin-top: 0.8rem; }
   .bulk label { font-weight: 500; }
+  .pending ul { margin: 0.4rem 0 0; padding-left: 1.2rem; }
+  .pending .err { color: #b3261e; }
   .words { margin: 0; padding-left: 1.6rem; }
   .words li { padding: 0.45rem 0; border-bottom: 1px solid var(--line); }
   .words li { display: list-item; }

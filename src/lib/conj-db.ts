@@ -2,10 +2,11 @@
  * Verbformen üben (experimentell): data access. Pure rules live in
  * conjugation.ts; the plan in docs/plans/konjugation.md.
  *
- * Forms hang on a vocab entry (the verb) in verb_forms. Learning state per
- * form is a card_state row with direction 'conj:<tense>:<row>'; answers go to
- * conj_reviews (not reviews), so verb practice earns no points and does not
- * count for daily goal, streak or badges while the feature is experimental.
+ * Forms hang on a vocab entry (the verb) in verb_forms. Answers go to
+ * conj_answers (one row per answered form; not answers), so verb practice
+ * earns no points and does not count for daily goal, streak or badges while
+ * the feature is experimental. The learning state per form is replayed from
+ * them (FSRS, like answers.ts).
  */
 import {
   buildConjTasks,
@@ -23,10 +24,11 @@ import {
   rowOfPronoun,
   roundTasks,
 } from './conjugation';
-import { addVocab, assertCanModifyList, getVocabInFamily, type Kid, type List, listVocab, UserError, type Vocab } from './db';
+import { queuedWords, queueNewWords } from './vocab-queue';
+import { assertCanModifyList, getVocabInFamily, type Kid, type List, listVocab, UserError, type Vocab } from './db';
 import { berlinDate } from './exam';
 import { roundCap } from './packages';
-import { ALGORITHM, type Grade, reviewCard } from './srs';
+import { type Grade, reviewCard } from './srs';
 
 export type FormSource = 'photo' | 'parent' | 'ai';
 export const FORM_SOURCES: readonly FormSource[] = ['photo', 'parent', 'ai'];
@@ -122,30 +124,42 @@ export const addConjugation = async (
   list: List,
   input: AddConjugationInput,
   source: FormSource,
-  opts: { confirm?: boolean; t?: number } = {},
+  opts: { confirm?: boolean; t?: number; userId?: string | null } = {},
 ): Promise<AddConjugationResult> => {
   const t = opts.t ?? Date.now();
   await assertCanModifyList(db, familyId, list);
   const tense = tenseOrThrow(input.tense);
-  let verb = await findVerb(db, list, input.verb);
+  // The verb: a word of the list, else one waiting in the word queue (its forms wait with it).
+  const word = await findVerb(db, list, input.verb);
+  const want = normalizeInfinitive(input.verb);
+  const waiting = word
+    ? null
+    : ((await queuedWords(db, list.id)).find((q) => !q.vocab_id && normalizeInfinitive(q.foreign_text) === want) ?? null);
+  const verb = word ?? (waiting && { id: waiting.id, foreign_text: waiting.foreign_text, native_text: waiting.native_text });
   const infinitive = verb?.foreign_text ?? input.verb.trim();
   if (!verb && !input.native?.trim())
     throw new UserError(`„${input.verb}“ steht noch nicht in „${list.name}“. Bitte native (deutsche Bedeutung, z. B. „sein“) angeben, dann lege ich das Verb an.`);
-  if (verb && (await tenseForms(db, verb.id, tense)).length) return { status: 'exists', verb: verb.foreign_text, tense };
+  const formsTable = word ? 'verb_forms' : 'vocab_queue_verb_forms';
+  const owner = word ? 'vocab_id' : 'queue_id';
+  if (verb && (await db.prepare(`SELECT 1 FROM ${formsTable} WHERE ${owner} = ? AND tense = ? LIMIT 1`).bind(verb.id, tense).first()))
+    return { status: 'exists', verb: verb.foreign_text, tense };
   const rows = prepareRows(list.foreign_lang, input.rows);
   const warnings = checkForms(list.foreign_lang, infinitive, tense, rows);
   const base = { verb: infinitive, native: verb?.native_text ?? input.native?.trim() ?? null, tense, rows, warnings };
   if (source === 'ai' && opts.confirm !== true) return { status: 'preview', ...base, createdVerb: !verb };
-  let createdVerb = false;
-  if (!verb) {
-    verb = (await addVocab(db, list, [{ foreign: infinitive, native: input.native!.trim() }])).added[0];
-    createdVerb = true;
+  let ownerId = verb?.id;
+  if (!ownerId) {
+    // A new verb is a new word: through the word queue like every word (distractors, clips).
+    const { queued } = await queueNewWords(db, list.id, [{ foreign: infinitive, native: input.native!.trim() }], opts.userId ?? null, t);
+    if (!queued.length) throw new UserError(`„${infinitive}“ steht schon in „${list.name}“.`);
+    ownerId = queued[0].id;
   }
   const stmt = db.prepare(
-    'INSERT INTO verb_forms (vocab_id, tense, row, position, text, cue, source, verified_at, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    `INSERT INTO ${formsTable} (${owner}, tense, row, position, text, cue, source, verified_at, notes, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
-  await db.batch(rows.map((r) => stmt.bind(verb!.id, tense, r.row, r.position, r.text, r.cue, source, t, r.notes, t)));
-  return { status: 'added', ...base, createdVerb };
+  await db.batch(rows.map((r) => stmt.bind(ownerId, tense, r.row, r.position, r.text, r.cue, source, t, r.notes, t)));
+  return { status: 'added', ...base, createdVerb: !verb };
 };
 
 export interface ConjTable {
@@ -179,15 +193,34 @@ export const listConjugations = async (db: D1Database, list: List, opts: { verb?
 };
 
 /** Learning state of a kid per form key (vocabId|key). */
-export const conjStates = async (db: D1Database, kidId: string) =>
-  new Map(
-    (
-      await db
-        .prepare("SELECT vocab_id, direction, due_at, first_seen_at, last_grade, reps, lapses FROM card_state WHERE kid_id = ? AND direction LIKE 'conj:%'")
-        .bind(kidId)
-        .all<{ vocab_id: string; direction: string; due_at: number; first_seen_at: number; last_grade: string | null; reps: number; lapses: number }>()
-    ).results.map((s) => [`${s.vocab_id}|${s.direction}`, s]),
-  );
+export const conjStates = async (db: D1Database, kidId: string) => {
+  const rows = (
+    await db
+      .prepare('SELECT vocab_id, tense, row, at, result FROM conj_answers WHERE student_id = ? ORDER BY at, id')
+      .bind(kidId)
+      .all<{ vocab_id: string; tense: string; row: string; at: number; result: 'correct' | 'wrong' }>()
+  ).results;
+  type ConjState = { vocab_id: string; direction: string; state: string; due_at: number; first_seen_at: number; last_grade: Grade; reps: number; lapses: number };
+  const out = new Map<string, ConjState>();
+  for (const a of rows) {
+    const key = conjKey(a.tense, a.row);
+    const id = `${a.vocab_id}|${key}`;
+    const s = out.get(id);
+    const grade: Grade = a.result === 'wrong' ? 'again' : 'good';
+    const next = reviewCard(s ?? null, grade, a.at, s?.first_seen_at ?? null);
+    out.set(id, {
+      vocab_id: a.vocab_id,
+      direction: key,
+      state: next.state,
+      due_at: next.dueAt,
+      first_seen_at: s?.first_seen_at ?? a.at,
+      last_grade: grade,
+      reps: (s?.reps ?? 0) + 1,
+      lapses: (s?.lapses ?? 0) + (grade === 'again' ? 1 : 0),
+    });
+  }
+  return out;
+};
 
 /** Corrects or adds single rows of an existing table (identified by row key, else by the pronoun of the new text). */
 export const updateConjugation = async (
@@ -247,12 +280,8 @@ export const deleteConjugation = async (
   const tables = await listConjugations(db, list, { verb: verb.id, tense: tense ?? undefined });
   if (!tables.length) throw new UserError(`„${verb.foreign_text}“ hat ${tense ? 'in dieser Zeit ' : ''}keine Formen.`);
   if (confirm) {
-    const like = tense ? `conj:${tense}:%` : 'conj:%';
-    await db.batch([
-      db.prepare('DELETE FROM verb_forms WHERE vocab_id = ?1 AND (?2 IS NULL OR tense = ?2)').bind(verb.id, tense),
-      db.prepare('DELETE FROM card_state WHERE vocab_id = ? AND direction LIKE ?').bind(verb.id, like),
-      db.prepare('DELETE FROM conj_reviews WHERE vocab_id = ? AND key LIKE ?').bind(verb.id, like),
-    ]);
+    // The kids' answers of these forms go with them (conj_answers: ON DELETE CASCADE).
+    await db.prepare('DELETE FROM verb_forms WHERE vocab_id = ?1 AND (?2 IS NULL OR tense = ?2)').bind(verb.id, tense).run();
   }
   return { verb, tables };
 };
@@ -271,8 +300,8 @@ const kidForms = async (db: D1Database, kidId: string) =>
     await db
       .prepare(
         `SELECT f.*, v.foreign_text, v.native_text, l.foreign_lang
-         FROM kid_lists kl JOIN lists l ON l.id = kl.list_id JOIN vocab v ON v.list_id = l.id JOIN verb_forms f ON f.vocab_id = v.id
-         WHERE kl.kid_id = ? AND kl.active = 1 AND f.verified_at IS NOT NULL
+         FROM student_lists kl JOIN lists l ON l.id = kl.list_id JOIN vocab v ON v.list_id = l.id JOIN verb_forms f ON f.vocab_id = v.id
+         WHERE kl.student_id = ? AND kl.active = 1 AND f.verified_at IS NOT NULL
          ORDER BY kl.created_at, v.position, f.tense, f.position`,
       )
       .bind(kidId)
@@ -284,8 +313,8 @@ export const conjLanguages = async (db: D1Database, kidId: string) =>
   (
     await db
       .prepare(
-        `SELECT DISTINCT l.foreign_lang AS lang FROM kid_lists kl JOIN lists l ON l.id = kl.list_id JOIN vocab v ON v.list_id = l.id
-         JOIN verb_forms f ON f.vocab_id = v.id WHERE kl.kid_id = ? AND kl.active = 1 AND f.verified_at IS NOT NULL`,
+        `SELECT DISTINCT l.foreign_lang AS lang FROM student_lists kl JOIN lists l ON l.id = kl.list_id JOIN vocab v ON v.list_id = l.id
+         JOIN verb_forms f ON f.vocab_id = v.id WHERE kl.student_id = ? AND kl.active = 1 AND f.verified_at IS NOT NULL`,
       )
       .bind(kidId)
       .all<{ lang: string }>()
@@ -324,10 +353,9 @@ export const buildConjRound = async (db: D1Database, kid: Kid, opts: { lang?: st
 
 export type ConjReviewMode = 'learn' | 'extra';
 
-/** Records one answered form. Like recordReview (db.ts), every answer moves
- * the form's card (FSRS, with the learning step on the day it is met); the
- * mode ("extra" = a form that was not due, asked with its table) is only
- * kept in the log. */
+/** Records one answered form (conj_answers); the form's state is replayed
+ * from its answers (conjStates). The mode ("extra" = a form that was not due,
+ * asked with its table) is only kept in the log. */
 export const recordConjReview = async (
   db: D1Database,
   kid: Kid,
@@ -342,27 +370,11 @@ export const recordConjReview = async (
     .bind(v.id, parsed.tense, parsed.row)
     .first<{ ok: number }>();
   if (!form) throw new UserError('Diese Form gibt es nicht mehr.');
-  const stored = await db
-    .prepare('SELECT algorithm, state, first_seen_at FROM card_state WHERE kid_id = ? AND vocab_id = ? AND direction = ?')
-    .bind(kid.id, v.id, input.key)
-    .first<{ algorithm: string; state: string; first_seen_at: number }>();
-  const next = reviewCard(stored, input.grade, t, stored?.first_seen_at ?? null);
-  await db.batch([
-    db
-      .prepare('INSERT INTO conj_reviews (kid_id, vocab_id, key, grade, mode, reviewed_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .bind(kid.id, v.id, input.key, input.grade, input.mode, t),
-    db
-      .prepare(
-        `INSERT INTO card_state (kid_id, vocab_id, direction, algorithm, state, due_at, reps, lapses, last_grade, last_reviewed_at, first_seen_at, last_seen_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?9, ?9)
-         ON CONFLICT(kid_id, vocab_id, direction) DO UPDATE SET
-           algorithm = excluded.algorithm, state = excluded.state, due_at = excluded.due_at,
-           reps = card_state.reps + 1, lapses = card_state.lapses + excluded.lapses,
-           last_grade = excluded.last_grade, last_reviewed_at = excluded.last_reviewed_at, last_seen_at = excluded.last_seen_at`,
-      )
-      .bind(kid.id, v.id, input.key, ALGORITHM, next.state, next.dueAt, input.grade === 'again' ? 1 : 0, input.grade, t),
-  ]);
-  return { dueAt: next.dueAt };
+  await db
+    .prepare('INSERT INTO conj_answers (student_id, vocab_id, tense, row, at, result, mode) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .bind(kid.id, v.id, parsed.tense, parsed.row, t, input.grade === 'again' ? 'wrong' : 'correct', input.mode)
+    .run();
+  return { dueAt: (await conjStates(db, kid.id)).get(`${v.id}|${input.key}`)?.due_at ?? null };
 };
 
 /** Per form of a table: the kid's state, for list_conjugations. */

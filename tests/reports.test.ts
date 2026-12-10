@@ -115,7 +115,7 @@ describe('submitReport', () => {
     const saved = (await row('report-consent-1'))!;
     expect(saved).toMatchObject({
       family_id: family.id,
-      kid_id: kid.id,
+      student_id: kid.id,
       user_id: user.id,
       category: 'tts',
       text: 'klingt komisch',
@@ -124,15 +124,10 @@ describe('submitReport', () => {
       repro_hint: 'porter vorlesen',
       audio_key: 'reports/report-consent-1.wav',
     });
-    const ctx = JSON.parse(saved.context_json as string);
-    expect(ctx).toMatchObject({
-      vocabId: vocab.id,
-      answerGiven: 'tragen',
-      appBuild: 'abc1234',
-      vocab: { foreign: 'porter', native: 'tragen' },
-      list: { id: list.id, foreignLang: 'fr' },
-    });
-    expect(ctx.secret).toBeUndefined();
+    // The card context as columns (no JSON).
+    expect(saved).toMatchObject({ vocab_id: vocab.id, given: 'tragen', app_version: 'abc1234', prompt: 'porter', expected: 'tragen', format: 'oral', grade: 'again' });
+    expect(saved.secret).toBeUndefined();
+    void list;
     expect(m.has('reports/report-consent-1.wav')).toBe(true);
     // Claude saw the context.
     expect(d.seen.summarize[0]).toMatchObject({ category: 'tts', transcript: 'Das Wort wurde falsch vorgelesen', context: { vocabId: vocab.id } });
@@ -145,7 +140,7 @@ describe('submitReport', () => {
     const input = parseReport({ id: 'report-noconsent', kidId: kid.id, category: 'grading', consent: false, context: context(kid.id, vocab.id) });
     await submitReport(d, { familyId: family.id, userId: user.id }, input, silentWav(1000));
     const saved = (await row('report-noconsent'))!;
-    expect(saved.context_json).toBeNull();
+    expect([saved.vocab_id, saved.prompt, saved.url]).toEqual([null, null, null]);
     expect(saved.audio_key).toBeNull();
     expect(saved.transcript).toBe('Das Wort wurde falsch vorgelesen');
     expect(m.size).toBe(0);
@@ -164,9 +159,9 @@ describe('submitReport', () => {
     const b = await setup();
     const input = parseReport({ id: 'report-foreign-vocab', kidId: a.kid.id, category: 'vocab', consent: true, context: context(a.kid.id, b.vocab.id) });
     await submitReport(deps(), { familyId: a.family.id, userId: a.user.id }, input, null);
-    const ctx = JSON.parse((await row('report-foreign-vocab'))!.context_json as string);
-    expect(ctx.vocab).toBeUndefined();
-    expect(ctx.vocabMissing).toBe(true);
+    const saved = (await row('report-foreign-vocab'))!;
+    expect(saved.vocab_id).toBeNull();
+    expect(saved.prompt).toBe('porter');
   });
 
   it('refuses with 503 (try later) when speech recognition, Claude or R2 fail – nothing half-saved', async () => {
@@ -313,7 +308,7 @@ describe('MCP tools', () => {
     const listA = await call(a.user.id, 'list_problem_reports');
     expect(listA.text).toContain('mcp-report-a1');
     expect(listA.text).toContain('TTS liest porter falsch');
-    expect(listA.text).toContain('"vocab":{');
+    expect(listA.text).toContain('Kontext: Wort porter → tragen');
     expect(listA.text).not.toContain('mcp-report-b1');
     const listB = await call(b.user.id, 'list_problem_reports');
     expect(listB.text).toContain('Kontext: nicht mitgeschickt');

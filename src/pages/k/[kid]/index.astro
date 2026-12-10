@@ -32,7 +32,7 @@ const [progress, todos, streak, verbLangs] = await Promise.all([
 const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 const learn = (params: Record<string, string | number | undefined>) =>
   `/k/${kid.id}/lernen?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`;
-const active = progress.lists.filter((l) => l.active && l.cards > 0);
+const active = progress.lists.filter((l) => l.active && l.words > 0);
 const langs = [...new Set(active.map((l) => l.foreignLang))];
 ---
 <Layout title={kid.name} back={{ href: '/', label: 'Wer lernt?' }}>

@@ -120,8 +120,8 @@ describe('zitadel class sync', () => {
     const r = await sync.syncUserClasses(db, a.user, z.cfg);
     expect(r).toMatchObject({ ok: true, left: ['Klasse Rm'] });
     expect(await cls.myClasses(db, a.family.id)).toEqual([]);
-    expect(await db.prepare('SELECT COUNT(*) AS n FROM class_kids WHERE kid_id = ?').bind(kid.id).first('n')).toBe(0);
-    expect(await db.prepare('SELECT COUNT(*) AS n FROM kid_lists WHERE kid_id = ?').bind(kid.id).first('n')).toBe(0);
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM class_students WHERE student_id = ?').bind(kid.id).first('n')).toBe(0);
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM student_lists WHERE student_id = ?').bind(kid.id).first('n')).toBe(0);
     // The synced class and its lists stay (it still exists in Zitadel).
     expect(await db.prepare('SELECT COUNT(*) AS n FROM lists WHERE id = ?').bind(list.id).first('n')).toBe(1);
   });

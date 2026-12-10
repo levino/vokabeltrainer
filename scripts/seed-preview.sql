@@ -14,9 +14,9 @@ INSERT OR IGNORE INTO families (id, name, created_at) VALUES
 INSERT OR IGNORE INTO family_members (family_id, user_id, created_at) VALUES
   ('demo-family', 'demo-parent', 0);
 
-INSERT OR IGNORE INTO kids (id, family_id, name, emoji, color, daily_new_limit, session_size, created_at) VALUES
-  ('demo-kid-mia', 'demo-family', 'Mia', '🦊', '#f59e0b', 10, 20, CAST(strftime('%s','now') AS INTEGER) * 1000),
-  ('demo-kid-ben', 'demo-family', 'Ben', '🐼', '#10b981', 8, 15, CAST(strftime('%s','now') AS INTEGER) * 1000 + 1);
+INSERT OR IGNORE INTO students (id, family_id, name, emoji, color, new_words_per_day, words_per_round, created_at) VALUES
+  ('demo-kid-mia', 'demo-family', 'Mia', '🦊', '#f59e0b', 10, 20, CAST(strftime('%s','now') AS INTEGER) * 1000 - 10 * 86400000),
+  ('demo-kid-ben', 'demo-family', 'Ben', '🐼', '#10b981', 8, 15, CAST(strftime('%s','now') AS INTEGER) * 1000 - 10 * 86400000 + 1);
 
 INSERT OR IGNORE INTO lists (id, family_id, name, foreign_lang, native_lang, created_at) VALUES
   ('demo-list-en1', 'demo-family', 'Englisch – Unit 1', 'en', 'de', CAST(strftime('%s','now') AS INTEGER) * 1000),
@@ -49,68 +49,62 @@ INSERT OR IGNORE INTO vocab (id, list_id, foreign_text, native_text, example, no
   ('demo-fr-09', 'demo-list-fr1', 'le copain', 'der Freund', 'Voilà mon copain Lucas.', 'la copine = die Freundin', 9, 0),
   ('demo-fr-10', 'demo-list-fr1', 'l''école (f)', 'die Schule', 'L''école commence à huit heures.', NULL, 10, 0);
 
--- Mia learns English in both directions, Ben French foreign→native.
-INSERT OR IGNORE INTO kid_lists (kid_id, list_id, direction, active, created_at) VALUES
-  ('demo-kid-mia', 'demo-list-en1', 'both', 1, 0),
-  ('demo-kid-ben', 'demo-list-fr1', 'to_native', 1, 0);
+-- Mia learns English, Ben French (always asked German → foreign).
+INSERT OR IGNORE INTO student_lists (student_id, list_id, active, created_at) VALUES
+  ('demo-kid-mia', 'demo-list-en1', 1, 0),
+  ('demo-kid-ben', 'demo-list-fr1', 1, 0);
 
--- Some learning progress (FSRS states), relative to the time of the first
--- seed. Mia has seen the first 8 English words (some due today), Ben the
--- first 5 French words. The 4th column is a rough level: stability 2.3 / 5 /
--- 12 / 35 days (am Lernen … sicher).
-INSERT OR IGNORE INTO card_state
-  (kid_id, vocab_id, direction, algorithm, state, due_at, reps, lapses, last_grade, last_reviewed_at, first_seen_at, last_seen_at, good_days)
-SELECT s.column1, s.column2, s.column3, 'fsrs',
-       '{"due":"' || strftime('%Y-%m-%dT%H:%M:%SZ', (t.now / 1000) + s.column5 * 86400, 'unixepoch') ||
-       '","stability":' || (CASE s.column4 WHEN 1 THEN 2.3065 WHEN 2 THEN 5 WHEN 3 THEN 12 ELSE 35 END) ||
-       ',"difficulty":5,"scheduled_days":' || s.column5 || ',"reps":' || s.column6 || ',"lapses":' || s.column7 ||
-       ',"learning_steps":0,"state":2,"last_review":"' || strftime('%Y-%m-%dT%H:%M:%SZ', (t.now / 1000) - 86400, 'unixepoch') || '"}',
-       t.now + s.column5 * 86400000, s.column6, s.column7, s.column8, t.now - 86400000, t.now - s.column9 * 86400000,
-       t.now - 86400000, CASE WHEN s.column8 != 'good' THEN 0 WHEN s.column4 >= 3 THEN 2 WHEN s.column4 = 2 THEN 1 ELSE 0 END
-FROM (SELECT CAST(strftime('%s','now') AS INTEGER) * 1000 AS now) t,
--- (kid, word, direction, level, due in days, reps, lapses, last grade, first seen days ago)
-(VALUES
-  ('demo-kid-mia', 'demo-en-01', 'to_native', 4, 5, 4, 0, 'good', 9),
-  ('demo-kid-mia', 'demo-en-02', 'to_native', 3, 2, 3, 0, 'good', 9),
-  ('demo-kid-mia', 'demo-en-03', 'to_native', 3, 0, 3, 0, 'good', 9),
-  ('demo-kid-mia', 'demo-en-04', 'to_native', 2, 1, 3, 1, 'good', 7),
-  ('demo-kid-mia', 'demo-en-05', 'to_native', 1, 0, 2, 1, 'again', 7),
-  ('demo-kid-mia', 'demo-en-06', 'to_native', 2, 0, 2, 0, 'good', 5),
-  ('demo-kid-mia', 'demo-en-07', 'to_native', 1, 0, 1, 0, 'hard', 3),
-  ('demo-kid-mia', 'demo-en-08', 'to_native', 1, 0, 1, 0, 'good', 3),
-  ('demo-kid-mia', 'demo-en-01', 'to_foreign', 3, 3, 3, 0, 'good', 8),
-  ('demo-kid-mia', 'demo-en-02', 'to_foreign', 2, 0, 2, 0, 'good', 8),
-  ('demo-kid-mia', 'demo-en-03', 'to_foreign', 1, 0, 2, 1, 'again', 8),
-  ('demo-kid-mia', 'demo-en-04', 'to_foreign', 1, 1, 1, 0, 'good', 6),
-  ('demo-kid-ben', 'demo-fr-01', 'to_native', 3, 2, 3, 0, 'good', 6),
-  ('demo-kid-ben', 'demo-fr-02', 'to_native', 2, 0, 2, 0, 'good', 6),
-  ('demo-kid-ben', 'demo-fr-03', 'to_native', 2, 1, 2, 0, 'good', 4),
-  ('demo-kid-ben', 'demo-fr-04', 'to_native', 1, 0, 2, 1, 'again', 4),
-  ('demo-kid-ben', 'demo-fr-05', 'to_native', 1, 0, 1, 0, 'hard', 2)
-) s;
+-- Some learning history, relative to the time of the first seed (fixed ids:
+-- a second run changes nothing). One finished practice session per kid and
+-- day; the card states are worked out from these answers. Mia has met the
+-- first 4 English words, Ben the first 5 French words.
+-- (kid, word, answers, last result, first met days ago)
+CREATE TABLE IF NOT EXISTS _seed_history (kid TEXT, word TEXT, reps INTEGER, last TEXT, first INTEGER);
+INSERT INTO _seed_history VALUES
+  ('demo-kid-mia', 'demo-en-01', 3, 'correct', 8),
+  ('demo-kid-mia', 'demo-en-02', 2, 'correct', 8),
+  ('demo-kid-mia', 'demo-en-03', 2, 'wrong', 8),
+  ('demo-kid-mia', 'demo-en-04', 1, 'correct', 6),
+  ('demo-kid-ben', 'demo-fr-01', 3, 'correct', 6),
+  ('demo-kid-ben', 'demo-fr-02', 2, 'correct', 6),
+  ('demo-kid-ben', 'demo-fr-03', 2, 'correct', 4),
+  ('demo-kid-ben', 'demo-fr-04', 2, 'wrong', 4),
+  ('demo-kid-ben', 'demo-fr-05', 1, 'almost', 2);
+CREATE TABLE IF NOT EXISTS _seed_n (i INTEGER);
+INSERT INTO _seed_n VALUES (1), (2), (3);
 
--- Review history (only once: reviews have no natural key).
-INSERT INTO reviews (kid_id, vocab_id, direction, grade, mode, style, reviewed_at)
-SELECT c.kid_id, c.vocab_id, c.direction,
-       CASE WHEN n.i = c.reps THEN COALESCE(c.last_grade, 'good') WHEN (n.i + length(c.vocab_id)) % 4 = 0 THEN 'again' ELSE 'good' END,
-       'learn', CASE WHEN n.i % 2 = 0 THEN 'oral' ELSE 'written' END,
-       c.first_seen_at + (n.i - 1) * 86400000 + 17 * 3600000
-FROM card_state c
-JOIN (SELECT column1 AS i FROM (VALUES (1), (2), (3), (4))) n ON n.i <= c.reps
-WHERE c.kid_id IN ('demo-kid-mia', 'demo-kid-ben')
-  AND NOT EXISTS (SELECT 1 FROM reviews WHERE kid_id IN ('demo-kid-mia', 'demo-kid-ben'));
+INSERT OR IGNORE INTO sessions (id, student_id, kind, lang, started_at, finished_at)
+SELECT DISTINCT 'demo-s-' || h.kid || '-' || (h.first - (n.i - 1) * 2), h.kid, 'oral', CASE WHEN h.kid = 'demo-kid-mia' THEN 'en' ELSE 'fr' END,
+       t.now - (h.first - (n.i - 1) * 2) * 86400000 - 3600000, t.now - (h.first - (n.i - 1) * 2) * 86400000 - 3000000
+FROM _seed_history h JOIN _seed_n n ON n.i <= h.reps, (SELECT CAST(strftime('%s','now') AS INTEGER) * 1000 AS now) t;
 
--- Mia has a vocabulary test in 5 days on the first 10 English words, asked
--- German → English: "Heute zu tun" marks English with the countdown and the
--- round focuses on these words (in that direction).
-INSERT OR IGNORE INTO exams (id, family_id, class_id, kid_id, name, date, created_at)
+INSERT OR IGNORE INTO answers (id, student_id, vocab_id, session_id, at, format, result)
+SELECT 'demo-a-' || h.word || '-' || n.i, h.kid, h.word, 'demo-s-' || h.kid || '-' || (h.first - (n.i - 1) * 2),
+       s.started_at + 60000 + n.i * 1000 + length(h.word), 'oral', CASE WHEN n.i = h.reps THEN h.last ELSE 'correct' END
+FROM _seed_history h JOIN _seed_n n ON n.i <= h.reps JOIN sessions s ON s.id = 'demo-s-' || h.kid || '-' || (h.first - (n.i - 1) * 2);
+
+DROP TABLE _seed_history;
+DROP TABLE _seed_n;
+
+-- Mia has a vocabulary test in 5 days on the first 10 English words:
+-- "Heute zu tun" marks English with the countdown and the round focuses on
+-- these words.
+INSERT OR IGNORE INTO exams (id, family_id, class_id, student_id, name, date, created_at)
 VALUES ('demo-exam-en1', 'demo-family', NULL, 'demo-kid-mia', 'Vokabeltest Unit 1',
         date('now', '+5 days'), CAST(strftime('%s','now') AS INTEGER) * 1000);
-INSERT OR IGNORE INTO exam_vocab (exam_id, vocab_id, direction)
-SELECT 'demo-exam-en1', id, 'to_foreign' FROM vocab WHERE list_id = 'demo-list-en1' AND position <= 10;
+INSERT OR IGNORE INTO exam_vocab (exam_id, vocab_id)
+SELECT 'demo-exam-en1', id FROM vocab WHERE list_id = 'demo-list-en1' AND position <= 10;
 
--- Yesterday's rounds (one written, one spoken), so the week view shows
--- a complete day for Mia.
-INSERT OR IGNORE INTO rounds (id, kid_id, mode, cards, first_try_good, started_at, finished_at, list_id, exam_id, lang, style)
-SELECT 'demo-round-' || r.column1, 'demo-kid-mia', 'learn', 12, r.column2, t.now - 86400000 - 600000, t.now - 86400000, 'demo-list-en1', NULL, 'en', r.column1
-FROM (SELECT CAST(strftime('%s','now') AS INTEGER) * 1000 AS now) t, (VALUES ('written', 10), ('oral', 9)) r;
+-- Yesterday's to-do rounds (written and oral, over the words Mia knows), so
+-- the week view shows a complete day for Mia.
+INSERT OR IGNORE INTO sessions (id, student_id, kind, lang, started_at, finished_at, counted)
+SELECT 'demo-round-' || r.column1, 'demo-kid-mia', r.column1, 'en', t.now - 86400000 - 600000, t.now - 86400000, 1
+FROM (SELECT CAST(strftime('%s','now') AS INTEGER) * 1000 AS now) t, (VALUES ('written'), ('oral')) r;
+INSERT OR IGNORE INTO session_words (session_id, position, vocab_id)
+SELECT 'demo-round-' || r.column1, v.position, v.id
+FROM vocab v, (VALUES ('written'), ('oral')) r WHERE v.list_id = 'demo-list-en1' AND v.position <= 4;
+INSERT OR IGNORE INTO answers (id, student_id, vocab_id, session_id, at, format, given, result)
+SELECT 'demo-round-' || r.column1 || '-' || v.position, 'demo-kid-mia', v.id, 'demo-round-' || r.column1,
+       s.started_at + v.position * 20000, r.column1, v.foreign_text, 'correct'
+FROM vocab v, (VALUES ('written'), ('oral')) r JOIN sessions s ON s.id = 'demo-round-' || r.column1
+WHERE v.list_id = 'demo-list-en1' AND v.position <= 4;

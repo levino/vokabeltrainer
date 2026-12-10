@@ -3,7 +3,7 @@ import * as data from '../src/lib/db';
 import * as g from '../src/lib/gamification';
 import { handleMcp } from '../src/lib/mcp/handler';
 import { DAY } from '../src/lib/srs';
-import { freshDb } from './helpers';
+import { answer as answerAs, freshDb } from './helpers';
 
 const stats = (patch: Partial<g.KidStats> = {}): g.KidStats => ({ ...g.emptyStats(), ...patch });
 const rule = (code: string) => g.achievementByCode(code)!;
@@ -284,11 +284,21 @@ const setup = async (sub: string, n = 6) => {
     list,
     Array.from({ length: n }, (_, i) => ({ foreign: `word${i}`, native: `Wort${i}` })),
   );
-  await data.assignList(db, kid, list, 'to_native');
+  await data.assignList(db, kid, list);
   return { user, family, kid, list, words: added };
 };
-const answer = (kid: data.Kid, vocabId: string, grade: 'good' | 'hard' | 'again', t: number, mode: data.ReviewMode = 'learn') =>
-  data.recordReview(db, kid, { vocabId, direction: 'to_foreign', grade, mode, style: mode === 'test' ? 'photo' : 'oral' }, t);
+const answer = (kid: data.Kid, vocabId: string, grade: 'good' | 'hard' | 'again', t: number, mode: 'learn' | 'practice' | 'written' = 'learn') =>
+  answerAs(db, kid, { vocabId, grade, format: mode === 'written' ? 'written' : 'oral', practice: mode === 'practice' }, t);
+/** A finished round of `kind` over `words`, every word answered right; its id. */
+const playRound = async (kid: data.Kid, kind: string, lang: string, words: string[], startedAt: number) => {
+  const id = crypto.randomUUID();
+  await db.prepare('INSERT INTO sessions (id, student_id, kind, lang, started_at) VALUES (?, ?, ?, ?, ?)').bind(id, kid.id, kind, lang, startedAt).run();
+  for (const [i, w] of words.entries()) {
+    await db.prepare('INSERT INTO session_words (session_id, position, vocab_id) VALUES (?, ?, ?)').bind(id, i + 1, w).run();
+    await data.recordAnswer(db, kid, { id: crypto.randomUUID(), sessionId: id, vocabId: w, format: kind === 'mc' ? 'mc' : kind === 'oral' ? 'oral' : 'written', result: 'correct', given: 'x' }, startedAt + 100 + i);
+  }
+  return id;
+};
 
 describe('points ledger', () => {
   it('books every answer via trigger with the values from POINTS', async () => {
@@ -308,7 +318,7 @@ describe('points ledger', () => {
     const created = await data.createTest(db, kid, { lang: 'en', n: 5 }, t);
     await data.saveTestReading(db, created, data.gradeAnswers(created.items, created.items.map((it) => ({ number: it.n, text: it.expected, legible: true }))));
     const test = await data.getTest(db, family.id, created.id);
-    const r = await data.finishTest(db, kid, test, {}, t + 1000);
+    const r = await data.finishTest(db, kid, test, t + 1000);
     expect(r).toMatchObject({ score: 5, total: 5, counted: true, wrong: [] });
     const answers = 5 * g.POINTS.review.good;
     expect((await g.totalPoints(db, kid)) - before).toBe(answers + g.testPoints(5, 5));
@@ -320,8 +330,8 @@ describe('points ledger', () => {
   it('keeps points and badges when words are deleted or days are missed', async () => {
     const { kid, family, list, words } = await setup('keep');
     const t = Date.UTC(2026, 2, 2, 15);
-    for (const w of words) await answer(kid, w.id, 'good', t);
-    await g.finishRound(db, kid, { id: 'round-keep-1', mode: 'learn', cards: words.length, firstTryGood: words.length, startedAt: t - 1000 }, t);
+    const id = await playRound(kid, 'oral', 'en', words.map((w) => w.id), t - 1000);
+    await g.finishRound(db, kid, { id }, t);
     const before = await g.kidGamification(db, kid, { t });
     expect(before.unlockedCount).toBeGreaterThan(0);
     await data.deleteList(db, (await data.findList(db, family.id, list.id))!);
@@ -337,12 +347,13 @@ describe('rounds and celebrations', () => {
     const { kid, words } = await setup('round', 6);
     await g.setDailyGoal(db, kid, 5);
     const start = Date.UTC(2026, 2, 2, 15);
-    for (const [i, w] of words.entries()) await answer(kid, w.id, 'good', start + i * 1000);
+    const ids = words.map((w) => w.id);
     const t = start + 10_000;
     // The daily goal is "Heute zu tun": here (no speech recognition) the English
-    // multiple-choice round (known words as practice) and the written test.
-    const round = { id: 'round-abc-123', mode: 'learn', cards: 6, firstTryGood: 6, startedAt: start, lang: 'en', style: 'written' };
-    const mc = await g.finishRound(db, kid, { id: 'round-abc-mc', mode: 'learn', cards: 6, firstTryGood: 6, startedAt: start - 1000, lang: 'en', style: 'mc' }, t - 1, { oral: false });
+    // multiple-choice round (known words as practice) and the written round.
+    const mcId = await playRound(kid, 'mc', 'en', ids, start - 1000);
+    const round = { id: await playRound(kid, 'written', 'en', ids, start) };
+    const mc = await g.finishRound(db, kid, { id: mcId }, t - 1, { oral: false });
     expect(mc.daily).toMatchObject({ done: 1, goal: 2, reached: false });
     const c = await g.finishRound(db, kid, round, t, { oral: false });
     const codes = [...mc.newAchievements, ...c.newAchievements].map((a) => a.code);
@@ -368,13 +379,16 @@ describe('rounds and celebrations', () => {
   });
 
   it('earns streak badges again with every new streak and never takes them away', async () => {
-    const { kid } = await setup('repeat', 2);
+    const { kid, words } = await setup('repeat', 2);
+    const ids = words.map((w) => w.id);
     const d0 = Date.UTC(2026, 2, 2, 15);
     let n = 0;
     // A day is done with both to-dos (no speech recognition): multiple choice and the written test.
     const roundOn = async (day: number) => {
-      for (const style of ['mc', 'written'])
-        await g.recordRound(db, kid, { id: `round-rep-${++n}x`, mode: 'learn', cards: 2, firstTryGood: 2, startedAt: d0 + day * DAY, lang: 'en', style }, d0 + day * DAY + 1000 + n);
+      for (const kind of ['mc', 'written']) {
+        const id = await playRound(kid, kind, 'en', ids, d0 + day * DAY);
+        await g.recordRound(db, kid, { id }, d0 + day * DAY + 1000 + ++n);
+      }
     };
     // Days 0, 1, 3 (day 2 bridged by the saver), then a break, then 10, 11, 12.
     for (const d of [0, 1, 3]) await roundOn(d);
@@ -392,10 +406,10 @@ describe('rounds and celebrations', () => {
     expect(fresh).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'streak-3', times: 2 })]));
     gm = await g.kidGamification(db, kid, { t, oral: false });
     expect(gm.badges.find((b) => b.code === 'streak-3')).toMatchObject({ times: 2, lastAt: t });
-    const refs = (await db.prepare("SELECT ref FROM points_ledger WHERE kid_id = ? AND kind = 'achievement'").bind(kid.id).all<{ ref: string }>()).results.map((r) => r.ref);
+    const refs = (await db.prepare("SELECT ref FROM points_ledger WHERE student_id = ? AND kind = 'achievement'").bind(kid.id).all<{ ref: string }>()).results.map((r) => r.ref);
     expect(refs).toEqual(expect.arrayContaining(['streak-3', 'streak-3#2']));
     // Deleting the rounds does not take the badge (or its count) away.
-    await db.prepare('DELETE FROM rounds WHERE kid_id = ?').bind(kid.id).run();
+    await db.prepare('DELETE FROM sessions WHERE student_id = ?').bind(kid.id).run();
     expect(await g.evaluateAchievements(db, kid, t + DAY, undefined, false)).toEqual([]);
     gm = await g.kidGamification(db, kid, { t: t + DAY, oral: false });
     expect(gm.badges.find((b) => b.code === 'streak-3')).toMatchObject({ times: 2 });
@@ -404,46 +418,35 @@ describe('rounds and celebrations', () => {
     expect(lines).toContain('3 Tage am Stück ×2');
   });
 
-  it('rejects malformed round ids and clamps counts', async () => {
-    const { kid } = await setup('round-bad');
-    await expect(g.recordRound(db, kid, { id: 'x', mode: 'learn', cards: 1, firstTryGood: 1, startedAt: 0 })).rejects.toThrow(data.UserError);
+  it('rejects malformed and unknown round ids, and rounds of another kid', async () => {
+    const { kid, words } = await setup('round-bad');
+    const other = await setup('round-bad-2');
+    await expect(g.recordRound(db, kid, { id: 'x' })).rejects.toThrow(data.UserError);
     const t = Date.UTC(2026, 2, 2, 15);
-    expect((await g.recordRound(db, kid, { id: 'round-zero-0', mode: 'learn', cards: 0, firstTryGood: 0, startedAt: t }, t)).counted).toBe(false);
-    await g.recordRound(db, kid, { id: 'round-big-01', mode: 'learn', cards: 9999, firstTryGood: 99999, startedAt: t }, t);
-    const r = await db.prepare('SELECT cards, first_try_good FROM rounds WHERE id = ?').bind('round-big-01').first();
-    expect(r).toEqual({ cards: g.MAX_ROUND_CARDS, first_try_good: g.MAX_ROUND_CARDS });
+    expect((await g.recordRound(db, kid, { id: 'round-zero-0' }, t)).counted).toBe(false);
+    const id = await playRound(kid, 'oral', 'en', words.map((w) => w.id), t);
+    expect((await g.recordRound(db, other.kid, { id }, t + 1000)).counted).toBe(false);
+    expect((await g.recordRound(db, kid, { id }, t + 1000)).counted).toBe(true);
   });
 
   it('loads stats: hours, days, languages, modes, comeback', async () => {
     const { kid, words, family } = await setup('stats', 3);
     const fr = await data.createList(db, family.id, { name: 'Französisch', foreign_lang: 'fr' });
     const { added } = await data.addVocab(db, fr, [{ foreign: 'chat', native: 'Katze' }]);
-    await data.assignList(db, kid, fr, 'to_native');
+    await data.assignList(db, kid, fr);
     const d0 = Date.UTC(2026, 0, 12, 6); // 07:00 in Berlin
     await answer(kid, words[0].id, 'good', d0);
     await answer(kid, words[1].id, 'good', d0 + 9 * DAY + 13 * 3600_000); // 20:00 in Berlin, after a pause
-    await answer(kid, added[0].id, 'good', d0 + 9 * DAY + 13 * 3600_000, 'test');
+    await answer(kid, added[0].id, 'good', d0 + 9 * DAY + 13 * 3600_000, 'written');
     const s = await g.loadStats(db, kid, 20);
     expect(s.totalReviews).toBe(3);
     expect(s.reviewDays).toHaveLength(2);
     expect(s.localHours).toEqual([7, 20]);
     expect(s.languages.sort()).toEqual(['en', 'fr']);
-    expect(s.answerModes).toEqual(['learn', 'oral', 'photo', 'test']);
+    expect(s.answerModes).toEqual(['oral', 'written']);
     const earned = g.earnedAchievements(s);
     expect(earned).toEqual(expect.arrayContaining(['early-bird', 'night-owl', 'multilingual', 'comeback']));
-    expect(earned).toContain('both-modes'); // oral + photo
-  });
-
-  it('counts a new oral mode via a mode column (tolerant hook)', async () => {
-    const { kid, words } = await setup('oral', 2);
-    const t = Date.UTC(2026, 2, 2, 15);
-    await answer(kid, words[0].id, 'good', t, 'test');
-    // A future learning mode may log reviews.mode = 'oral' (or add an input column).
-    await db
-      .prepare("INSERT INTO reviews (kid_id, vocab_id, direction, grade, mode, reviewed_at) VALUES (?, ?, 'to_native', 'good', 'oral', ?)")
-      .bind(kid.id, words[1].id, t)
-      .run();
-    expect(g.earnedAchievements(await g.loadStats(db, kid, 20))).toContain('both-modes');
+    expect(earned).toContain('both-modes'); // oral + written
   });
 });
 

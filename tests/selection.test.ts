@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as data from '../src/lib/db';
 import { DAY } from '../src/lib/srs';
-import { freshDb } from './helpers';
+import { loadCardStates } from '../src/lib/answers';
+import { answer, freshDb } from './helpers';
 
 /**
  * Regression tests for audit §1.1 (answers to words that were not due did not
@@ -29,9 +30,9 @@ const setup = async (lists: { name: string; words: number; tagFirst?: number }[]
       list,
       Array.from({ length: l.words }, (_, j) => ({ foreign: `${l.name}${j + 1}`, native: `${l.name.toUpperCase()}${j + 1}`, tags: j < (l.tagFirst ?? 0) ? ['Test'] : [] })),
     );
-    await data.assignList(db, kid, list, 'to_foreign');
+    await data.assignList(db, kid, list);
     // Assignments a minute apart: the later one is the newer list.
-    await db.prepare('UPDATE kid_lists SET created_at = ? WHERE kid_id = ? AND list_id = ?').bind(T0 - DAY + i * 60_000, kid.id, list.id).run();
+    await db.prepare('UPDATE student_lists SET created_at = ? WHERE student_id = ? AND list_id = ?').bind(T0 - DAY + i * 60_000, kid.id, list.id).run();
     out.push({ list, added });
   }
   return { family, kid: await data.findKid(db, family.id, kid.id), lists: out };
@@ -40,16 +41,15 @@ const setup = async (lists: { name: string; words: number; tagFirst?: number }[]
 /** Learns every word well: met on day 0, then right on days 1, 4 and 15. */
 const learnAll = async (kid: data.Kid, ids: string[]) => {
   for (const d of [0, 1, 4, 15])
-    for (const [i, id] of ids.entries()) await data.recordReview(db, kid, { vocabId: id, direction: 'to_foreign', grade: 'good', mode: 'learn', style: 'oral' }, T0 + d * DAY + i * 1000);
+    for (const [i, id] of ids.entries()) await answer(db, kid, { vocabId: id, grade: 'good' }, T0 + d * DAY + i * 1000);
 };
 
-/** Answers a round: first answers graded, "Kennenlernen" cards as practice. Cards
- * that were not due are sent with mode "extra" like older clients do – the
- * server must treat them like any other answer. */
+/** Answers a round: "Kennenlernen" cards are not stored, practice cards in a
+ * practice session; cards that were not due ("extra") count like any other. */
 const play = async (kid: data.Kid, cards: data.SessionCard[], t: number) => {
   for (const [i, c] of cards.entries()) {
-    const mode = c.intro ? 'practice' : c.extra ? 'extra' : 'learn';
-    await data.recordReview(db, kid, { vocabId: c.vocabId, direction: c.direction, grade: 'good', mode: c.practice ? 'practice' : mode, style: c.mc ? 'mc' : 'oral' }, t + i * 10_000);
+    if (c.intro) continue;
+    await answer(db, kid, { vocabId: c.vocabId, grade: 'good', format: c.mc ? 'mc' : 'oral', practice: c.practice }, t + i * 10_000);
   }
 };
 
@@ -78,8 +78,9 @@ describe('free practice brings other words every round (audit §1.1)', () => {
     // The two rounds of one day bring different words (seen today only if nothing else is left).
     expect(new Set([...rounds[0], ...rounds[1]]).size).toBe(20);
     // The answers counted: every word moved (last seen, a review more).
-    const rows = await db.prepare('SELECT reps, last_seen_at FROM card_state WHERE kid_id = ?').bind(kid.id).all<{ reps: number; last_seen_at: number }>();
-    expect(rows.results.every((r) => r.reps > 4 && r.last_seen_at >= T0 + 16 * DAY)).toBe(true);
+    const states = [...(await loadCardStates(db, kid.id)).values()];
+    expect(states).toHaveLength(20);
+    expect(states.every((r) => r.reps > 4 && r.last_seen_at >= T0 + 16 * DAY)).toBe(true);
   });
 
   it('a test: all 10 test words come within 6 oral rounds (3 days)', async () => {

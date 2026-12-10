@@ -5,6 +5,7 @@ import { type FormCtx, type FormResult, runFormAction, safeBack, splitTags } fro
 import * as inv from '../src/lib/invites';
 import { actorOf, listAudit } from '../src/lib/audit';
 import { createExamFor } from '../src/lib/manage';
+import { NO_DEPS, processVocabQueue, queuedWords } from '../src/lib/vocab-queue';
 import { freshDb } from './helpers';
 
 let db: D1Database;
@@ -12,14 +13,14 @@ let dispose: () => Promise<void>;
 beforeAll(async () => ({ db, dispose } = await freshDb()));
 afterAll(() => dispose());
 
-/** Records what the forms enqueue (read-aloud clips and distractors). */
+/** Records the wake-ups of the word worker (only where a test passes the queue; else words are adopted at once). */
 const jobs: unknown[] = [];
-const speechQueue = { sendBatch: async (m: Iterable<{ body: unknown }>) => void jobs.push(...[...m].map((x) => x.body)) };
+const speechQueue = { sendBatch: async (m: Iterable<{ body: { kind: 'vocab' } }>) => void jobs.push(...[...m].map((x) => x.body)) };
 
 const parent = async (sub: string): Promise<FormCtx> => {
   const user = await data.upsertUserFromOidc(db, { sub, email: `${sub}@example.test`, name: sub });
   const family = (await data.familyOf(db, user.id))!;
-  return { db, user, family, speechQueue, actor: actorOf(user, 'web') };
+  return { db, user, family, actor: actorOf(user, 'web') };
 };
 const form = (fields: Record<string, string | string[]>) => {
   const f = new FormData();
@@ -115,20 +116,19 @@ describe('parent forms: classes and assignments', () => {
     expect(err(await run(outsider, { action: 'kid.class.add', kid: theirKid.id, class: c.id }))).toContain('Keine Klasse');
   });
 
-  it('assigns, changes the direction, pauses and removes a list', async () => {
+  it('assigns, pauses and removes a list', async () => {
     const p = await parent('forms-assign');
     const kid = await data.createKid(db, p.family.id, { name: 'Tom' });
     const list = await data.createList(db, p.family.id, { name: 'Tiere', foreign_lang: 'fr' });
     const back = `/eltern/verwalten/kind/${kid.id}`;
 
-    const r = ok(await run(p, { action: 'assign', kid: kid.id, list: list.id, direction: 'to_foreign' }));
+    const r = ok(await run(p, { action: 'assign', kid: kid.id, list: list.id }));
     expect(r.redirect).toBe(back);
     expect(r.flash).toContain('übt jetzt „Tiere“');
-    expect(await data.kidAssignments(db, kid.id)).toMatchObject([{ list_id: list.id, direction: 'to_foreign', active: 1 }]);
+    expect(await data.kidAssignments(db, kid.id)).toMatchObject([{ list_id: list.id, active: 1 }]);
     // Always German → foreign: an old form's direction is ignored.
     ok(await run(p, { action: 'assign', kid: kid.id, list: list.id, direction: 'both' }));
-    expect((await data.kidAssignments(db, kid.id))[0].direction).toBe('to_foreign');
-    expect(err(await run(p, { action: 'assign', kid: kid.id, list: list.id, direction: 'sideways' }))).toContain('Richtung');
+    expect(await data.kidAssignments(db, kid.id)).toHaveLength(1);
 
     ok(await run(p, { action: 'pause', kid: kid.id, list: list.id, active: 'nein' }));
     expect((await data.kidAssignments(db, kid.id))[0].active).toBe(0);
@@ -158,20 +158,22 @@ describe('parent forms: lists and words', () => {
     expect(err(await run(a, { action: 'list.create', name: 'Y', foreign_lang: 'en', target: 'nope' }))).toContain('Keine Klasse');
   });
 
-  it('adds words one by one and pasted, queueing clips and distractors like add_vocab', async () => {
+  it('adds words one by one and pasted through the word queue, like add_vocab', async () => {
     const p = await parent('forms-words');
     ok(await run(p, { action: 'list.create', name: 'Unit 3', foreign_lang: 'en', target: 'family' }));
     const list = await data.findList(db, p.family.id, 'Unit 3');
     jobs.length = 0;
 
-    const one = ok(await run(p, { action: 'vocab.add', list: list.id, foreign: 'the dog', native: 'der Hund', example: 'The dog barks.', tags: 'Seite 5' }));
+    // With the queue: the word waits („wird vorbereitet“) until the worker adopts it.
+    const one = ok(await run({ ...p, speechQueue }, { action: 'vocab.add', list: list.id, foreign: 'the dog', native: 'der Hund', example: 'The dog barks.', tags: 'Seite 5' }));
     expect(one.flash).toBe('„the dog = der Hund“ hinzugefügt.');
-    const dog = (await data.listVocab(db, list.id))[0];
-    expect(jobs).toEqual(expect.arrayContaining([{ kind: 'clips', vocabId: dog.id }]));
-    expect(jobs.filter((j) => (j as { kind?: string }).kind === 'distractors')).toHaveLength(1);
+    expect(jobs).toEqual([{ kind: 'vocab' }]);
+    expect(await data.listVocab(db, list.id)).toEqual([]);
+    expect((await queuedWords(db, list.id)).map((q) => q.foreign_text)).toEqual(['the dog']);
+    expect(await processVocabQueue(db, NO_DEPS)).toMatchObject({ adopted: 1 });
+    expect(await queuedWords(db, list.id)).toEqual([]);
     expect(err(await run(p, { action: 'vocab.add', list: list.id, foreign: 'the cat', native: '' }))).toContain('deutsche Bedeutung');
 
-    jobs.length = 0;
     const bulk = ok(
       await run(p, {
         action: 'vocab.bulk',
@@ -185,17 +187,14 @@ describe('parent forms: lists and words', () => {
     expect(words.map((w) => `${w.foreign_text}=${w.native_text}`)).toEqual(['the dog=der Hund', 'the cat=die Katze', 'to run=rennen', 'the house=das Haus']);
     expect(words[0]).toMatchObject({ example: 'The dog barks.', tags: ['Seite 5'] });
     expect(words[1].tags).toEqual(['Unit 3']);
-    expect(jobs.filter((j) => (j as { kind?: string }).kind === 'distractors')).toHaveLength(3);
     expect(err(await run(p, { action: 'vocab.bulk', list: list.id, text: 'nur ein Wort' }))).toContain('Zeile nicht verstanden');
 
-    // Edit: progress stays (same id), new text gets new jobs; tags are replaced.
-    jobs.length = 0;
+    // Edit: progress stays (same id); tags are replaced.
     const cat = words[1];
     const upd = ok(await run(p, { action: 'vocab.update', id: cat.id, foreign: 'the cat', native: 'die Katze, der Kater', example: '', notes: 'Plural: cats', tags: 'Tiere, Seite 6' }));
     expect(upd.redirect).toBe(`/eltern/verwalten/liste/${list.id}`);
     const after = (await data.listTaggedVocab(db, list.id)).find((w) => w.id === cat.id)!;
     expect(after).toMatchObject({ native_text: 'die Katze, der Kater', example: null, notes: 'Plural: cats', tags: ['Tiere', 'Seite 6'] });
-    expect(jobs).toEqual(expect.arrayContaining([{ kind: 'clips', vocabId: cat.id }, { kind: 'distractors', vocabId: cat.id }]));
 
     // Delete only with confirm=ja.
     expect(ok(await run(p, { action: 'vocab.delete', id: cat.id })).redirect).toBe(`/eltern/verwalten/wort/${cat.id}/loeschen`);
@@ -236,8 +235,8 @@ describe('parent forms: lists and words', () => {
       ['add_vocab', 'web', 'forms-perm-b', c.id],
       ['create_list', 'web', 'forms-perm-a', c.id],
     ]);
-    expect(JSON.parse(log[0].summary!)).toEqual({ native_text: ['rot', 'rot (Farbe)'] });
-    expect(JSON.parse(log[1].summary!)).toEqual({ name: ['Klassenliste', 'Unsere Klassenliste'] });
+    expect(log[0].summary).toBe('native_text: rot → rot (Farbe)');
+    expect(log[1].summary).toBe('name: Klassenliste → Unsere Klassenliste');
     expect(await listAudit(db, a.family.id, { actor: 'perm-b', limit: 1 })).toHaveLength(1);
 
     // A copy is theirs to change.
@@ -282,7 +281,7 @@ describe('parent forms: vocabulary tests', () => {
     expect(r.flash).toContain('2 Wörter aus „Unit 4“.');
     expect(r.flash).toContain('Ben übt „Unit 4“ sonst nicht');
     const exam = await data.findExam(db, p.family.id, 'Farben');
-    expect(exam).toMatchObject({ kid_id: kid.id, class_id: null });
+    expect(exam).toMatchObject({ student_id: kid.id, class_id: null });
     expect((await data.examWords(db, exam.id)).map((w) => w.foreign_text)).toEqual(['green', 'yellow']);
 
     expect(err(await run(p, { ...base, mode: 'tags' }))).toContain('Tag');
@@ -317,7 +316,7 @@ describe('parent forms: vocabulary tests', () => {
     expect(err(await run(a, { action: 'exam.create', for: `class:${c.id}`, name: 'Klassentest', date: future(3), list: list.id, mode: 'all' }))).toContain('MCP');
     await createExamFor({ ...a, actor: actorOf(a.user, 'mcp') }, { name: 'Klassentest', date: future(3), list: list.id });
     const exam = await data.findExam(db, b.family.id, 'Klassentest');
-    expect(exam).toMatchObject({ class_id: c.id, kid_id: null });
+    expect(exam).toMatchObject({ class_id: c.id, student_id: null });
     ok(await run(b, { action: 'exam.update', exam: exam.id, name: 'Anders' }));
 
     // Per-kid hiding from the kid page; only for kids the test concerns (who learn its list).
