@@ -10,3 +10,6 @@
   anzeigen; kein Ausweichen auf andere Modelle, Dienste oder stille Ersatzwege.
   Claude Haiku, wo es reicht.
 - Migrationen, die echte Daten berühren, vorher gegen ein Prod-Backup prüfen.
+- Datenbank: keine JSON-Spalten – Listen und Strukturen als eigene
+  Zeilen/Tabellen mit Fremdschlüsseln; abgeleitete Werte berechnen statt
+  speichern; Fremdschlüssel bekommen Indizes.
