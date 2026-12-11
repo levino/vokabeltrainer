@@ -1,9 +1,9 @@
 ---
 import Layout from '../../../layouts/Layout.astro';
 import Notice from '../../../components/Notice.astro';
-import { conjugationEnabled, db } from '../../../lib/config';
+import { db } from '../../../lib/config';
 import { languageName, listKids, listLists } from '../../../lib/db';
-import { classLabel, classLists, myClasses } from '../../../lib/classes';
+import { classLists, myClasses } from '../../../lib/classes';
 import { berlinDate, shortDate, weekdayOf } from '../../../lib/exam';
 import { familyExams } from '../../../lib/manage';
 import { pagePost } from '../../../lib/eltern-page';
@@ -48,7 +48,7 @@ const dateLabel = (d: string) => `${weekdayOf(d).slice(0, 2)} ${shortDate(d)}${d
     <h2>Vokabellisten</h2>
     {classes.map((c, i) => (
       <div class="card group">
-        <h3>🎒 {classLabel(c)}</h3>
+        <h3>🎒 {c.name}</h3>
         {listsByClass[i].length === 0 ? <p class="small muted">Noch keine Listen in der Klasse.</p> : (
           <ul class="rows">
             {listsByClass[i].map((l) => (
@@ -109,9 +109,6 @@ const dateLabel = (d: string) => `${weekdayOf(d).slice(0, 2)} ${shortDate(d)}${d
       <p>Zweites Elternteil einladen, Abmelden und KI-Zugang: <a href="/eltern/familie">Familie &amp; KI-Zugang</a></p>
       {classes.length === 0 && <p class="small muted">Klassen kommen automatisch aus dem Schul-Login, sobald die Schule euch dort freischaltet.</p>}
     </div>
-    {conjugationEnabled() && (
-      <p class="small muted hint">Konjugation (experimentell): Verben zum Konjugieren üben legst du bisher über Claude mit dem Vokabeltrainer-Connector an – <a href="/eltern/familie#ki">so geht’s</a>.</p>
-    )}
   </main>
 </Layout>
 <style>

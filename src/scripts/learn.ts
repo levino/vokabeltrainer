@@ -7,8 +7,7 @@ import type { PronLevel, SpokenVerdict, WordScore } from '../lib/speech';
 import { canSpeak, configureSpeech, speak, stopSpeaking } from './audio';
 import { reportRound } from './celebrate';
 import { buzz } from './page';
-import { MicError, micOpen, micSupported, openMic, type Recording, releaseMic, startRecording } from './recorder';
-import { REPORT_CLOSED_EVENT, type ReportClosed } from './report';
+import { MicError, micSupported, openMic, type Recording, releaseMic, startRecording } from './recorder';
 
 /** Every answer is checked by the app (plan section B): multiple choice, or
  * spoken and checked by speech recognition – right (good), "fast richtig"
@@ -215,7 +214,6 @@ export const start = (): (() => void) | void => {
    * answered wrong come back once more at the end ("Zum Schluss nochmal",
    * see endRepeatCount); the rest is FSRS's job (src/lib/packages.ts). */
   const total = Math.max(0, Math.min(data.roundSize || 10, data.cards.filter((c) => !c.intro).length));
-  let startedAt = Date.now();
   /** Answers in the regular part. */
   let attempts = resume?.attempts ?? 0;
   let firstTryGood = resume?.firstTryGood ?? 0;
@@ -277,11 +275,10 @@ export const start = (): (() => void) | void => {
       style: cardMc ? 'mc' : 'oral',
       mode: current?.repeat || c.intro || c.practice ? 'practice' : data.round.mode,
       serverVoices: data.serverVoices,
-      audio: c.audio ?? null,
       answerGiven: spoken?.heard ?? null,
       grade,
       autoGrade: spoken ? (spoken.correct ? 'good' : 'again') : null,
-      pronunciation: spoken?.pronunciation ? { score: spoken.pronunciation.score, weakWords: spoken.weakWords } : null,
+      pronunciation: spoken?.pronunciation ? { score: spoken.pronunciation.score } : null,
     };
     document.dispatchEvent(new CustomEvent('vt:card', { detail: detail ?? null }));
   };
@@ -884,7 +881,6 @@ export const start = (): (() => void) | void => {
     if ($('intro').hidden) return;
     $('intro').hidden = true;
     $('stage').hidden = false;
-    startedAt = Date.now();
     trackVisibility();
     if (oral) {
       if (!micSupported()) return blockMic('unsupported');
@@ -974,20 +970,9 @@ export const start = (): (() => void) | void => {
     if (document.visibilityState !== 'visible' || !cardOral || !current || $('ask').hidden || busy) return;
     waitForTap();
   };
-  // A voice note in "Problem melden" took over the microphone (and cancelled
-  // this card's recording). Listen again: right away if the stream is still
-  // open or the sheet was closed by a tap (this handler runs inside that
-  // gesture, so iOS lets us open the mic); otherwise after a tap on "Zuhören".
-  const onReportClosed = (e: Event) => {
-    const { micUsed, gesture } = (e as CustomEvent<ReportClosed>).detail;
-    if (!micUsed || !alive || !cardOral || !current || $('ask').hidden || busy) return;
-    if (micOpen() || gesture) void listen(current.card);
-    else waitForTap();
-  };
   document.addEventListener('keydown', onKey);
   window.addEventListener('online', onOnline);
   document.addEventListener('visibilitychange', onVisible);
-  document.addEventListener(REPORT_CLOSED_EVENT, onReportClosed);
 
   return () => {
     alive = false;
@@ -1000,6 +985,5 @@ export const start = (): (() => void) | void => {
     document.removeEventListener('keydown', onKey);
     window.removeEventListener('online', onOnline);
     document.removeEventListener('visibilitychange', onVisible);
-    document.removeEventListener(REPORT_CLOSED_EVENT, onReportClosed);
   };
 };

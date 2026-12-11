@@ -5,8 +5,7 @@ import { finishRound } from '../../lib/gamification';
 
 /** A learning round is finished ("Geschafft!" screen): marks its session
  * finished (whether it counts – and checks off "Heute zu tun" – follows from
- * its answers), books the round bonus, unlocks achievements and answers with
- * what to celebrate. Sent by src/scripts/celebrate.ts after all answers of
+ * its answers), unlocks achievements and answers with the new ones. Sent by src/scripts/celebrate.ts after all answers of
  * the round were delivered; a retry is harmless. */
 export const POST: APIRoute = async ({ request, url, locals }) => {
   const b = (await request.json().catch(() => null)) as Record<string, unknown> | null;

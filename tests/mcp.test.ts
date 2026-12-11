@@ -161,9 +161,9 @@ describe('mcp protocol', () => {
     expect((await call('delete_vocab', { ids: [vid], confirm: true })).text).toBe('1 Wörter gelöscht.');
   });
 
-  it('invites a parent without doubling "Familie"', async () => {
-    const r = await call('invite_parent', { email: 'oma@example.test' });
-    expect(r.text).toBe('oma@example.test ist eingeladen und wird beim ersten Login automatisch „Familie Levin“ zugeordnet.');
+  it('invites a parent by link only', async () => {
+    expect((await call('invite_parent', { email: 'oma@example.test' })).isError).toBe(true);
+    expect((await call('create_invite', {})).text).toContain('/einladung/');
     expect((await call('overview')).text.split('\n')[0]).toBe('Familie Levin');
   });
 

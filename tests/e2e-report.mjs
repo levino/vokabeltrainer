@@ -1,8 +1,7 @@
 // "Problem melden" end-to-end (light) against a running dev server (npm run dev):
 //   BASE_URL=http://localhost:4321 node tests/e2e-report.mjs [screenshot-dir]
-// Uses /auth/dev-login (DEV_LOGIN=1) and the stubs (SPEECH_STUB=1: the voice
-// note is "transcribed" and summarised by stubs). The microphone is
-// Chromium's fake device, permission auto-granted.
+// Uses /auth/dev-login (DEV_LOGIN=1). A report is free text plus (with
+// consent) the card context.
 import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 
@@ -15,8 +14,8 @@ const assert = (cond, msg) => {
   console.log(`✓ ${msg}`);
 };
 
-const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
-const ctx = await browser.newContext({ ...devices['iPad (gen 7) landscape'], locale: 'de-DE', permissions: ['microphone'] });
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ ...devices['iPad (gen 7) landscape'], locale: 'de-DE' });
 const page = await ctx.newPage();
 page.on('pageerror', (e) => console.error('pageerror', e));
 if (process.env.DEBUG) page.on('console', (m) => console.log('console', m.type(), m.text()));
@@ -89,15 +88,6 @@ assert((await page.locator('.rs-cat').count()) === 5, 'five quick-pick categorie
 assert(await page.isVisible('text=Sollen wir die Infos zu dieser Vokabel mitschicken?'), 'consent question is asked');
 await page.click('.rs-cat[data-cat="tts"]');
 assert(await page.isDisabled('#report-send'), 'send waits for the consent answer');
-// Voice note: record a moment of the fake microphone, then stop by tapping.
-await page.click('#report-mic');
-await page.waitForSelector('#report-mic.on');
-await page.waitForTimeout(1500);
-// The button pulses while recording (never "stable" for Playwright): force the tap.
-await page.locator('#report-mic.on').click({ force: true, timeout: 1000 }).catch(() => {});
-await page.waitForFunction(() => !document.getElementById('report-mic')?.classList.contains('on'), null, { timeout: 35000 });
-const voiceState = await page.textContent('#report-voice-state');
-assert(voiceState.includes('Sprachnachricht aufgenommen'), `voice note recorded (${voiceState})`);
 // Typing Space in the text field must not reach the learning screen's shortcuts.
 await page.fill('#report-text', 'Das klingt wie porteur');
 await page.press('#report-text', 'Space');
@@ -112,12 +102,9 @@ await page.waitForSelector('#report-sheet', { state: 'hidden', timeout: 5000 });
 assert(await page.isVisible('#answer-box'), 'back on the (revealed) card');
 
 let list = await call('list_problem_reports');
-assert(list.includes('[Stub] Wort falsch vorgelesen'), 'stored with the stub summary');
 assert(list.includes('Das klingt wie porteur'), 'stored with the typed text');
-assert(list.includes('(Stub)'), 'stored with the stub transcript of the voice note');
-assert(list.includes('"foreign":"porter"') || list.includes('"foreign":"la maison"'), 'context includes the word (consent given)');
-assert(list.includes('"appBuild"') && /\/api\/audio\/[\w-]+\/foreign\?v=/.test(list), 'context includes build id and the read-aloud clip URL');
-assert(list.includes('Audio: /api/reports/'), 'voice note audio stored (consent given)');
+assert(list.includes('Wort porter') || list.includes('Wort la maison'), 'context includes the word (consent given)');
+assert(list.includes('Build '), 'context includes the build id');
 
 // ── offline: queued and sent when the network is back
 await ctx.setOffline(true);
@@ -134,30 +121,7 @@ await page.evaluate(() => window.dispatchEvent(new Event('online')));
 await page.waitForFunction(() => JSON.parse(localStorage.getItem('vt-report-outbox') ?? '[]').length === 0, null, { timeout: 15000 });
 list = await call('list_problem_reports');
 assert(list.includes(`offline ${run}`), 'queued report delivered after reconnect');
-assert(/offline [0-9a-f]+\n\s+Nachstellen: Kein Kontext mitgeschickt\.\n\s+Kontext: nicht mitgeschickt/.test(list), 'no context without consent');
-
-// ── oral round: a voice note borrows the microphone; the round listens again afterwards
-await page.goto(`${BASE}/k/${kidId}/lernen?modus=muendlich`);
-await page.waitForSelector('#session-data[data-vt-init]', { state: 'attached' });
-await page.click('#start');
-const listening = () => page.waitForFunction(() => document.getElementById('rec-dot')?.classList.contains('on'), null, { timeout: 8000 });
-await listening();
-await page.click('#report-open');
-await page.waitForSelector('#report-sheet[open]');
-await page.click('#report-mic');
-await page.waitForSelector('#report-mic.on');
-await page.waitForTimeout(1200);
-await page.locator('#report-mic.on').click({ force: true, timeout: 1000 }).catch(() => {});
-await page.waitForFunction(() => !document.getElementById('report-mic')?.classList.contains('on'), null, { timeout: 35000 });
-await page.click('#report-cancel');
-await page.waitForSelector('#report-sheet', { state: 'hidden', timeout: 5000 });
-await listening();
-assert((await page.evaluate(() => window.__vtMic().tracks.filter((t) => t === 'live').length)) === 1, 'the microphone stream is still open (one live track)');
-await page.waitForTimeout(900); // the fake microphone beeps: something to hear
-await page.click('#record');
-await page.waitForFunction(() => !document.getElementById('verdict')?.hidden || document.getElementById('counter')?.textContent?.trim().startsWith('1 /'), null, { timeout: 10000 });
-// Without a new recording the cancelled clip would be empty ("Ich habe nichts gehört").
-assert(!(await page.isVisible('text=Ich habe nichts gehört')), 'the round listens again after the sheet is closed by a tap: the answer is checked');
+assert(/offline [0-9a-f]+\n\s+Kontext: nicht mitgeschickt/.test(list), 'no context without consent');
 
 const id = /• (\S+) ·/.exec(list)?.[1];
 assert((await call('resolve_problem_report', { id, note: 'e2e' })).includes('erledigt'), 'resolve via MCP');

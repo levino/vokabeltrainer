@@ -1,8 +1,7 @@
 ---
 import type { Kid } from '../../../lib/db';
 import Layout from '../../../layouts/Layout.astro';
-import { conjugationEnabled, db, speechFor } from '../../../lib/config';
-import { conjLanguages } from '../../../lib/conj-db';
+import { db, speechFor } from '../../../lib/config';
 import { kidStreak, tage } from '../../../lib/gamification';
 import { findKid, kidProgress, kidTodos, languageName, UserError } from '../../../lib/db';
 import { countdown } from '../../../lib/exam';
@@ -22,12 +21,10 @@ const oral = !!speechFor(Astro.url).recognize;
 // Kept slim on purpose: „Heute zu tun“, the coming tests and one line of
 // motivation (the streak). No points, levels or badge lists – badges only
 // show up as a surprise after a round (src/scripts/celebrate.ts).
-const [progress, todos, streak, verbLangs] = await Promise.all([
+const [progress, todos, streak] = await Promise.all([
   kidProgress(db(), kid),
   kidTodos(db(), kid, undefined, { oral }),
   kidStreak(db(), kid, { oral }),
-  // Verben üben (experimentell): only a small link at the bottom, once verbs exist.
-  conjugationEnabled() ? conjLanguages(db(), kid.id) : Promise.resolve([] as string[]),
 ]);
 const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 const learn = (params: Record<string, string | number | undefined>) =>
@@ -124,10 +121,6 @@ const langs = [...new Set(active.map((l) => l.foreignLang))];
         </form>
       </details>
     )}
-
-    {verbLangs.length > 0 && (
-      <p class="verbs-link small"><a href={`/k/${kid.id}/verben`}>Verben üben (experimentell)</a></p>
-    )}
   </main>
   <script>
     import { DEVICE_HELP, deviceProblem, deviceState } from '../../../scripts/devices';
@@ -212,8 +205,6 @@ const langs = [...new Set(active.map((l) => l.foreignLang))];
   .chip input { width: auto; min-height: 0; }
   .size { background: var(--c); font-size: 1.2rem; min-height: 60px; min-width: 8rem; }
   .size.btn-ghost { background: transparent; color: var(--ink); }
-  .verbs-link { margin-top: 2rem; text-align: center; }
-  .verbs-link a { color: var(--muted); }
   @keyframes checkoff { 0% { transform: scale(0.3) rotate(-20deg); opacity: 0; } 100% { transform: none; opacity: 1; } }
   @keyframes pop { 0% { transform: scale(0.9); opacity: 0; } 100% { transform: none; opacity: 1; } }
   @media (prefers-reduced-motion: reduce) { .done .check, .alldone { animation: none; } .todo-btn { transition: none; } }

@@ -6,7 +6,7 @@ import * as inv from '../src/lib/invites';
 import { actorOf, listAudit } from '../src/lib/audit';
 import { createExamFor } from '../src/lib/manage';
 import { NO_DEPS, processVocabQueue, queuedWords } from '../src/lib/vocab-queue';
-import { freshDb } from './helpers';
+import { freshDb, schoolClass } from './helpers';
 
 let db: D1Database;
 let dispose: () => Promise<void>;
@@ -20,7 +20,7 @@ const speechQueue = { sendBatch: async (m: Iterable<{ body: { kind: 'vocab' } }>
 const parent = async (sub: string): Promise<FormCtx> => {
   const user = await data.upsertUserFromOidc(db, { sub, email: `${sub}@example.test`, name: sub });
   const family = (await data.familyOf(db, user.id))!;
-  return { db, user, family, actor: actorOf(user, 'web') };
+  return { db, user, family, actor: actorOf(user, 'web'), origin: 'https://vt.example' };
 };
 const form = (fields: Record<string, string | string[]>) => {
   const f = new FormData();
@@ -66,10 +66,9 @@ describe('parent forms: kids', () => {
     expect(err(await run(p, { action: 'kid.create', name: '  ' }))).toContain('Namen');
     expect(err(await run(p, { action: 'kid.create', name: 'Ole', color: 'red' }))).toContain('Farbe');
 
-    ok(await run(p, { action: 'kid.update', kid: mia.id, name: 'Mia Sophie', emoji: '🦄', color: '#3b82f6', session_size: '15', weekly_goal: '4' }));
+    ok(await run(p, { action: 'kid.update', kid: mia.id, name: 'Mia Sophie', emoji: '🦄', color: '#3b82f6', session_size: '15' }));
     const edited = await data.findKid(db, p.family.id, mia.id);
     expect(edited).toMatchObject({ name: 'Mia Sophie', emoji: '🦄', color: '#3b82f6', session_size: 15 });
-    expect(err(await run(p, { action: 'kid.update', kid: mia.id, weekly_goal: '9' }))).toContain('weekly_goal');
     expect(err(await run(p, { action: 'kid.update', kid: mia.id, session_size: 'viele' }))).toContain('ganze Zahl');
 
     // Without confirm=ja the delete form only leads to the confirmation page.
@@ -95,9 +94,7 @@ describe('parent forms: classes and assignments', () => {
   it('puts a kid into a class (with its lists) and takes it out again', async () => {
     const a = await parent('forms-cls-a');
     const b = await parent('forms-cls-b');
-    const c = await cls.createClass(db, a.user, a.family, { name: '6b Forms' });
-    const { token } = await inv.createInvite(db, a, { kind: 'class', cls: c });
-    expect((await inv.redeemInvite(db, token, b.user)).ok).toBe(true);
+    const c = await schoolClass(db, '6b Forms', [a.user, b.user]);
     const unit = await cls.createClassList(db, a.family.id, (await cls.findClass(db, a.family.id, c.id)), { name: 'Unit 1', foreign_lang: 'en' });
     const kid = await data.createKid(db, b.family.id, { name: 'Lou' });
 
@@ -147,7 +144,7 @@ describe('parent forms: classes and assignments', () => {
 describe('parent forms: lists and words', () => {
   it('creates a list in the only class by default, or privately on request', async () => {
     const a = await parent('forms-list-cls');
-    const c = await cls.createClass(db, a.user, a.family, { name: '7c Forms' });
+    const c = await schoolClass(db, '7c Forms', [a.user]);
     // No target sent: like create_list, the family's only class.
     const r = ok(await run(a, { action: 'list.create', name: 'Unit 2', foreign_lang: 'en' }));
     expect(r.flash).toContain('in der Klasse „7c Forms“');
@@ -217,9 +214,7 @@ describe('parent forms: lists and words', () => {
   it('lets every class family change a class list and logs who did what', async () => {
     const a = await parent('forms-perm-a');
     const b = await parent('forms-perm-b');
-    const c = await cls.createClass(db, a.user, a.family, { name: '8a Forms' });
-    const { token } = await inv.createInvite(db, a, { kind: 'class', cls: c });
-    expect((await inv.redeemInvite(db, token, b.user)).ok).toBe(true);
+    const c = await schoolClass(db, '8a Forms', [a.user, b.user]);
     ok(await run(a, { action: 'list.create', name: 'Klassenliste', foreign_lang: 'en', target: c.id }));
     const list = await data.findList(db, a.family.id, 'Klassenliste');
 
@@ -256,7 +251,7 @@ describe('parent forms: lists and words', () => {
 
   it('moves a family list into a class', async () => {
     const a = await parent('forms-share');
-    const c = await cls.createClass(db, a.user, a.family, { name: '9d Forms' });
+    const c = await schoolClass(db, '9d Forms', [a.user]);
     ok(await run(a, { action: 'list.create', name: 'Eigene', foreign_lang: 'la', target: 'family' }));
     const list = await data.findList(db, a.family.id, 'Eigene');
     ok(await run(a, { action: 'list.share', list: list.id, class: c.id }));
@@ -305,9 +300,7 @@ describe('parent forms: vocabulary tests', () => {
   it('enters class tests only via MCP; every class family may change them; per-kid hiding', async () => {
     const a = await parent('forms-cexam-a');
     const b = await parent('forms-cexam-b');
-    const c = await cls.createClass(db, a.user, a.family, { name: '5e Forms' });
-    const { token } = await inv.createInvite(db, a, { kind: 'class', cls: c });
-    expect((await inv.redeemInvite(db, token, b.user)).ok).toBe(true);
+    const c = await schoolClass(db, '5e Forms', [a.user, b.user]);
     ok(await run(a, { action: 'list.create', name: 'Unit 5', foreign_lang: 'en', target: c.id }));
     const list = await data.findList(db, a.family.id, 'Unit 5');
     ok(await run(a, { action: 'vocab.bulk', list: list.id, text: 'cat; Katze\ndog; Hund' }));
@@ -342,16 +335,15 @@ describe('parent forms: vocabulary tests', () => {
 });
 
 describe('parent forms: second parent', () => {
-  it('invites by e-mail like invite_parent', async () => {
+  it('creates an invite link into the family and shows it once', async () => {
     const p = await parent('forms-invite');
-    const r = ok(await run(p, { action: 'parent.invite', email: 'Papa@Example.test' }));
-    expect(r.redirect).toBe('/eltern/familie');
-    expect(r.flash).toContain('eingeladen');
-    expect((await data.familyParents(db, p.family.id)).invites).toEqual(['papa@example.test']);
-    expect(err(await run(p, { action: 'parent.invite', email: 'kein-mail' }))).toContain('keine E-Mail');
-    // An existing user with an empty family moves over right away.
-    await parent('forms-invite-existing');
-    const moved = ok(await run(p, { action: 'parent.invite', email: 'forms-invite-existing@example.test' }));
-    expect(moved.flash).toContain('gehört jetzt zu');
+    const r = ok(await run(p, { action: 'parent.link' }));
+    expect(r.redirect).toBe('/eltern/familie#einladungen');
+    const token = /\/einladung\/(\S+)/.exec(r.flash ?? '')?.[1];
+    expect(r.flash).toContain('https://vt.example/einladung/');
+    expect(await inv.listInvites(db, p.family.id)).toHaveLength(1);
+    const partner = await parent('forms-invite-partner');
+    expect(await inv.redeemInvite(db, token!, partner.user)).toMatchObject({ ok: true, already: false });
+    expect(await data.familyParents(db, p.family.id)).toHaveLength(2);
   });
 });

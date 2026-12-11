@@ -4,7 +4,7 @@ import Layout from '../../../../layouts/Layout.astro';
 import Notice from '../../../../components/Notice.astro';
 import { db } from '../../../../lib/config';
 import { canModifyOwned, findList, LANGUAGES, languageName, listAssignments, listKids, listTaggedVocab, UserError } from '../../../../lib/db';
-import { classLabel, findClass, myClasses } from '../../../../lib/classes';
+import { findClass, myClasses } from '../../../../lib/classes';
 import { MAX_BULK_WORDS } from '../../../../lib/eltern-forms';
 import { pagePost, refill } from '../../../../lib/eltern-page';
 import { queuedWords } from '../../../../lib/vocab-queue';
@@ -41,7 +41,7 @@ const fl = languageName(list.foreign_lang);
     <h1>{list.name} <span class="pill">{fl} → {languageName(list.native_lang)}</span></h1>
     <Notice flash={post.flash} error={post.error} />
     {cls && (
-      <p class="small muted">🎒 Klassenliste von {classLabel(cls)} – alle Familien der Klasse sehen sie und können sie ändern (jede Änderung wird protokolliert).
+      <p class="small muted">🎒 Klassenliste von {cls.name} – alle Familien der Klasse sehen sie und können sie ändern (jede Änderung wird protokolliert).
         {canModify ? ' Ihr dürft sie ändern und löschen.' : ' Ändern und löschen dürfen nur Familien der Klasse.'}</p>
     )}
 
@@ -171,7 +171,7 @@ const fl = languageName(list.foreign_lang);
           <input type="hidden" name="list" value={list.id} />
           <div>
             <label for="class">Klasse</label>
-            <select id="class" name="class">{classes.map((c) => <option value={c.id}>{classLabel(c)}</option>)}</select>
+            <select id="class" name="class">{classes.map((c) => <option value={c.id}>{c.name}</option>)}</select>
           </div>
           <div><button class="btn-ghost">Verschieben</button></div>
         </form>

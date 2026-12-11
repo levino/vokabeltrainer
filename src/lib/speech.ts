@@ -368,10 +368,6 @@ export const pronunciationLevel = (p: Pronunciation): PronLevel => {
   return 'yellow';
 };
 
-/** Sounds below green, for the tip ("v 55, ʁ 48"). */
-export const weakPhonemes = (p: Pronunciation) =>
-  p.words.flatMap((w) => (w.phonemes ?? []).filter((x) => x.accuracy < GREEN_FROM).map((x) => ({ word: w.word, ...x })));
-
 // ─────────────────────────────────── decision ───────────────────────────────────
 
 /** Below this the pronunciation counts as weak (Azure HundredMark scale). */

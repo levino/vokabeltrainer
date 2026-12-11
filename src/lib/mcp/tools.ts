@@ -23,7 +23,6 @@ import {
   deleteKidLogged,
   deleteListChecked,
   deleteVocabLogged,
-  inviteParentLogged,
   type ManageCtx,
   setExamHiddenFor,
   setListActiveLogged,
@@ -36,9 +35,8 @@ import {
   wakeVocabQueue,
 } from '../manage';
 import { actorOf, audit, AUDIT_DEFAULT_LIMIT, formatAudit, listAudit } from '../audit';
-import { classLabel, classListImpact, myClasses, classLists } from '../classes';
+import { classListImpact, myClasses, classLists } from '../classes';
 import { registerClassTools } from './class-tools';
-import { CONJ_INSTRUCTIONS, registerConjTools } from './conj-tools';
 import type { ClassSyncConfig } from '../class-sync';
 import { formatReport, listReports, type ReportScope, resolveReport } from '../reports';
 
@@ -51,8 +49,6 @@ export interface ToolContext {
   speechQueue?: JobQueue | null;
   /** Origin of the request, for links (invite URLs). */
   origin?: string;
-  /** App admin (ADMIN_EMAILS): may see and resolve the problem reports of all families. */
-  reportAdmin?: boolean;
   /** App admin (ADMIN_EMAILS, src/lib/admin.ts): only they get the tool audit_log (all families). */
   appAdmin?: boolean;
   /** Classes are managed in Zitadel (src/lib/class-sync.ts): no class creation/invites in the app. */
@@ -62,10 +58,9 @@ export interface ToolContext {
 export const INSTRUCTIONS = `Vokabeltrainer für Kinder. Eltern pflegen hier Vokabellisten und weisen sie ihren Kindern zu; die Kinder lernen am Tablet, immer Deutsch → Fremdsprache: neue Wörter kennenlernen und im Multiple Choice wählen, mündlich (Lösung sagen, die App prüft Antwort und Aussprache) und im schriftlichen Test (10 Wörter auf Papier, ein Foto, die App prüft). Jeden Tag steht pro Sprache ein schriftlicher Test, eine mündliche Runde und – wenn es neue Wörter gibt – eine Multiple-Choice-Runde auf „Heute zu tun“.
 Welche Sprachen und Aufgabenarten ein Kind auf „Heute zu tun“ bekommt, wie viele neue Wörter pro Tag und Aufgaben pro Runde, stellt update_kid ein (Standard: alle Sprachen, alle Aufgaben, 10 neue Wörter pro Tag und Sprache, 10 Aufgaben pro Runde).
 Typischer Ablauf: overview → create_list → add_vocab (z. B. aus einem Foto der Schulbuchseite) → assign_list. Steht ein Vokabeltest an: create_exam (Datum, Liste, ggf. Wortbereich).
-Klassen: Familien einer Schulklasse teilen sich Listen (list_classes, share_list). Klassen aus dem Schul-Login (Zitadel) kommen automatisch, sync_classes holt sie sofort; mit add_kid_to_class wählen die Eltern, welches Kind in welcher Klasse ist. Ist die Familie in einer Klasse, landen neue Listen und Vokabeltests standardmäßig dort; Lernstand und Testergebnisse bleiben immer pro Kind privat.
+Klassen: Familien einer Schulklasse teilen sich Listen (list_classes, share_list). Klassen kommen nur aus dem Schul-Login (Zitadel) und werden dort verwaltet, sync_classes holt sie sofort; mit add_kid_to_class wählen die Eltern, welches Kind in welcher Klasse ist. Ist die Familie in einer Klasse, landen neue Listen und Vokabeltests standardmäßig dort; Lernstand und Testergebnisse bleiben immer pro Kind privat.
 Klassenlisten und Klassentests dürfen alle Familien der Klasse anlegen, ändern und löschen; Klassentests gibt es nur hier (create_exam). Ein Klassentest gilt nur für Kinder, die seine Liste zugewiesen haben; mit hide_exam blenden Eltern einen Test für ein Kind aus. Jede Änderung durch Eltern (hier oder im Elternbereich) wird protokolliert; einsehen können das Protokoll nur App-Admins.
-Nichts erfinden: Wörter nur aus Unterlagen des Menschen übernehmen; bei Unklarheit nachfragen. Löschen nur nach ausdrücklicher Zustimmung (erst Vorschau, dann confirm=true).
-${CONJ_INSTRUCTIONS}`;
+Nichts erfinden: Wörter nur aus Unterlagen des Menschen übernehmen; bei Unklarheit nachfragen. Löschen nur nach ausdrücklicher Zustimmung (erst Vorschau, dann confirm=true).`;
 
 const kidLine = async (db: D1Database, k: Kid) => {
   const s = await data.kidSettings(db, k.id);
@@ -146,7 +141,7 @@ export type RegisterTool = ReturnType<typeof toolRegistrar>;
 
 /** Registers all parent-facing tools on the given server. */
 export const registerTools = (server: McpServer, ctx: ToolContext) => {
-  const { db, user, family, reportAdmin = false } = ctx;
+  const { db, user, family, appAdmin = false } = ctx;
   const tool = toolRegistrar(server);
   /** Manage context with the acting parent: every change is written to audit_log. */
   const mctx: ManageCtx = { ...ctx, actor: actorOf(user, 'mcp') };
@@ -177,7 +172,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
         lines.push('', `Klassen (${classes.length}):`);
         for (const c of classes) {
           lines.push(
-            `- ${classLabel(c)} (id ${c.id}) · ihr seid ${c.role === 'admin' ? 'Admin' : 'Mitglied'} · ${c.family_count} Familien, ${c.kid_count} Kinder` +
+            `- ${c.name} (id ${c.id}) · ${c.family_count} Familien, ${c.kid_count} Kinder` +
               (c.my_kids.length ? ` · von euch: ${c.my_kids.map((k) => k.name).join(', ')}` : ''),
           );
           for (const l of await classLists(db, c.id, family.id))
@@ -210,21 +205,19 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
     {
       title: 'Kind ändern',
       description:
-        'Ändert Name, Avatar, Tages- oder Wochenziel eines Kindes und seine Lern-Einstellungen: welche Sprachen und welche Aufgaben auf „Heute zu tun“ stehen, neue Wörter pro Tag, Aufgaben pro Runde. Nicht angegebene Felder bleiben, wie sie sind. (Gelernt wird immer mit FSRS.)',
+        'Ändert Name und Avatar eines Kindes und seine Lern-Einstellungen: welche Sprachen und welche Aufgaben auf „Heute zu tun“ stehen, neue Wörter pro Tag, Aufgaben pro Runde. Nicht angegebene Felder bleiben, wie sie sind. (Gelernt wird immer mit FSRS.)',
       inputSchema: {
         kid: kidRef,
         name: optStr('Neuer Name'),
         emoji: optStr('Neues Emoji'),
         ...kidSettingsSchema,
-        daily_goal: optInt('Kartenziel pro Tag (Standard 20); zählt nur, solange das Kind keine Listen hat – sonst ist das Tagesziel „Heute zu tun“'),
-        weekly_goal: optInt('Wochenziel: an wie vielen Tagen pro Woche (Mo–So) geübt werden soll, 1–7 (Standard 5)'),
       },
       annotations: { idempotentHint: true },
     },
-    async ({ kid: ref, daily_goal, weekly_goal, languages, task_types, ...patch }) => {
+    async ({ kid: ref, languages, task_types, ...patch }) => {
       const kid = await data.findKid(db, family.id, ref);
-      const { kid: next, goals } = await updateKidLogged(mctx, kid, { ...patch, plan_langs: languages, plan_styles: task_types }, { daily: daily_goal, weekly: weekly_goal });
-      return `Gespeichert: ${await kidLine(db, next)} · Tagesziel ${goals.daily} Karten · Wochenziel ${goals.weekly} Tage`;
+      const { kid: next } = await updateKidLogged(mctx, kid, { ...patch, plan_langs: languages, plan_styles: task_types });
+      return `Gespeichert: ${await kidLine(db, next)}`;
     },
   );
 
@@ -698,23 +691,6 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
   );
 
   tool(
-    'invite_parent',
-    {
-      title: 'Elternteil einladen',
-      description:
-        'Gibt einem weiteren Erwachsenen Zugriff auf die Familie. Die Person meldet sich mit dieser E-Mail-Adresse beim Schul-Login (id.fws-maschsee-test.de) an.',
-      inputSchema: { email: required('E-Mail-Adresse') },
-      annotations: { idempotentHint: true },
-    },
-    async ({ email }) => {
-      const r = await inviteParentLogged(mctx, email);
-      return r === 'added'
-        ? `${email} gehört jetzt zu „${family.name}“.`
-        : `${email} ist eingeladen und wird beim ersten Login automatisch „${family.name}“ zugeordnet.`;
-    },
-  );
-
-  tool(
     'hide_exam',
     {
       title: 'Vokabeltest für ein Kind ausblenden',
@@ -863,14 +839,13 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
   );
 
   registerClassTools(tool, ctx, mctx);
-  registerConjTools(tool, ctx, mctx);
 
   tool(
     'list_problem_reports',
     {
       title: 'Problemmeldungen',
       description:
-        'Zeigt, was die Kinder beim Üben über „Problem melden“ gemeldet haben (Wort falsch vorgelesen, Antwort falsch bewertet, Vokabel falsch, Technik …): Zusammenfassung, Text bzw. Transkript der Sprachnachricht, Hinweis zum Nachstellen und – wenn das Kind zugestimmt hat – den Kontext der Karte. Standard: nur offene. Ist eine Vokabel falsch, kann sie mit update_vocab korrigiert werden; danach resolve_problem_report.',
+        'Zeigt, was die Kinder beim Üben über „Problem melden“ gemeldet haben (Wort falsch vorgelesen, Antwort falsch bewertet, Vokabel falsch, Technik …): Kategorie, Text und – wenn das Kind zugestimmt hat – den Kontext der Karte. Standard: nur offene. Ist eine Vokabel falsch, kann sie mit update_vocab korrigiert werden; danach resolve_problem_report.',
       inputSchema: {
         status: z.enum(['open', 'resolved', 'all']).optional().describe('open (Standard), resolved oder all'),
         all: z.boolean().optional().describe('Nur für Administratoren: Meldungen aller Familien'),
@@ -879,7 +854,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       annotations: { readOnlyHint: true },
     },
     async (a) => {
-      if (a.all && !reportAdmin) throw new UserError('Meldungen aller Familien sehen nur Administratoren.');
+      if (a.all && !appAdmin) throw new UserError('Meldungen aller Familien sehen nur Administratoren.');
       const scope: ReportScope = a.all ? { all: true } : { familyId: family.id };
       const status = a.status ?? 'open';
       const rows = await listReports(db, scope, { status, limit: a.limit });
@@ -898,7 +873,7 @@ export const registerTools = (server: McpServer, ctx: ToolContext) => {
       annotations: { idempotentHint: true },
     },
     async (a) => {
-      const scope: ReportScope = reportAdmin ? { all: true } : { familyId: family.id };
+      const scope: ReportScope = appAdmin ? { all: true } : { familyId: family.id };
       const r = await resolveReport(db, scope, a.id, a.note ?? null, user.id);
       await audit(mctx, { action: 'resolve_problem_report', target: { type: 'report', id: r.id }, summary: { note: a.note ?? null, wasResolved: r.wasResolved } });
       return r.wasResolved ? `Meldung ${r.id} war schon erledigt; Notiz aktualisiert.` : `Meldung ${r.id} ist erledigt.`;

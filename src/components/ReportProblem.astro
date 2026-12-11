@@ -1,9 +1,9 @@
 ---
 /**
  * "Problem melden": a small button on the learning card that opens a sheet
- * ("Was ist los?") with quick-pick categories, a voice note (mini voice
- * chat), an optional text and the consent question. Logic in
- * src/scripts/report.ts, server in src/pages/api/reports.ts + src/lib/reports.ts.
+ * ("Was ist los?") with quick-pick categories, an optional text and the
+ * consent question. Logic in src/scripts/report.ts, server in
+ * src/pages/api/reports.ts + src/lib/reports.ts.
  *
  * ─── Event contract: `vt:card` ───────────────────────────────────────────────
  * The page that shows cards (src/scripts/learn.ts) tells this component which
@@ -14,38 +14,10 @@
  * whenever a card is shown, revealed or answered (each event carries the
  * complete current state, not a patch), and with `detail: null` when no card
  * is on screen (round finished). The button is hidden until a card arrives.
- * `detail` (type CardContext in src/scripts/report.ts):
- *
- *   phase        'shown' | 'revealed' | 'answered'
- *   kidId        string                   – required
- *   vocabId      string                   – required
- *   listId?      string | null            – the server looks it up from vocabId anyway
- *   listName?    string
- *   direction    'to_native' | 'to_foreign'
- *   prompt, promptLang, answer, answerLang   – card texts as shown, language codes
- *   style        'written' | 'oral' | 'photo'
- *   mode?        'learn' | 'cram'
- *   serverVoices? boolean                 – false: no read-aloud (no Azure key; the browser never reads itself)
- *   audio?       { prompt, answer } | null    – the card's clip URLs from the server
- *                (/api/audio/<vocabId>/<side>?v=…, speech-texts.ts#withAudio)
- *   clips?       { side, text, lang, url, stored, voice, engine }[] – read-aloud clips; if
- *                absent, derived here from audio + prompt/answer (Azure voice id, src/lib/voices.ts)
- *   answerGiven? string | null            – what the kid said (recognised transcript) or typed
- *   grade?       'again' | 'good' | null  – grade currently shown (after a kid's override)
- *   autoGrade?   'again' | 'good' | null  – what the app decided (oral mode)
- *   pronunciation? { score: number; weakWords: string[] } | null
- *
- * On submit the script adds pageUrl, appBuild (build id), userAgent and at
- * (timestamp). Everything except kidId is sent only if the kid answers "Ja"
- * to "Sollen wir die Infos zu dieser Vokabel mitschicken?".
- *
- * ─── Event: `vt:report-closed` ───────────────────────────────────────────────
- * Dispatched on the document once per close of the sheet, detail
- * { micUsed, gesture } (type ReportClosed). A voice note cancels the page's
- * own recording; if the microphone was not open before, it is released again.
- * learn.ts then listens again – at once if the stream is still open or the
- * sheet was closed by a tap (the event is dispatched inside that tap, so the
- * mic may be opened), otherwise after a tap on "🎤 Zuhören".
+ * `detail` is the type CardContext in src/scripts/report.ts. On submit the
+ * script adds pageUrl, appBuild (build id), userAgent and at (timestamp).
+ * Everything except kidId is sent only if the kid answers "Ja" to "Sollen
+ * wir die Infos zu dieser Vokabel mitschicken?".
  */
 ---
 <button type="button" id="report-open" class="report-open" hidden aria-haspopup="dialog" title="Problem melden">⚑ Problem melden</button>
@@ -60,19 +32,11 @@
       <button type="button" class="rs-cat" data-cat="other" role="radio" aria-checked="false"><span>💬</span>Sonstiges</button>
     </div>
 
-    <div id="report-voice" class="rs-voice">
-      <button type="button" id="report-mic" class="rs-mic" aria-label="Mit dem Mikrofon erklären">
-        <span class="rs-mic-icon">🎙️</span><span id="report-mic-label">Erzähl es mir</span>
-      </button>
-      <div id="report-level" class="rs-level" hidden><span></span></div>
-      <p id="report-voice-state" class="rs-small" hidden></p>
-    </div>
-
-    <label class="rs-label" for="report-text">Oder schreib es auf (freiwillig):</label>
+    <label class="rs-label" for="report-text">Magst du es aufschreiben? (freiwillig)</label>
     <textarea id="report-text" rows="2" maxlength="2000" placeholder="Was ist passiert?"></textarea>
 
     <div id="report-consent" class="rs-consent" role="group" aria-labelledby="report-consent-q">
-      <p id="report-consent-q">Sollen wir die Infos zu dieser Vokabel mitschicken? <span class="rs-small">(Wort, was vorgelesen wurde, deine Antwort)</span></p>
+      <p id="report-consent-q">Sollen wir die Infos zu dieser Vokabel mitschicken? <small>(Wort, was vorgelesen wurde, deine Antwort)</small></p>
       <div class="rs-yesno">
         <button type="button" data-consent="yes" aria-pressed="false">👍 Ja</button>
         <button type="button" data-consent="no" aria-pressed="false">👎 Nein</button>
@@ -110,16 +74,6 @@
   .rs-cat { background: white; color: var(--ink); border: 2.5px solid var(--line); flex-direction: column; gap: 0.2rem; font-size: 0.95rem; min-height: 76px; text-align: center; border-radius: 18px; padding: 0.5rem; }
   .rs-cat span { font-size: 1.6rem; line-height: 1; }
   .rs-cat[aria-checked='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, white); }
-  .rs-voice { display: flex; flex-direction: column; align-items: center; gap: 0.4rem; }
-  .rs-voice[hidden] { display: none; }
-  .rs-mic { width: 8rem; height: 8rem; border-radius: 50%; flex-direction: column; gap: 0.2rem; font-size: 0.95rem; }
-  .rs-mic-icon { font-size: 2.6rem; line-height: 1; }
-  .rs-mic.on { background: var(--again); animation: rs-pulse 1.1s ease-in-out infinite; }
-  @keyframes rs-pulse { 50% { transform: scale(1.06); } }
-  .rs-level { width: 10rem; height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; }
-  .rs-level[hidden] { display: none; }
-  .rs-level span { display: block; height: 100%; width: 0; background: var(--good); transition: width 0.08s; }
-  .rs-small { font-size: 0.9rem; color: var(--muted); margin: 0; text-align: center; }
   .rs-label { margin: 0; font-size: 0.95rem; }
   textarea { min-height: 3.2rem; }
   .rs-consent { background: #f8fafc; border-radius: 16px; padding: 0.6rem 0.8rem; }

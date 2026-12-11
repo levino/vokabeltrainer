@@ -3,7 +3,7 @@
 Vokabeltrainer für die Kinder, gebaut fürs Tablet. Ein Elternteil meldet sich einmal über
 `id.fws-maschsee-test.de` (Zitadel der Freien Waldorfschule Hannover-Maschsee) an, danach tippen die Kinder ihr Profil an und lernen:
 
-Abgefragt wird **immer Deutsch → Fremdsprache** (wie im Schultest; Verben üben bleibt, wie es ist).
+Abgefragt wird **immer Deutsch → Fremdsprache** (wie im Schultest).
 Wörter, die im **alten Ablauf** gelernt wurden (richtige Antworten der Gegenrichtung, Übungsantworten,
 Kartenstände mit Wiederholungen von vor Multiple Choice), gelten als **bekannt** (`knownWords`). Es gibt drei Übungsarten:
 
@@ -54,14 +54,10 @@ Lernstand jedes Worts (FSRS, Stufen) wird aus den Antworten nachgespielt (`loadC
 10 / 15 / 20) und höchstens etwa 6 Minuten **sichtbare** Zeit (ist die Seite verdeckt, läuft die Uhr
 nicht). Kennenlern-Karten sind keine Aufgaben. Danach **„Zum Schluss nochmal“**: die falsch
 beantworteten Wörter je genau einmal (höchstens 5), nur als Übung. Eine Runde **zählt** (Aufgabe
-abgehakt, Punkte) erst, wenn mindestens **die Hälfte der Aufgaben** beantwortet ist
+abgehakt, Serie) erst, wenn mindestens **die Hälfte der Aufgaben** beantwortet ist
 (`MIN_ANSWERED_SHARE`); sonst bleibt die Aufgabe offen. Eine offline gespielte Runde zählt für den
 Tag, an dem sie gespielt wurde (`startedAt` + Dauer, auf Plausibilität geprüft: höchstens 7 Tage alt,
 höchstens 2 Stunden lang; `roundFinishedAt` in `src/lib/gamification/store.ts`).
-
-**Punkte** gibt es nur für Antworten, die die App geprüft hat (MC, Spracherkennung, Foto):
-richtig 10, fast richtig 5, falsch 2. Ältere selbst bewertete Antworten (`style = 'written'`) bringen
-unabhängig von der Bewertung 2 Punkte (Trigger auf `answers`, `migrations/0028_db_umbau.sql`).
 
 ## Bewertung: richtig, fast richtig, falsch
 
@@ -100,7 +96,7 @@ Es gibt kein „fertig für heute“. Nichts türmt sich auf: nach einem ausgela
 Aufgaben da. Am **Testtag** einer Sprache sind ihre Aufgaben freiwillig. Abgehakt wird eine Aufgabe,
 sobald heute eine zählende Runde in dieser Sprache und Art fertig wurde (`POST /api/rounds` beendet die
 Sitzung in `sessions`; der Test bucht sich selbst beim „Fertig“). Ob eine Runde zählt, wird beim Beenden
-festgehalten (`sessions.counted`, Migration 0030); „erledigt“, Serie und Wochenziel lesen nur das. So
+festgehalten (`sessions.counted`, Migration 0030); „erledigt“, Serie und Abzeichen lesen nur das. So
 ändert eine später gelöschte Liste (mit ihren Wörtern und Antworten) die Geschichte nicht.
 
 **Runden entstehen erst beim Antippen** (Tabellen `sessions` + `session_words`): Erst dann werden die
@@ -197,8 +193,7 @@ stattdessen `ANTHROPIC_API_KEY=…` in `.dev.vars` eintragen.
   auf `/api/audio/`, `cache-control: private, max-age=31536000, immutable`) spielen nach einer Korrektur
   nie den alten Clip. Ergibt der Text nichts Sprechbares (z. B. nur „~“), gibt es keinen 🔊-Knopf.
 - **Wörter entstehen über eine Warteschlange** (`vocab_queue`, Migration 0029, `src/lib/vocab-queue.ts`):
-  `add_vocab`, `update_vocab`, `add_conjugation` (neue Verben; ihre Formen warten in
-  `vocab_queue_verb_forms`), die Eltern-Formulare und Klassenlisten schreiben nur dorthin (Tags und
+  `add_vocab`, `update_vocab`, die Eltern-Formulare und Klassenlisten schreiben nur dorthin (Tags und
   von Hand vorgegebene Ablenker als eigene Zeilen); in `vocab` stehen nur fertige Wörter. Der Worker
   (8 parallel) macht je Eintrag die Ablenker (Haiku), die Clips beider Seiten und aller Optionen in R2
   und übernimmt das Wort dann in **einem** D1-Batch (vocab, distractors, `audio_clips`, vocab_tags,
@@ -245,64 +240,47 @@ beim ersten Mal, danach aus R2 ≈ 20 ms; Erkennung + Aussprache parallel ≈ 0,
 Antwort (≈ 3 s, zwei Anfragen) ≈ 0,002 $, 100 Karten am Tag ≈ 5 $ im Monat. Claude-Kommentar nur bei
 falsch/schwach, je ≈ 0,002 $. R2 und Queues liegen im kostenlosen Rahmen.
 
-## Punkte, Level & Abzeichen 🏅
+## Serie & Abzeichen 🏅
 
-Für Kinder bleibt die App bewusst schlank: Sie sehen **keine** Punkte, Level, Ziele oder
-Abzeichen-Übersicht (auch nicht, was noch fehlt oder wie man ein Abzeichen bekommt). Ein neues
-Abzeichen erscheint nur als kurze Überraschung nach einer Runde oder einem Test (Emoji und Name).
-Auf der Kinder-Startseite steht nur die Serie („🔥 3 Tage in Folge“). Alles Folgende ist für Eltern
-(Kind-Seite) und Claude (`kid_progress`).
+Für Kinder bleibt die App bewusst schlank: Sie sehen **keine** Abzeichen-Übersicht (auch nicht, was
+noch fehlt oder wie man ein Abzeichen bekommt). Ein neues Abzeichen erscheint nur als kurze
+Überraschung nach einer Runde oder einem Test (Emoji und Name). Auf der Kinder-Startseite steht nur
+die Serie („🔥 3 Tage in Folge“). Punkte, Level, Tages- und Wochenziele gibt es nicht (mehr; entfernt
+mit `migrations/0031_kiss_entscheidungen.sql`).
 
-- **Punkte** für jede Antwort (✅ 10, 🤔 5, ❌ fürs Probieren 2 – auch beim freien Üben und im Test), +20 für
-  jede geschaffte Runde, +30 extra für eine perfekte Runde (≥ 5 Karten, alle beim ersten Mal), +30 je
-  Test, +50 extra für einen fehlerfreien Test, +25 je Abzeichen. Punkte liegen in einem Ledger
-  (`points_ledger`, Antworten und Tests per SQL-Trigger): Löschen einer Liste oder ein verpasster Tag
-  nimmt nie Punkte oder Abzeichen weg.
-- **12 Level** von 🐣 Wortsucher bis 🐉 Vokabel-Legende.
-- **Tagesziel** (Standard 20 Karten) und **Wochenziel** (Standard 5 von 7
-  Tagen, Mo–So). Ein Tag zählt als *geübt*, wenn das Tagesziel erreicht oder eine ganze Runde beendet
-  wurde; ein bisschen Üben zeigt einen kleinen Punkt, ein verpasster Tag bleibt einfach leer.
-  Beides per MCP `update_kid` (`daily_goal`, `weekly_goal`).
-- **Serie**: aktuell und Rekord; freundliche Sprüche („Du hast die letzten 6 Tage super
-  durchgehalten! 🔥“, nach einer Pause „Schön, dass du wieder da bist!“), nie beschämend.
-- **23 Abzeichen** (`src/lib/gamification/rules.ts`, reine Funktionen über Kennzahlen): Erste 10
-  Wörter, Erste Runde, 50/100/500 sicher, 3/7/30 Tage am Stück, Tagesziel, Zielsicher, Wochenziel, 4 Wochen in Folge,
-  Perfekte Runde, Erster/Perfekter Test, Frühaufsteher, Nachteule, Mehrsprachig, Beide Modi,
-  Aussprache-Profi, Comeback, Fleißbiene, Testheld (versteckt bis Klassenarbeiten angebunden sind).
-  „Beide Modi“/„Aussprache-Profi“ erkennen Antwortarten am Antwortformat (`answers.format`) und der Sitzungsart (`sessions.kind`), z. B. `oral`/`spoken` bzw. `pronunciation`.
+- **Serie**: aktuell und Rekord; ein Tag zählt, wenn mindestens eine Aufgabe von „Heute zu tun“
+  erledigt wurde; ein verpasster Tag pro 7 Tage bricht sie nicht (Serienschutz).
+- **Abzeichen** (`src/lib/gamification/rules.ts`, reine Funktionen über Kennzahlen, die
+  `loadStats` in `src/lib/gamification/store.ts` aus Antworten und Sitzungen berechnet): Erste 10
+  Wörter, Erste Runde, Wörter sicher, Tage am Stück, Alles geschafft, Starke Woche (an 5 Tagen
+  alles geschafft) und starke Wochen in Folge, Perfekte Runde, Erster/Perfekter Test, Frühaufsteher,
+  Nachteule, Mehrsprachig, Beide Modi, Aussprache-Profi, Comeback, Fleißbiene, Testheld. Stillgelegte
+  Abzeichen (`retired`, z. B. das alte „Tagesziel“) behält, wer sie hat; neu vergeben werden sie nicht.
 - Nach jeder Runde meldet das Tablet `POST /api/rounds` (nachdem alle Antworten übertragen sind), nach
-  einem Test liefert `/api/tests/<id>/finish` dasselbe mit; das Tablet zeigt davon nur neue Abzeichen
-  als Überraschung mit CSS-Konfetti (ohne Animation bei `prefers-reduced-motion`). Eltern sehen Level, Punkte,
-  letzte 7 Tage und Abzeichen auf der Kind-Seite, Claude in `kid_progress`.
-  Schema: `migrations/0005_gamification.sql`.
+  einem Test liefert `/api/tests/<id>/finish` dasselbe mit: nur die neuen Abzeichen
+  (`newAchievements`), als Überraschung mit CSS-Konfetti (ohne Animation bei
+  `prefers-reduced-motion`). Eltern sehen Serie und Abzeichen auf der Kind-Seite, Claude in
+  `kid_progress`.
 
 ## Problem melden ⚑
 
 Auf der Lernkarte (auch nach der Bewertung) gibt es oben rechts einen kleinen
 Knopf **„⚑ Problem melden“**. Er öffnet „Was ist los?“: Schnellauswahl (Wort falsch vorgelesen ·
-Antwort falsch bewertet · Vokabel oder Übersetzung falsch · Mikrofon/Technik · Sonstiges), ein großes
-Mikrofon für eine kurze Sprachnachricht (bis 30 s; das Mikrofon wird beim Schließen freigegeben), ein
+Antwort falsch bewertet · Vokabel oder Übersetzung falsch · Mikrofon/Technik · Sonstiges), ein
 optionales Textfeld und die Frage **„Sollen wir die Infos zu dieser Vokabel mitschicken?“**. Nur bei
-„Ja“ werden Kartenkontext (Vokabel, Richtung, Modus, vorgelesener Clip + Azure-Stimme, Antwort/Transkript,
-Bewertung, Seiten-URL, Build-ID, User-Agent) und die Audiodatei (R2 `reports/<id>.wav`) gespeichert;
-sonst nur Kategorie, Beschreibung, Zeit, Kind und Familie.
+„Ja“ wird der Kartenkontext (Vokabel, Richtung, Format, Antwort, Bewertung, Aussprache-Wert, Runde,
+Seiten-URL, Build-ID, User-Agent) als Spalten gespeichert; sonst nur Kategorie, Text, Zeit, Kind und
+Familie. Keine Sprachnachricht, keine automatische Zusammenfassung.
 
-- `POST /api/reports` (Login, Kind muss zur Familie gehören): Sprachnachricht → Azure-Erkennung (de-DE),
-  danach ein kurzer Claude-Aufruf (Haiku 5.5, strukturierte Ausgabe) für Ein-Zeilen-Zusammenfassung,
-  Kategorievorschlag und Hinweis zum Nachstellen. Fällt Erkennung, Claude oder R2 aus, wird nichts
-  gespeichert: Antwort 503 („Das hat gerade nicht geklappt, bitte später noch mal.“), der Browser legt
-  die Meldung in die Outbox und schickt sie später erneut. Ohne eingerichtete Dienste (Previews) entfällt
-  der jeweilige Schritt.
-  Tabelle `problem_reports` (`migrations/0011_problem_reports.sql`).
+- `POST /api/reports` (Login, JSON, Kind muss zur Familie gehören) speichert eine Zeile in
+  `problem_reports`. Eine Meldung mit derselben ID (Outbox schickt doppelt) wird nur einmal gespeichert.
 - Offline wartet die Meldung in einem eigenen Outbox-Eintrag (`localStorage` `vt-report-outbox`) und
   geht beim nächsten Online-Sein (auf dem Lernbildschirm) raus.
-- MCP: `list_problem_reports` (Standard: offene der eigenen Familie, mit Zusammenfassung und Kontext)
-  und `resolve_problem_report` (id, Notiz). Wer App-Admin ist (`ADMIN_EMAILS`, Var in `wrangler.jsonc`,
-  kommagetrennt; altes `REPORT_ADMIN_EMAILS` gilt als Fallback), sieht mit `all=true` die Meldungen aller Familien. Die Sprachnachricht ist
-  eingeloggt unter `/api/reports/<id>/audio` abrufbar.
+- MCP: `list_problem_reports` (Standard: offene der eigenen Familie, mit Text und Kontext) und
+  `resolve_problem_report` (id, Notiz). Wer App-Admin ist (`ADMIN_EMAILS`, Var in `wrangler.jsonc`,
+  kommagetrennt), sieht mit `all=true` die Meldungen aller Familien.
 - Die Lernseite meldet die aktuelle Karte per DOM-Event `vt:card` (Vertrag in
-  `src/components/ReportProblem.astro`). Lokal liefern `SPEECH_STUB=1`/`TRANSCRIBE_STUB=1` Stub-Transkript
-  und Stub-Zusammenfassung; e2e: `BASE_URL=http://localhost:4321 node tests/e2e-report.mjs`.
+  `src/components/ReportProblem.astro`); e2e: `BASE_URL=http://localhost:4321 node tests/e2e-report.mjs`.
 
 ## Lernmethode: FSRS
 
@@ -349,9 +327,12 @@ ein einzelnes Kind **ausblenden** (`hide_exam` bzw. Schalter auf der Kind-Seite 
 dieses Kind nicht für Runden, „Heute zu tun“ und Startseite. Mit
 `family_only=true` (und `kid`) gilt er nur für ein Kind. Ist der Test vorbei und saß jedes Wort zuletzt,
 gibt es das Abzeichen **Testheld**. Bis zum Testtag steht der Test auf der Startseite: Countdown, Balken, ein Satz zur Bereitschaft und
-„Für diesen Test üben“. Abgefragt wird immer **Deutsch → Fremdsprache**; eigene
-Testrunden oder einen Probetest gibt es nicht mehr – die Testwörter kommen in den normalen Aufgaben
-von „Heute zu tun“. Danach verschwindet der Test für das Kind; Eltern und MCP sehen ihn weiter mit dem
+„Für diesen Test üben“. Abgefragt wird immer **Deutsch → Fremdsprache**; die Testwörter kommen in den
+normalen Aufgaben von „Heute zu tun“. Zusätzlich gibt es das **Testtraining**
+(`/k/<kind>/testtraining/<test>`, `src/lib/exam-practice.ts`), so oft das Kind will: Übung (Multiple
+Choice, alle Testwörter) → Test (getippt) → Übung nur mit den falschen oder fast richtigen Wörtern → …
+Es ändert weder FSRS noch den Plan; gespeichert werden nur die getippten Tests (Sitzungsart
+`exam_training_test`), damit Eltern sehen, wie das Training lief. Danach verschwindet der Test für das Kind; Eltern und MCP sehen ihn weiter mit dem
 Stand am Testtag.
 
 - **Bereitschaft** (`examReadiness` in `src/lib/exam.ts`): dieselben Stufen nach Tagen wie oben,
@@ -392,7 +373,7 @@ Schema: `migrations/`.
 Elternbereich: `/eltern` zeigt Ampel, Lernstand, Listen und Tests (lesend). Unter **`/eltern/verwalten`**
 pflegen Eltern ohne Claude-Abo alles Wichtige im Browser (mobil zuerst, reine HTML-Formulare):
 
-- **Kinder** anlegen (Name, Bild, Farbe), bearbeiten (auch Aufgaben pro Runde, Wochenziel), löschen
+- **Kinder** anlegen (Name, Bild, Farbe), bearbeiten (auch Aufgaben pro Runde), löschen
   (Bestätigungsseite mit allem, was verloren geht); Kind einer Klasse zuordnen oder herausnehmen
   (optional mit allen Listen der Klasse).
 - **Zuweisungen**: eigene und Klassenlisten einem Kind zuweisen, pausieren, entfernen.
@@ -402,11 +383,10 @@ pflegen Eltern ohne Claude-Abo alles Wichtige im Browser (mobil zuerst, reine HT
   getrennt durch Tab, `;`, `=` oder ` – `), Wort ändern (inkl. Hinweis, Tags) und löschen (Bestätigung).
 - **Vokabeltests** eintragen (Liste, Datum, ganze Klasse oder ein Kind, Wörter: alle, Tags, Bereich oder
   angekreuzt; abgefragt wird Deutsch → Fremdsprache), ändern, löschen (Bestätigung).
-- **Zweites Elternteil** per E-Mail einladen (`/eltern/familie`, wie `invite_parent`).
+- **Zweites Elternteil** per Einladungslink (`/eltern/familie`, wie `create_invite`).
 
 Nur über Claude (MCP): Wörter aus einem Foto übernehmen, Ablenker für Multiple Choice selbst vorgeben,
-Tags für viele Wörter auf einmal (`tag_vocab`), Einladungslinks, Problemmeldungen, Tagesziel und
-Konjugation (experimentell).
+Tags für viele Wörter auf einmal (`tag_vocab`), Problemmeldungen.
 
 Technik: Jede Seite postet an sich selbst; `src/lib/eltern-forms.ts` prüft die Eingaben und ruft
 dieselben Funktionen wie die MCP-Tools – was mehr als ein db-Aufruf ist (Klassen-Standard,
@@ -417,20 +397,20 @@ Cross-Site-POSTs ab (`Origin`/`Sec-Fetch-Site`), das Session-Cookie ist `SameSit
 Meldung (Cookie `vt_flash`). Tests: `tests/eltern-forms.test.ts`.
 
 Außerdem wird vom Web aus geschrieben, was die Kinder beim Lernen antworten
-(`POST /api/review`, Rundenende `POST /api/rounds`; `/api/speech` und `/api/audio` schreiben nichts in D1) und im Test (`POST /k/<kind>/test`, `/api/tests/<id>/read|finish`), sowie An- und Abmelden.
-(`POST /api/review`) und im Test (`POST /k/<kind>/test`, `/api/tests/<id>/read|finish`), An- und Abmelden,
-das Annehmen eines Einladungslinks und das Zuordnen eigener Kinder zur Klasse auf dessen Willkommensseite
-(siehe „Klassen“).
+(`POST /api/review`, Rundenende `POST /api/rounds`; `/api/speech` und `/api/audio` schreiben nichts in D1)
+und im Test (`POST /k/<kind>/test`, `/api/tests/<id>/read|finish`), An- und Abmelden und das Annehmen
+eines Einladungslinks.
 
 ## Klassen und geteilte Listen 🎒
 
 Familien einer Schulklasse (oder Gruppe, z. B. „5a Englisch Gruppe A (Herr Kunschke)“) teilen sich die
 Vokabellisten: eine Familie tippt die Unit ab, alle Kinder der Klasse lernen sie. Schema:
-`migrations/0007_classes.sql`, Logik: `src/lib/classes.ts`, `src/lib/invites.ts`.
+`migrations/0007_classes.sql`, Logik: `src/lib/classes.ts`, `src/lib/class-sync.ts`.
 
-- **Klasse** (`classes`): Name, optional Schule. Mitglieder sind *Familien* (`class_members`, Rolle
-  `admin` oder `member`); die anlegende Familie ist Admin. Kinder werden einzeln zugeordnet
-  (`class_kids`), Geschwister können in verschiedenen Klassen sein.
+- **Klasse** (`classes`): kommt **nur aus dem Schul-Login (Zitadel)**, s. u.; in der App wird keine
+  Klasse angelegt, umbenannt oder verlassen. Mitglieder sind *Familien* (`class_members`, ohne Rollen).
+  Kinder werden einzeln zugeordnet (`class_kids`, `add_kid_to_class`), Geschwister können in
+  verschiedenen Klassen sein.
 - **Besitzer einer Liste**: `lists.class_id` leer → Liste der Familie `family_id` (privat, wie bisher;
   bestehende Listen bleiben unverändert). `class_id` gesetzt → die Liste gehört der Klasse,
   `family_id` ist die Familie, die sie angelegt hat. Dasselbe Muster (`family_id` + `class_id`,
@@ -442,9 +422,7 @@ Vokabellisten: eine Familie tippt die Unit ab, alle Kinder der Klasse lernen sie
   Klassenliste als private Liste in die Familie (ohne Lernstand).
 - **Rechte**: Jede Mitgliedsfamilie sieht die Klassenlisten, legt neue an, ergänzt Wörter und weist sie
   eigenen Kindern zu. Ändern/Löschen einer Klassenliste, ihrer Wörter und der Klassentests: **jede
-  Familie der Klasse** (keine Admin-Ebene; nachvollziehbar über das Änderungsprotokoll, s. u.). Klasse umbenennen und Klassen-Einladungen: nur Admins. Verlässt die letzte
-  Admin-Familie die Klasse, wird die am längsten dabei seiende Familie Admin; verlässt die letzte
-  Familie, wird die Klasse samt Listen gelöscht.
+  Familie der Klasse** (keine Admin-Ebene; nachvollziehbar über das Änderungsprotokoll, s. u.).
 - **Datenschutz**: Lernstand, Tests und Zuweisungen bleiben pro Kind/Familie. Andere Familien sehen von
   einer Klasse nur die *Anzahl* der Familien und Kinder – keine Familiennamen, keine Kindernamen, nicht
   wer eine Liste angelegt hat („von euch“ nur bei den eigenen). Auf der Listenseite stehen nur die
@@ -458,12 +436,11 @@ Jede Änderung durch Eltern – über MCP oder den Elternbereich – landet in `
 MCP-Tools): Zeitpunkt, wer (User-ID, Name, E-Mail), Familie, Weg (`mcp`/`web`), Aktion (`create_list`,
 `add_vocab`, `update_vocab`, `delete_vocab`, `tag_vocab`, `create_exam`, `update_exam`, `delete_exam`,
 `hide_exam`/`show_exam`, `assign_list`, `pause_list`, `create_kid`, `update_kid`, `delete_kid`,
-`share_list`, `copy_list`, Klassen, Einladungen, Verbformen …), Ziel (Typ + ID + Name), bei Klasseninhalten
+`share_list`, `copy_list`, Kinder in Klassen, Einladungen …), Ziel (Typ + ID + Name), bei Klasseninhalten
 die Klasse, und eine kurze JSON-Zusammenfassung (bei Änderungen vorher/nachher). Das Üben der Kinder wird
 nicht protokolliert. Keine Fremdschlüssel: Einträge überleben das Gelöschte.
 
-Lesen **nur für App-Admins** (`ADMIN_EMAILS` in `wrangler.jsonc`, kommagetrennt; Fallback
-`REPORT_ADMIN_EMAILS`; `src/lib/admin.ts`) per MCP-Tool `audit_log`: das ganze Protokoll aller Familien
+Lesen **nur für App-Admins** (`ADMIN_EMAILS` in `wrangler.jsonc`, kommagetrennt; `src/lib/admin.ts`) per MCP-Tool `audit_log`: das ganze Protokoll aller Familien
 und Klassen, jede Zeile mit Familie (Name + ID). Filter `family`, `class` (Name oder ID), `list`, `exam`,
 `kid` (Name in der gefilterten bzw. eigenen Familie, sonst ID), `actor`, `since`, `limit`; Standard: die
 letzten 50. Für alle anderen Eltern ist das Tool nicht vorhanden. Protokolliert wird trotzdem für alle.
@@ -471,8 +448,8 @@ letzten 50. Für alle anderen Eltern ist das Tool nicht vorhanden. Protokolliert
 ### Klassen aus dem Schul-Login (Zitadel) 🏫
 
 Klassen werden **außerhalb der App in Zitadel** (`id.fws-maschsee-test.de`, Org „FWS Maschsee“)
-verwaltet: jede Schulklasse ist ein Zitadel-Projekt `klasse-<name>` (z. B. `klasse-wiesen`) mit den
-Rollen `mitglied` und `admin`; Eltern bekommen dort eine Berechtigung (User Grant) auf das Projekt.
+verwaltet: jede Schulklasse ist ein Zitadel-Projekt `klasse-<name>` (z. B. `klasse-wiesen`); Eltern
+bekommen dort eine Berechtigung (User Grant) auf das Projekt. Rollen spielen in der App keine Rolle.
 Die App spiegelt das (`src/lib/class-sync.ts`, Migration `0012_zitadel_classes.sql`):
 
 - **Wann:** bei jedem Login (`/auth/callback`), sonst höchstens alle ~15 min pro Person bei
@@ -484,45 +461,37 @@ Die App spiegelt das (`src/lib/class-sync.ts`, Migration `0012_zitadel_classes.s
 - **Spiegel:** pro Projekt eine Klasse mit `classes.idp_project_id` (Name aus dem Projektnamen:
   `klasse-wiesen` → „Klasse Wiesen“; ein Projektname mit Leerzeichen/Großbuchstaben bleibt wie er ist;
   Umbenennungen werden übernommen). Die Grants jeder Person liegen in `user_class_grants`. Eine Familie
-  ist Mitglied, solange *irgendein* Elternteil einen Grant hat (Admin, wenn eines die Rolle `admin` hat).
-  Fällt der letzte Grant weg, verlässt die Familie die Klasse wie bei `leave_class` (Kinder raus,
-  Klassenlisten nicht mehr zugewiesen, Lernstand bleibt); die Klasse selbst bleibt.
-- **Manuelle Klassen** (`idp_project_id IS NULL`, vor dem Sync angelegt) fasst der Sync nie an.
+  ist Mitglied, solange *irgendein* Elternteil einen Grant hat. Fällt der letzte Grant weg, verlässt
+  die Familie die Klasse (Kinder raus, Klassenlisten nicht mehr zugewiesen, Lernstand bleibt); die
+  Klasse selbst bleibt. Manuelle Klassen gibt es nicht mehr (Migration 0031 hat sie entfernt).
 - **Fehler:** Ist Zitadel nicht erreichbar, bleibt alles wie es ist (Warnung im Log, der Token wird nie
   geloggt); der Login wird nie blockiert.
-- **In der App:** Ist der Sync eingerichtet (Secret gesetzt), gibt es kein `create_class`, keine
-  Klassen-Einladungslinks und kein `leave_class`/Umbenennen für synchronisierte Klassen („Klassen werden
-  im Schul-Login (Zitadel) verwaltet.“). Familien-Einladungen bleiben. Welches Kind in welcher Klasse
-  ist, wählen die Eltern weiter mit `add_kid_to_class`. `list_classes` markiert synchronisierte
-  Klassen mit „aus dem Schul-Login (Zitadel)“.
+- **In der App:** Welches Kind in welcher Klasse ist, wählen die Eltern mit `add_kid_to_class`
+  (oder im Elternbereich).
 - **Einrichtung:** Service-User in Zitadel mit `ORG_OWNER_VIEWER` (nur lesend), PAT als Secret:
-  `npx wrangler secret put ZITADEL_SYNC_TOKEN`. Ohne Secret (lokal, Previews) ist der Sync aus und
-  Klassen funktionieren wie oben beschrieben.
+  `npx wrangler secret put ZITADEL_SYNC_TOKEN`. Ohne Secret (lokal, Previews) ist der Sync aus; dann
+  gibt es keine neuen Klassen.
 
 ### Einladungslinks
 
-`create_invite` erzeugt `https://…/einladung/<token>`: `kind=family` (die Person wird Elternteil der
-Familie; jedes Elternteil darf das) oder `kind=class` (die Familie der Person tritt der Klasse bei; nur
-Admins). Token: 24 zufällige Bytes, gespeichert nur als SHA-256 (`invite_links`), standardmäßig 30
-Tage gültig (`expires_in_days`, 0 = unbegrenzt), optional `max_uses`, widerrufbar (`list_invites`,
-`revoke_invite`). Der Link wird nur beim Erstellen angezeigt.
+Ein zweites Elternteil kommt nur per Link in die Familie: `create_invite` (MCP) oder „Einladungslink
+erstellen“ auf `/eltern/familie` erzeugt `https://…/einladung/<token>`; jedes Elternteil darf das.
+Token: 24 zufällige Bytes, gespeichert nur als SHA-256 (`invite_links`), standardmäßig 30 Tage gültig
+(`expires_in_days`, 0 = unbegrenzt), optional `max_uses`, widerrufbar (`list_invites`,
+`revoke_invite`). Der Link wird nur beim Erstellen angezeigt. Klassen-Einladungen und E-Mail-
+Einladungen gibt es nicht mehr.
 
 Ablauf: Wer nicht angemeldet ist, wird zum Login geschickt; das Token wartet in einem Cookie
 (`vt_invite`, 1 h) und `next` zeigt zurück auf den Link. Nach dem Zitadel-Login wird die Einladung
-angewendet. Bei einer Familien-Einladung wird die beim ersten Login automatisch angelegte, noch leere
-Familie (nur dieses Elternteil, keine Kinder, keine eigenen Listen) gelöscht; ihre Klassen-Mitgliedschaften
-wandern mit. Hat die Person schon Kinder oder Listen, wechselt sie nicht automatisch. Erneutes Öffnen
-ändert nichts und zählt nicht als Nutzung. Die E-Mail-Einladungen von `invite_parent` funktionieren
-weiter wie bisher.
-
-Auf der Willkommensseite einer Klassen-Einladung gibt es zusätzlich das Formular „Ordne dein Kind der
-Klasse zu“ (optional mit „alle Listen der Klasse zuweisen“); es macht dasselbe wie das Tool
-`add_kid_to_class`. Kinder anlegen und alles Weitere: `/eltern/verwalten`.
+angewendet: die beim ersten Login automatisch angelegte, noch leere Familie (nur dieses Elternteil,
+keine Kinder, keine eigenen Listen) wird gelöscht; ihre Klassen-Mitgliedschaften wandern mit. Hat die
+Person schon Kinder oder Listen, wechselt sie nicht automatisch. Erneutes Öffnen ändert nichts und
+zählt nicht als Nutzung.
 
 ## KI / MCP
 
 **Modelle und Fehler:** Handschrift vom Foto lesen: `claude-sonnet-5-5`. Alles andere (Tipp nach
-mündlicher Antwort, Ablenker, Zusammenfassung von Problemmeldungen): `claude-haiku-5-5` mit
+mündlicher Antwort, Ablenker): `claude-haiku-5-5` mit
 `thinking: disabled` und Effort low. **Keine Fallbacks:** kein Ausweichmodell, kein
 `server-side-fallback`, kein stiller Ersatzweg. Schlägt ein Dienst fehl, wird geloggt und dem Nutzer
 ein Fehler gezeigt (Hintergrundjobs: die Queue wiederholt). SDK `maxRetries: 1`.
@@ -541,8 +510,12 @@ Dann z. B.: „Hier ist ein Foto von Unit 4 – lege die Liste an und weise sie 
 Tools: `overview`, `create_kid`, `update_kid`, `delete_kid`, `create_list`, `update_list`, `delete_list`,
 `add_vocab`, `list_vocab`, `update_vocab` (beide optional mit MC-Ablenkern `distractors`), `delete_vocab`, `tag_vocab`, `list_tags`, `assign_list`,
 `pause_list`, `unassign_list`, `create_exam`, `update_exam`, `delete_exam`, `list_exams`, `hide_exam`
-(Test für ein Kind aus-/einblenden), `kid_progress` (Stufen, „Heute zu tun“, letzte 7 Tage, Tests),
-`invite_parent`, `audit_log` (nur App-Admins: wer hat wann was geändert, s. „Änderungsprotokoll“). Löschende Tools liefern ohne `confirm=true` nur eine Vorschau.
+(Test für ein Kind aus-/einblenden), `kid_progress` (Stufen, „Heute zu tun“, Serie, Abzeichen, Tests),
+`list_problem_reports`, `resolve_problem_report`; Klassen: `list_classes`, `sync_classes`,
+`add_kid_to_class`, `remove_kid_from_class`, `share_list`, `copy_list` (`create_list` hat
+`class`/`family_only`, `overview` zeigt die Klassen); Einladungen: `create_invite`, `list_invites`,
+`revoke_invite`; nur App-Admins: `audit_log` (wer hat wann was geändert, s. „Änderungsprotokoll“) und
+`tts_failures`. Löschende Tools liefern ohne `confirm=true` nur eine Vorschau.
 
 ## Als App installieren 📲
 
@@ -560,11 +533,6 @@ werden geschickt, sobald wieder Netz da ist. Unbekannte Seiten zeigen offline �
 Anmeldung, OAuth, `/mcp` und die API laufen nie über den Cache; beim Abmelden werden die gemerkten
 Seiten gelöscht. Nach einem Deploy erscheint oben **„Neue Version – neu laden“**. Icons neu erzeugen:
 `node scripts/gen-icons.mjs`.
-`add_vocab`, `list_vocab`, `update_vocab`, `delete_vocab`, `assign_list`, `pause_list`, `unassign_list`,
-`kid_progress`, `invite_parent`; Klassen: `create_class`, `update_class`, `list_classes`,
-`add_kid_to_class`, `remove_kid_from_class`, `leave_class`, `share_list`, `copy_list`, `create_invite`,
-`list_invites`, `revoke_invite`, `sync_classes` (`create_list` hat `class`/`family_only`, `overview` zeigt die Klassen).
-Löschende Tools liefern ohne `confirm=true` nur eine Vorschau.
 
 ## Betrieb
 
@@ -641,13 +609,16 @@ BASE_URL=http://localhost:4321 npm run e2e
 `tests/e2e.mjs` prüft auch das Freigeben des Mikrofons (`window.__vtMic()`) und das Layout der
 Lernseite auf iPhone SE (375 × 667), iPhone 14 und iPad: kein Scrollen der Seite, Knöpfe im Bild.
 
-**Migrationen:** `0001`, `0002` (in Produktion angewandt), `0005_gamification` (Punkte, `rounds`),
+**Migrationen:** `0001`, `0002` (in Produktion angewandt), `0005_gamification` (Abzeichen, `rounds`),
 `0006_exams` (Tests, Tags, nur noch FSRS, `rounds` um Sprache/Art erweitert, `reviews.style`,
 `kids.practice_direction`), `0007_classes`, `0008_class_exams`, …, `0014_round_size` (Rundengröße 20 und mehr → 10), …,
 `0028_db_umbau` (neues Datenmodell: `students`, `answers`, `sessions`/`session_words`, `day_tasks`,
 `audit_changes`, `audio_clips`; keine JSON-Spalten, kein gespeicherter Lernstand, keine Richtung mehr),
-`0029_vocab_queue` (Warteschlange für neue und geänderte Wörter). `0003`/`0004` gibt es nicht (frühere
-Zweige).
+`0029_vocab_queue` (Warteschlange für neue und geänderte Wörter), `0030_nacharbeiten`
+(`sessions.counted` u. a.), `0031_kiss_entscheidungen` (entfernt Punkte, Tages-/Wochenziel,
+Konjugation, manuelle Klassen, Klassenrollen, E-Mail-Einladungen und Sprachnachrichten bei
+Problemmeldungen). `0003`/`0004`, `0009`/`0010` gibt es nicht (frühere Zweige). Eine schon gepushte
+Migration wird nie umbenannt oder geändert; Korrekturen kommen in eine neue Datei.
 
 ## App-Gefühl
 

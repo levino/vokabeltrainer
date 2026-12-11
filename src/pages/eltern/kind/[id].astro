@@ -5,7 +5,7 @@ import KidStatus from '../../../components/KidStatus.astro';
 import { db, speechFor } from '../../../lib/config';
 import { findKid, kidExams, kidProgress, kidTests, kidTodos, newWordsPace, newWordsPerDay, UserError } from '../../../lib/db';
 import { kidOverview } from '../../../lib/gamification';
-import { classLabel, myClasses } from '../../../lib/classes';
+import { myClasses } from '../../../lib/classes';
 import { countdown, shortDate, weekdayOf } from '../../../lib/exam';
 import { MAX_NEW_PER_ROUND } from '../../../lib/exam';
 import { NEW_WORDS_PER_ROUND } from '../../../lib/packages';
@@ -50,7 +50,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
       <summary>Details</summary>
 
       {kidClasses.length > 0 && (
-        <p class="row">{kidClasses.map((c) => <a class="pill" href={`/eltern/klasse/${c.id}`}>🎒 {classLabel(c)}</a>)}</p>
+        <p class="row">{kidClasses.map((c) => <a class="pill" href={`/eltern/klasse/${c.id}`}>🎒 {c.name}</a>)}</p>
       )}
 
       <h3>Heute zu tun</h3>

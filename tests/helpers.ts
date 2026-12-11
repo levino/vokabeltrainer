@@ -42,3 +42,22 @@ export const answer = async (
   await db.prepare('INSERT INTO sessions (id, student_id, kind, started_at, finished_at) VALUES (?, ?, ?, ?, ?)').bind(sessionId, kid.id, kind, t, t).run();
   return recordAnswer(db, kid, { id: crypto.randomUUID(), sessionId, vocabId: a.vocabId, format, result: resultOf(a.grade, format) }, t);
 };
+
+/** Test shortcut: a class from the school login (Zitadel project `name`)
+ * granted to these users, as the class sync would mirror it. Returns the
+ * class as the first user's family sees it. */
+export const schoolClass = async (db: D1Database, name: string, users: { id: string }[]) => {
+  const { applyGrantedClasses } = await import('../src/lib/class-sync');
+  const { findClass } = await import('../src/lib/classes');
+  const { familyOf } = await import('../src/lib/db');
+  for (const u of users) {
+    const had = (
+      await db
+        .prepare('SELECT c.idp_project_id AS projectId, c.name AS projectName FROM user_class_grants g JOIN classes c ON c.id = g.class_id WHERE g.user_id = ?')
+        .bind(u.id)
+        .all<{ projectId: string; projectName: string }>()
+    ).results;
+    await applyGrantedClasses(db, u.id, [...had, { projectId: `p-${name}`, projectName: name }]);
+  }
+  return findClass(db, (await familyOf(db, users[0].id))!.id, name);
+};

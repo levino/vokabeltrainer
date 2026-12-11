@@ -1,12 +1,12 @@
 ---
 import Layout from '../../../layouts/Layout.astro';
-import { type MyClass, classLabel, classLists, findClass } from '../../../lib/classes';
+import { type MyClass, classLists, findClass } from '../../../lib/classes';
 import { db } from '../../../lib/config';
 import { languageName, UserError } from '../../../lib/db';
-import { inviteStatus, listInvites } from '../../../lib/invites';
 
-// Read-only. Classes, class lists and invite links are changed through Claude
-// (MCP). Other families stay anonymous: only counts are shown.
+// Read-only. Classes come from the school login (Zitadel); class lists are
+// changed under Verwalten or through Claude (MCP). Other families stay
+// anonymous: only counts are shown.
 const family = Astro.locals.family!;
 let cls: MyClass;
 try {
@@ -15,18 +15,13 @@ try {
   if (e instanceof UserError) return Astro.redirect('/eltern');
   throw e;
 }
-const [lists, invites] = await Promise.all([
-  classLists(db(), cls.id, family.id),
-  cls.role === 'admin' ? listInvites(db(), family.id).then((all) => all.filter((i) => i.class_id === cls.id)) : Promise.resolve([]),
-]);
-const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeZone: 'Europe/Berlin' });
+const lists = await classLists(db(), cls.id, family.id);
 ---
 <Layout title={cls.name} back={{ href: '/eltern', label: 'Elternbereich' }}>
   <main>
-    <h1>🎒 {classLabel(cls)}</h1>
+    <h1>🎒 {cls.name}</h1>
     <div class="card stack">
       <p class="row">
-        <span class="pill">Ihr seid {cls.role === 'admin' ? 'Admin' : 'Mitglied'}</span>
         <span class="pill">{cls.family_count} {cls.family_count === 1 ? 'Familie' : 'Familien'}</span>
         <span class="pill">{cls.kid_count} {cls.kid_count === 1 ? 'Kind' : 'Kinder'}</span>
       </p>
@@ -55,30 +50,6 @@ const dateFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeZone
       </div>
     )}
 
-    {cls.role === 'admin' && (
-      <>
-        <h2>Einladungslinks</h2>
-        <div class="card stack">
-          {invites.length === 0 ? (
-            <p class="muted">Noch keine. Bitte in Claude: „Erstelle einen Einladungslink für die Klasse {cls.name}.“</p>
-          ) : (
-            <table>
-              <thead><tr><th>Erstellt</th><th>Status</th><th>Genutzt</th><th>Gültig bis</th></tr></thead>
-              <tbody>
-                {invites.map((i) => (
-                  <tr class="invite">
-                    <td class="small">{dateFmt.format(i.created_at)}</td>
-                    <td><span class="pill">{inviteStatus(i)}</span></td>
-                    <td>{i.uses}{i.max_uses ? ` von ${i.max_uses}` : ''}</td>
-                    <td class="small">{i.expires_at ? dateFmt.format(i.expires_at) : 'unbegrenzt'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </>
-    )}
     <p class="small muted">Kinder der Klasse zuordnen: beim Kind unter <a href="/eltern/verwalten">Verwalten</a>. Listen anlegen oder in die Klasse verschieben ebenfalls dort.</p>
   </main>
 </Layout>

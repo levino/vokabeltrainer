@@ -3,7 +3,6 @@ import * as data from '../src/lib/db';
 import type { DistractorGenerator } from '../src/lib/distractors';
 import { addVocabWithJobs, updateVocabWithJobs } from '../src/lib/manage';
 import { type AudioStore, clipVoiceId, speechCacheKey, type Synthesizer } from '../src/lib/speech';
-import { addConjugation, listConjugations } from '../src/lib/conj-db';
 import { kickVocabQueue } from '../src/lib/tts-queue';
 import { backoffMs, NO_DEPS, processVocabQueue, type QueueDeps, queuedWords, refreshClips, storedClip } from '../src/lib/vocab-queue';
 import { voiceFor } from '../src/lib/voices';
@@ -176,22 +175,3 @@ describe('clips of finished words', () => {
   });
 });
 
-describe('verbs (add_conjugation)', () => {
-  it('a new verb goes through the word queue; its forms wait with it and come with it', async () => {
-    const { family } = await setup('q-verb');
-    const fr = await data.createList(db, family.id, { name: 'Verben', foreign_lang: 'fr' });
-    const r = await addConjugation(db, family.id, fr, { verb: 'être', native: 'sein', tense: 'present', rows: [{ row: '1s', text: 'je suis' }, { row: '3s', text: 'il est' }] }, 'parent');
-    expect(r).toMatchObject({ status: 'added', createdVerb: true });
-    expect(await data.listVocab(db, fr.id)).toEqual([]);
-    // Another tense of the waiting verb waits too; the same tense again is "exists".
-    expect(await addConjugation(db, family.id, fr, { verb: 'être', tense: 'present', rows: [{ row: '1s', text: 'je suis' }] }, 'parent')).toMatchObject({ status: 'exists' });
-    expect(await addConjugation(db, family.id, fr, { verb: 'être', tense: 'passe_compose', rows: [{ row: '1s', text: "j'ai été" }] }, 'parent')).toMatchObject({ status: 'added', createdVerb: false });
-    await processVocabQueue(db, NO_DEPS);
-    const [verb] = await data.listVocab(db, fr.id);
-    expect(verb).toMatchObject({ foreign_text: 'être', native_text: 'sein' });
-    expect((await listConjugations(db, fr)).map((c) => [c.tense, c.forms.map((f) => f.text)])).toEqual([
-      ['passe_compose', ["j'ai été"]],
-      ['present', ['je suis', 'il est']],
-    ]);
-  });
-});

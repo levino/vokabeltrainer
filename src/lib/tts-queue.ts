@@ -14,8 +14,6 @@ export interface JobQueue {
   sendBatch(messages: Iterable<{ body: VocabJob }>): Promise<unknown>;
 }
 
-export const isVocabJob = (b: unknown): b is VocabJob => !!b && (b as VocabJob).kind === 'vocab';
-
 /** Wakes the worker. false: no queue or sending failed (the caller works the queue itself, or the cron does). */
 export const kickVocabQueue = async (queue: JobQueue | null | undefined): Promise<boolean> => {
   if (!queue) return false;

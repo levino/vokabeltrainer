@@ -428,7 +428,6 @@ await shot('12-list');
 await page.goto(`${BASE}/eltern/familie`);
 assert(await page.isVisible(`text=claude mcp add --transport http vokabeln ${BASE}/mcp`), 'family page shows MCP instructions');
 assert((await page.locator('form[action="/auth/logout"]').count()) === 1, 'family page keeps the logout button');
-// The family page has one form: inviting a second parent by e-mail.
 const pin = await page.request.get(`${BASE}/eltern/pin`, { maxRedirects: 0 });
 assert(pin.status() === 404, `PIN page is gone (${pin.status()})`);
 
@@ -437,7 +436,7 @@ assert(overview.includes(kidName), 'MCP overview sees the kid');
 const prog = await call('kid_progress', { kid: kidName });
 assert(prog.includes('4 Karten:') && prog.includes(`„${examName}“`), 'MCP progress reflects learning and the exam');
 assert(prog.includes('Letzte Tests:') && prog.includes('3 von 4 richtig'), 'MCP progress lists the tests');
-assert(/Level \d+ .* Punkte/.test(prog) && prog.includes('Erste Runde') && prog.includes('Wochenziel:'), 'MCP progress shows level, points, badges and weekly goal');
+assert(prog.includes('Serie:') && prog.includes('Erste Runde') && !prog.includes('Punkte'), 'MCP progress shows streak and badges, no points');
 
 // Mobile layout of the learning screen: no page scroll, the main buttons
 // inside the viewport – written and oral, asking and feedback state.
